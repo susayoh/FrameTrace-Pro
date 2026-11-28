@@ -1,0 +1,6 @@
+{
+  "name": "FrameTrace — Reverse Video Search & Keyframe Forensics",
+  "description": "Full-stack reverse video search and keyframe investigation studio powered by Gemini Multimodal Detective with Google Search Grounding and Google Lens visual matching.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
