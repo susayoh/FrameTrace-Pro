@@ -1,5 +1,10 @@
 import { jsPDF } from 'jspdf';
-import { AggregatedLensMatch, GeminiDetectiveReport } from '../types/frametrace';
+import {
+  AggregatedLensMatch,
+  ExtractedFrame,
+  GeminiDetectiveReport,
+  VideoBookmark,
+} from '../types/frametrace';
 import { buildMarkdownReport } from './frameMath';
 
 /**
@@ -10,8 +15,10 @@ import { buildMarkdownReport } from './frameMath';
 export function exportInvestigationToPdf(params: {
   videoFilename: string;
   frameCount: number;
+  frames?: ExtractedFrame[];
   geminiReport: GeminiDetectiveReport | null;
   lensMatches: AggregatedLensMatch[];
+  bookmarks?: VideoBookmark[];
 }): string {
   const markdownText = buildMarkdownReport(params);
   const doc = new jsPDF({

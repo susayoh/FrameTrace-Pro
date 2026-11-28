@@ -4,16 +4,40 @@ import {
   aggregateAndRankLensMatches,
   buildMarkdownReport,
   buildSessionExportJson,
+  buildShareableTraceUrl,
+  buildSingleFrameMarkdown,
+  classifyMatchVariant,
   classifyPlatform,
+  computeAspectRatioCropRect,
   computeAutoExtractTimestamps,
+  computeDeepSearchSegmentCandidates,
+  computeDeepSearchTimestamps,
+  computeFrameSimilarityScore,
+  computeMagnifierLensTransform,
+  computePixelDiffBuffer,
+  computeTrimmedSegmentCandidates,
+  computeVisualSimilarityHeatmap,
+  decodeShareableTracePayload,
+  encodeShareableTracePayload,
   enforceHistoryRetentionPolicy,
   evaluateFrameSharpness,
+  filterAndClipFramesForTrimRange,
   filterHistoryItems,
+  filterKeyframes,
+  findNearestKeyframeForScrubber,
+  formatSourceMonitorResolutionDisplay,
   formatTimestamp,
   formatVideoMetadataSummary,
+  generatePatternFrameLabels,
   getHighContrastVideoFilter,
+  getOriginalFrameDownloadPayload,
   inferVideoMimeType,
+  normalizeVideoTrimRange,
   parseFormattedTimestampToSeconds,
+  resolveBookmarkTooltipPreview,
+  sliceVideoBase64ForTrimRange,
+  sortKeyframes,
+  suggestFrameAutoLabels,
 } from './frameMath';
 import { computeCrc32, createZipArchive, dataUrlToUint8Array } from './zipBuilder';
 
@@ -189,10 +213,29 @@ test('aggregateAndRankLensMatches deduplicates by URL and ranks by hit count acr
   assert.deepEqual(ranked[0].matchedTimestamps, ['00:03.2', '00:08.5', '00:14.0']);
 });
 
-test('buildMarkdownReport generates clean markdown output with Gemini and Lens sections', () => {
+test('buildMarkdownReport generates clean markdown output with Gemini, Lens, and frame annotations', () => {
   const md = buildMarkdownReport({
     videoFilename: 'mystery_clip.mp4',
     frameCount: 4,
+    frames: [
+      {
+        id: 'f1',
+        timestamp: 28.0,
+        formattedTime: '00:28.0',
+        dataUrl: 'data:image/jpeg;base64,abc',
+        originalDataUrl: 'data:image/jpeg;base64,abc',
+        width: 1146,
+        height: 480,
+        originalWidth: 1146,
+        originalHeight: 480,
+        sizeBytes: 23253,
+        sharpnessScore: 72.4,
+        selected: true,
+        isCropped: false,
+        source: 'auto',
+        label: 'Doomsday Face Reveal',
+      },
+    ],
     geminiReport: {
       likelyTitle: 'Sintel Open Movie (Blender Foundation)',
       likelyCreatorOrSource: 'Blender Studio',
@@ -215,6 +258,7 @@ test('buildMarkdownReport generates clean markdown output with Gemini and Lens s
   });
 
   assert.ok(md.includes('# FrameTrace Investigation Report'));
+  assert.ok(md.includes('Doomsday Face Reveal'));
   assert.ok(md.includes('Sintel Open Movie (Blender Foundation)'));
   assert.ok(md.includes('https://durian.blender.org'));
 });
@@ -309,5 +353,1025 @@ test('buildSessionExportJson serializes full session state including reports, ma
   assert.equal(parsed.activeSession.videoFilename, 'sintel_archive_reel.mp4');
   assert.equal(parsed.activeSession.selectedFrameCount, 1);
   assert.equal(parsed.activeSession.framesMetadata[0].originalWidth, 1920);
+});
+
+test('filterKeyframes filters keyframes accurately for all, selected, and labeled filter modes', () => {
+  const sampleFrames = [
+    {
+      id: 'f1',
+      timestamp: 28.0,
+      formattedTime: '00:28.0',
+      dataUrl: 'data:image/jpeg;base64,abc',
+      originalDataUrl: 'data:image/jpeg;base64,abc',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 24500,
+      sharpnessScore: 71.2,
+      selected: true,
+      isCropped: false,
+      source: 'auto' as const,
+      label: 'Doomsday Face Reveal',
+    },
+    {
+      id: 'f2',
+      timestamp: 60.4,
+      formattedTime: '01:00.4',
+      dataUrl: 'data:image/jpeg;base64,def',
+      originalDataUrl: 'data:image/jpeg;base64,def',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 26100,
+      sharpnessScore: 84.5,
+      selected: false,
+      isCropped: false,
+      source: 'auto' as const,
+      label: '',
+    },
+    {
+      id: 'f3',
+      timestamp: 94.3,
+      formattedTime: '01:34.3',
+      dataUrl: 'data:image/jpeg;base64,ghi',
+      originalDataUrl: 'data:image/jpeg;base64,ghi',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 28900,
+      sharpnessScore: 91.0,
+      selected: true,
+      isCropped: false,
+      source: 'manual' as const,
+    },
+  ];
+
+  assert.equal(filterKeyframes(sampleFrames, 'all').length, 3);
+  assert.equal(filterKeyframes(sampleFrames, 'selected').length, 2);
+  assert.equal(filterKeyframes(sampleFrames, 'labeled').length, 1);
+  assert.equal(filterKeyframes(sampleFrames, 'labeled')[0].id, 'f1');
+});
+
+test('buildSingleFrameMarkdown formats individual keyframe metadata and annotation label into Markdown', () => {
+  const md = buildSingleFrameMarkdown({
+    frame: {
+      id: 'f1',
+      timestamp: 28.0,
+      formattedTime: '00:28.0',
+      dataUrl: 'data:image/jpeg;base64,abc',
+      originalDataUrl: 'data:image/jpeg;base64,abc',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 24576,
+      sharpnessScore: 71.2,
+      selected: true,
+      isCropped: false,
+      source: 'auto',
+      label: 'Doomsday Face Reveal',
+    },
+    frameNumber: 1,
+    videoFilename: 'marvel_doomsday_trailer.mp4',
+  });
+
+  assert.ok(md.includes('### Keyframe #1 — Doomsday Face Reveal (TC 00:28.0)'));
+  assert.ok(md.includes('**Label / Annotation:** Doomsday Face Reveal'));
+  assert.ok(md.includes('**Dimensions:** 1146 × 480 px'));
+  assert.ok(md.includes('**File Size:** 24.0 KB'));
+  assert.ok(md.includes('**Source Video:** `marvel_doomsday_trailer.mp4`'));
+});
+
+test('classifyMatchVariant and computeDeepSearchTimestamps support Reverse Video Search: DeepSearch mode', () => {
+  assert.equal(
+    classifyMatchVariant(6, 6, 'Avengers: Doomsday — Official Trailer', 'https://youtube.com/watch?v=1'),
+    'Complete Match'
+  );
+  assert.equal(
+    classifyMatchVariant(2, 6, 'Avengers: Doomsday Cast & Stills', 'https://marvel.com/movies/doomsday'),
+    'Partial Match'
+  );
+  assert.equal(
+    classifyMatchVariant(4, 6, 'Avengers Doomsday Trailer Breakdown & Easter Eggs', 'https://reddit.com/r/marvel'),
+    'Edited / Remixed Version'
+  );
+
+  const deepTimestamps = computeDeepSearchTimestamps(100, 6);
+  assert.equal(deepTimestamps.length, 6);
+  assert.equal(deepTimestamps[0], 1);
+  assert.equal(deepTimestamps[5], 99);
+});
+
+test('computeVisualSimilarityHeatmap identifies high-similarity segments around online matched timestamps', () => {
+  const segments = computeVisualSimilarityHeatmap({
+    videoDuration: 150,
+    binCount: 30,
+    frames: [
+      {
+        id: 'f1',
+        timestamp: 28.0,
+        formattedTime: '00:28.0',
+        dataUrl: 'data:image/jpeg;base64,abc',
+        originalDataUrl: 'data:image/jpeg;base64,abc',
+        width: 1146,
+        height: 480,
+        originalWidth: 1146,
+        originalHeight: 480,
+        sizeBytes: 24500,
+        sharpnessScore: 71.2,
+        selected: true,
+        isCropped: false,
+        source: 'auto',
+      },
+    ],
+    lensMatches: [
+      {
+        url: 'https://www.youtube.com/watch?v=Wb8Tq_HD4E8',
+        normalizedUrl: 'youtube.com/watch?v=Wb8Tq_HD4E8',
+        title: 'Avengers: Doomsday — Official Trailer',
+        domain: 'youtube.com',
+        platform: 'YouTube',
+        thumbnail: '',
+        hits: 6,
+        totalFrames: 6,
+        matchedTimestamps: ['00:28.0'],
+        matchedFrameIds: ['f1'],
+        bestPosition: 1,
+        similarityScore: 99,
+      },
+    ],
+  });
+
+  assert.equal(segments.length, 30);
+  // Bin covering ~28s (bin index 5 covers 25s..30s) should have peak similarity
+  const hotspotBin = segments.find((s) => s.startTime <= 28 && s.endTime >= 28);
+  const distantBin = segments.find((s) => s.startTime >= 135);
+  assert.ok(hotspotBin);
+  assert.ok(distantBin);
+  assert.ok(
+    hotspotBin.similarityScore > distantBin.similarityScore,
+    `Hotspot similarity (${hotspotBin.similarityScore}) should exceed distant bin (${distantBin.similarityScore})`
+  );
+  assert.ok(hotspotBin.topMatchedSources.includes('youtube.com'));
+});
+
+test('encodeShareableTracePayload, decodeShareableTracePayload, and buildShareableTraceUrl round-trip read-only forensic traces', () => {
+  const params = {
+    videoFilename: 'marvel_doomsday_trailer.mp4',
+    videoDuration: 150.92,
+    searchMode: 'deepsearch' as const,
+    sharedAt: '2026-11-28T05:45:00.000Z',
+    frames: [
+      {
+        id: 'f1',
+        timestamp: 28.0,
+        formattedTime: '00:28.0',
+        dataUrl: 'data:image/jpeg;base64,abc',
+        originalDataUrl: 'data:image/jpeg;base64,abc',
+        width: 1146,
+        height: 480,
+        originalWidth: 1146,
+        originalHeight: 480,
+        sizeBytes: 24500,
+        sharpnessScore: 71.2,
+        selected: true,
+        isCropped: false,
+        source: 'auto' as const,
+        label: 'Doomsday Face Reveal',
+      },
+    ],
+    geminiReport: {
+      likelyTitle: 'Avengers: Doomsday — Official Theatrical Trailer',
+      likelyCreatorOrSource: 'Marvel Studios',
+      confidenceLevel: 'High' as const,
+      executiveSummary: 'Forensic match summary.',
+      visibleTextAndLogos: ['MARVEL STUDIOS'],
+      spokenQuotesOrLyrics: ['Every timeline leads to the same throne.'],
+      visualClues: {
+        peopleOrCharacters: ['Doctor Doom'],
+        locationsOrSettings: ['Citadel'],
+        mediaOrGameElements: ['2.39:1 master'],
+      },
+      searchQueriesSuggested: ['Avengers Doomsday trailer'],
+      groundedLinks: [],
+      analyzedWithVideoAudio: true,
+    },
+    lensMatches: [],
+  };
+
+  const token = encodeShareableTracePayload(params);
+  assert.ok(token.length > 20);
+
+  const decoded = decodeShareableTracePayload(token);
+  assert.ok(decoded);
+  assert.equal(decoded.readOnly, true);
+  assert.equal(decoded.videoFilename, 'marvel_doomsday_trailer.mp4');
+  assert.equal(decoded.searchMode, 'deepsearch');
+  assert.equal(decoded.framesSummary[0].label, 'Doomsday Face Reveal');
+  assert.equal(decoded.geminiReport?.likelyTitle, 'Avengers: Doomsday — Official Theatrical Trailer');
+
+  const fullUrl = buildShareableTraceUrl('https://frametrace.example.com/', params);
+  assert.ok(fullUrl.includes('trace='));
+  assert.ok(fullUrl.includes('readonly=1'));
+});
+
+test('generatePatternFrameLabels renames multiple selected keyframes using trailing numbers or placeholders', () => {
+  const frames = [
+    {
+      id: 'f1',
+      timestamp: 28.0,
+      formattedTime: '00:28.0',
+      dataUrl: 'data:image/jpeg;base64,abc',
+      originalDataUrl: 'data:image/jpeg;base64,abc',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 24500,
+      sharpnessScore: 71.2,
+      selected: true,
+      isCropped: false,
+      source: 'auto' as const,
+    },
+    {
+      id: 'f2',
+      timestamp: 48.0,
+      formattedTime: '00:48.0',
+      dataUrl: 'data:image/jpeg;base64,def',
+      originalDataUrl: 'data:image/jpeg;base64,def',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 25100,
+      sharpnessScore: 75.4,
+      selected: false,
+      isCropped: false,
+      source: 'auto' as const,
+    },
+    {
+      id: 'f3',
+      timestamp: 65.0,
+      formattedTime: '01:05.0',
+      dataUrl: 'data:image/jpeg;base64,ghi',
+      originalDataUrl: 'data:image/jpeg;base64,ghi',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 26300,
+      sharpnessScore: 80.1,
+      selected: true,
+      isCropped: false,
+      source: 'auto' as const,
+    },
+  ];
+
+  const selectedMap = generatePatternFrameLabels({
+    frames,
+    pattern: 'Doomsday_Frame_001',
+    targetScope: 'selected',
+  });
+  assert.equal(Object.keys(selectedMap).length, 2);
+  assert.equal(selectedMap.f1, 'Doomsday_Frame_001');
+  assert.equal(selectedMap.f3, 'Doomsday_Frame_002');
+  assert.equal(selectedMap.f2, undefined);
+
+  const allMap = generatePatternFrameLabels({
+    frames,
+    pattern: 'Keyframe_{###}_{tc}',
+    targetScope: 'all',
+  });
+  assert.equal(Object.keys(allMap).length, 3);
+  assert.equal(allMap.f1, 'Keyframe_001_00-28-0');
+  assert.equal(allMap.f2, 'Keyframe_002_00-48-0');
+  assert.equal(allMap.f3, 'Keyframe_003_01-05-0');
+});
+
+test('buildMarkdownReport includes bookmarked video timestamps in the final Forensic Report', () => {
+  const md = buildMarkdownReport({
+    videoFilename: 'marvel_doomsday_trailer.mp4',
+    frameCount: 4,
+    geminiReport: null,
+    lensMatches: [],
+    bookmarks: [
+      {
+        id: 'bm1',
+        timestamp: 28.0,
+        formattedTime: '00:28.0',
+        label: 'Doctor Doom Citadel Reveal',
+        createdAt: '2026-11-28T05:00:00.000Z',
+      },
+      {
+        id: 'bm2',
+        timestamp: 105.0,
+        formattedTime: '01:45.0',
+        label: 'X-Mansion Incursion Sequence',
+        createdAt: '2026-11-28T05:01:00.000Z',
+      },
+    ],
+  });
+
+  assert.ok(md.includes('### Bookmarked Video Timestamps'));
+  assert.ok(md.includes('Bookmark #1 (TC 00:28.0)'));
+  assert.ok(md.includes('Doctor Doom Citadel Reveal'));
+  assert.ok(md.includes('Bookmark #2 (TC 01:45.0)'));
+});
+
+test('getOriginalFrameDownloadPayload returns originalDataUrl and originalWidth x originalHeight for Download Frame', () => {
+  const payload = getOriginalFrameDownloadPayload({
+    videoFilename: 'marvel_doomsday_trailer.mp4',
+    frame: {
+      id: 'f1',
+      timestamp: 28.0,
+      formattedTime: '00:28.0',
+      dataUrl: 'data:image/jpeg;base64,cropped_or_compressed',
+      originalDataUrl: 'data:image/jpeg;base64,original_full_res',
+      width: 640,
+      height: 360,
+      originalWidth: 1920,
+      originalHeight: 1080,
+      sizeBytes: 24500,
+      sharpnessScore: 71.2,
+      selected: true,
+      isCropped: true,
+      source: 'auto',
+      label: 'Doomsday Face Reveal',
+    },
+  });
+
+  assert.equal(payload.dataUrl, 'data:image/jpeg;base64,original_full_res');
+  assert.equal(payload.width, 1920);
+  assert.equal(payload.height, 1080);
+  assert.equal(
+    payload.filename,
+    'marvel_doomsday_trailer_Doomsday_Face_Reveal_00-28-0_1920x1080.jpg'
+  );
+});
+
+test('resolveBookmarkTooltipPreview resolves frame label and thumbnail preview for scrubber bookmark hover tooltips', () => {
+  const frames = [
+    {
+      id: 'f1',
+      timestamp: 48.0,
+      formattedTime: '00:48.0',
+      dataUrl: 'data:image/jpeg;base64,frame48_thumb',
+      originalDataUrl: 'data:image/jpeg;base64,frame48_orig',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 24500,
+      sharpnessScore: 71.2,
+      selected: true,
+      isCropped: false,
+      source: 'auto' as const,
+      label: 'Doomsday_Frame_002',
+    },
+  ];
+
+  const preview = resolveBookmarkTooltipPreview({
+    bookmark: {
+      id: 'bm_1',
+      timestamp: 48.0,
+      formattedTime: '00:48.0',
+      label: 'Doctor Doom Mask Reveal',
+      thumbnailDataUrl: '/sample/frames/doomsday_5.jpg',
+      createdAt: '2026-11-28T05:00:00.000Z',
+    },
+    frames,
+  });
+
+  // Should reflect the nearby frame's custom label and thumbnail dataUrl
+  assert.equal(preview.frameLabel, 'Doomsday_Frame_002');
+  assert.equal(preview.thumbnailUrl, 'data:image/jpeg;base64,frame48_thumb');
+  assert.equal(preview.dimensionsLabel, '1146×480 px');
+});
+
+test('sortKeyframes sorts keyframes by timestamp ascending/descending and by label alphabetically', () => {
+  const frames = [
+    {
+      id: 'f_mid',
+      timestamp: 65.0,
+      formattedTime: '01:05.0',
+      dataUrl: 'data:image/jpeg;base64,mid',
+      originalDataUrl: 'data:image/jpeg;base64,mid',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 24000,
+      sharpnessScore: 70,
+      selected: true,
+      isCropped: false,
+      source: 'auto' as const,
+      label: 'X-Mansion Courtyard',
+    },
+    {
+      id: 'f_early',
+      timestamp: 28.0,
+      formattedTime: '00:28.0',
+      dataUrl: 'data:image/jpeg;base64,early',
+      originalDataUrl: 'data:image/jpeg;base64,early',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 24000,
+      sharpnessScore: 75,
+      selected: true,
+      isCropped: false,
+      source: 'auto' as const,
+      label: '',
+    },
+    {
+      id: 'f_late',
+      timestamp: 138.0,
+      formattedTime: '02:18.0',
+      dataUrl: 'data:image/jpeg;base64,late',
+      originalDataUrl: 'data:image/jpeg;base64,late',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 24000,
+      sharpnessScore: 80,
+      selected: true,
+      isCropped: false,
+      source: 'auto' as const,
+      label: 'Avengers Title Slate',
+    },
+  ];
+
+  const asc = sortKeyframes(frames, 'timestamp_asc');
+  assert.deepEqual(
+    asc.map((f) => f.id),
+    ['f_early', 'f_mid', 'f_late']
+  );
+
+  const desc = sortKeyframes(frames, 'timestamp_desc');
+  assert.deepEqual(
+    desc.map((f) => f.id),
+    ['f_late', 'f_mid', 'f_early']
+  );
+
+  const alpha = sortKeyframes(frames, 'label_asc');
+  assert.deepEqual(
+    alpha.map((f) => f.id),
+    ['f_late', 'f_mid', 'f_early']
+  );
+});
+
+test('suggestFrameAutoLabels uses Gemini visibleTextAndLogos and scene descriptions to suggest frame labels', () => {
+  const frames = [
+    {
+      id: 'f1',
+      timestamp: 28.0,
+      formattedTime: '00:28.0',
+      dataUrl: 'data:image/jpeg;base64,1',
+      originalDataUrl: 'data:image/jpeg;base64,1',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 24000,
+      sharpnessScore: 71,
+      selected: true,
+      isCropped: false,
+      source: 'auto' as const,
+    },
+    {
+      id: 'f2',
+      timestamp: 86.0,
+      formattedTime: '01:26.0',
+      dataUrl: 'data:image/jpeg;base64,2',
+      originalDataUrl: 'data:image/jpeg;base64,2',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 24000,
+      sharpnessScore: 74,
+      selected: true,
+      isCropped: false,
+      source: 'auto' as const,
+    },
+    {
+      id: 'f3',
+      timestamp: 138.0,
+      formattedTime: '02:18.0',
+      dataUrl: 'data:image/jpeg;base64,3',
+      originalDataUrl: 'data:image/jpeg;base64,3',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 24000,
+      sharpnessScore: 79,
+      selected: true,
+      isCropped: false,
+      source: 'auto' as const,
+    },
+  ];
+
+  const report = {
+    likelyTitle: 'Avengers: Doomsday — Official Theatrical Trailer',
+    likelyCreatorOrSource: 'Marvel Studios',
+    confidenceLevel: 'High' as const,
+    executiveSummary: 'Trailer breakdown.',
+    visibleTextAndLogos: [
+      'MARVEL STUDIOS · AVENGERS: DOOMSDAY',
+      'DECEMBER 2026',
+    ],
+    spokenQuotesOrLyrics: ['Every timeline leads to the same throne.'],
+    visualClues: {
+      peopleOrCharacters: ['Victor von Doom / Doctor Doom', 'Thor Odinson'],
+      locationsOrSettings: ['Citadel throne room', 'X-Mansion estate courtyard'],
+      mediaOrGameElements: ['2.39:1 Cinemascope live-action theatrical master'],
+    },
+    searchQueriesSuggested: ['Avengers Doomsday trailer'],
+    groundedLinks: [],
+    analyzedWithVideoAudio: true,
+  };
+
+  const suggestions = suggestFrameAutoLabels({ frames, geminiReport: report });
+  assert.equal(suggestions.length, 3);
+  assert.ok(suggestions[0].suggestedLabel.includes('Doctor Doom'));
+  assert.ok(suggestions[0].matchedTextOrLogo.includes('MARVEL STUDIOS'));
+  assert.ok(suggestions[2].suggestedLabel.includes('Title Card:'));
+  assert.ok(suggestions[2].candidateLabels.includes('DECEMBER 2026'));
+
+  // Also verify computeDeepSearchSegmentCandidates covers 1% to 99% timeline
+  const deepSegs = computeDeepSearchSegmentCandidates(100, 6, 5);
+  assert.equal(deepSegs.length, 6);
+  assert.equal(deepSegs[0][0], 1);
+  assert.equal(deepSegs[5][4], 99);
+});
+
+test('findNearestKeyframeForScrubber snaps playhead to nearest extracted keyframe timestamp', () => {
+  const frames = [
+    {
+      id: 'kf_1',
+      timestamp: 28.0,
+      formattedTime: '00:28.0',
+      dataUrl: 'data:image/jpeg;base64,1',
+      originalDataUrl: 'data:image/jpeg;base64,1',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 24000,
+      sharpnessScore: 72,
+      selected: true,
+      isCropped: false,
+      source: 'auto' as const,
+      label: 'Doom Reveal',
+    },
+    {
+      id: 'kf_2',
+      timestamp: 65.0,
+      formattedTime: '01:05.0',
+      dataUrl: 'data:image/jpeg;base64,2',
+      originalDataUrl: 'data:image/jpeg;base64,2',
+      width: 800,
+      height: 450,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 19000,
+      sharpnessScore: 76,
+      selected: true,
+      isCropped: true,
+      source: 'auto' as const,
+      label: 'X-Mansion Courtyard',
+    },
+    {
+      id: 'kf_3',
+      timestamp: 110.0,
+      formattedTime: '01:50.0',
+      dataUrl: 'data:image/jpeg;base64,3',
+      originalDataUrl: 'data:image/jpeg;base64,3',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 25000,
+      sharpnessScore: 81,
+      selected: true,
+      isCropped: false,
+      source: 'auto' as const,
+      label: 'Avengers Title Card',
+    },
+  ];
+
+  // Dragging to 59.4s should snap to kf_2 at 65.0s
+  const snapMid = findNearestKeyframeForScrubber({
+    targetTimestamp: 59.4,
+    frames,
+    snapEnabled: true,
+  });
+  assert.equal(snapMid.nearestFrame?.id, 'kf_2');
+  assert.equal(snapMid.nearestIndex, 1);
+  assert.equal(snapMid.snappedTimestamp, 65.0);
+  assert.equal(snapMid.didSnap, true);
+
+  // When snapEnabled is false, nearestFrame is still identified for highlighting, but timestamp is unsnapped
+  const unsnapped = findNearestKeyframeForScrubber({
+    targetTimestamp: 59.4,
+    frames,
+    snapEnabled: false,
+  });
+  assert.equal(unsnapped.nearestFrame?.id, 'kf_2');
+  assert.equal(unsnapped.snappedTimestamp, 59.4);
+  assert.equal(unsnapped.didSnap, false);
+});
+
+test('formatSourceMonitorResolutionDisplay dynamically switches between source resolution and extracted frame resolution', () => {
+  const loadedVideoMetadata = {
+    width: 1920,
+    height: 1080,
+    frameRate: 24,
+    mimeType: 'video/mp4',
+  };
+
+  const activeFrame = {
+    id: 'kf_cropped',
+    timestamp: 48.0,
+    formattedTime: '00:48.0',
+    dataUrl: 'data:image/jpeg;base64,cropped',
+    originalDataUrl: 'data:image/jpeg;base64,orig',
+    width: 840,
+    height: 360,
+    originalWidth: 1920,
+    originalHeight: 1080,
+    sizeBytes: 18432,
+    sharpnessScore: 74.5,
+    selected: true,
+    isCropped: true,
+    source: 'auto' as const,
+    label: 'Doctor Doom Close-up',
+  };
+
+  const sourceMode = formatSourceMonitorResolutionDisplay({
+    mode: 'source',
+    loadedVideoMetadata,
+    activeFrame,
+    activeFrameIndex: 1,
+    showDevTelemetry: false,
+  });
+  assert.equal(sourceMode.mode, 'source');
+  assert.equal(sourceMode.resolutionText, '1920×1080 px');
+  assert.ok(sourceMode.detailText.includes('Source: 1920×1080 px · 24 fps'));
+
+  const frameMode = formatSourceMonitorResolutionDisplay({
+    mode: 'frame',
+    loadedVideoMetadata,
+    activeFrame,
+    activeFrameIndex: 1,
+    showDevTelemetry: false,
+  });
+  assert.equal(frameMode.mode, 'frame');
+  assert.equal(frameMode.resolutionText, '840×360 px');
+  assert.ok(frameMode.detailText.includes('Frame #2 (TC 00:48.0) · 840×360 px'));
+  assert.ok(frameMode.detailText.includes('Cropped from 1920×1080 px'));
+});
+
+test('computeAspectRatioCropRect calculates center-aligned normalized crop rects for 16:9, 4:3, 9:16, 1:1, and original', () => {
+  // 1146x480 (~2.39:1 Cinemascope) cropped to 16:9
+  const crop16x9 = computeAspectRatioCropRect({
+    sourceWidth: 1146,
+    sourceHeight: 480,
+    aspectRatio: '16:9',
+  });
+  assert.equal(crop16x9.targetHeight, 480);
+  assert.equal(crop16x9.targetWidth, Math.round(480 * (16 / 9))); // 853
+  assert.equal(crop16x9.rect.y, 0);
+  assert.equal(crop16x9.rect.height, 1);
+  assert.ok(crop16x9.rect.x > 0.1 && crop16x9.rect.x < 0.15);
+
+  // 1146x480 cropped to 4:3
+  const crop4x3 = computeAspectRatioCropRect({
+    sourceWidth: 1146,
+    sourceHeight: 480,
+    aspectRatio: '4:3',
+  });
+  assert.equal(crop4x3.targetHeight, 480);
+  assert.equal(crop4x3.targetWidth, 640);
+
+  // 1146x480 cropped to 9:16 (Vertical)
+  const crop9x16 = computeAspectRatioCropRect({
+    sourceWidth: 1146,
+    sourceHeight: 480,
+    aspectRatio: '9:16',
+  });
+  assert.equal(crop9x16.targetHeight, 480);
+  assert.equal(crop9x16.targetWidth, 270);
+
+  // 1146x480 restored to Original
+  const cropOrig = computeAspectRatioCropRect({
+    sourceWidth: 1146,
+    sourceHeight: 480,
+    aspectRatio: 'original',
+  });
+  assert.equal(cropOrig.isFullFrame, true);
+  assert.deepEqual(cropOrig.rect, { x: 0, y: 0, width: 1, height: 1 });
+  assert.equal(cropOrig.targetWidth, 1146);
+  assert.equal(cropOrig.targetHeight, 480);
+});
+
+test('computeFrameSimilarityScore and filterKeyframes below_threshold identify low-similarity anomaly frames', () => {
+  const lensMatches = [
+    {
+      url: 'https://www.youtube.com/watch?v=Wb8Tq_HD4E8',
+      normalizedUrl: 'youtube.com/watch?v=Wb8Tq_HD4E8',
+      title: 'Marvel Studios Avengers: Doomsday Official Trailer',
+      domain: 'youtube.com',
+      platform: 'YouTube' as const,
+      thumbnail: '',
+      hits: 2,
+      totalFrames: 3,
+      matchedTimestamps: ['00:28.0', '00:48.0'],
+      matchedFrameIds: [],
+      bestPosition: 1,
+      matchClassification: 'Complete Match' as const,
+      similarityScore: 98,
+    },
+    {
+      url: 'https://archive.org/details/avengers-doomsday',
+      normalizedUrl: 'archive.org/details/avengers-doomsday',
+      title: 'Avengers: Doomsday Archive Master',
+      domain: 'archive.org',
+      platform: 'News & Web' as const,
+      thumbnail: '',
+      hits: 1,
+      totalFrames: 3,
+      matchedTimestamps: ['00:28.0'],
+      matchedFrameIds: [],
+      bestPosition: 1,
+      matchClassification: 'Complete Match' as const,
+      similarityScore: 96,
+    },
+  ];
+
+  const frames = [
+    {
+      id: 'f_high',
+      timestamp: 28.0,
+      formattedTime: '00:28.0',
+      dataUrl: 'data:image/jpeg;base64,1',
+      originalDataUrl: 'data:image/jpeg;base64,1',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 24000,
+      sharpnessScore: 76,
+      selected: true,
+      isCropped: false,
+      source: 'auto' as const,
+    },
+    {
+      id: 'f_mid',
+      timestamp: 48.0,
+      formattedTime: '00:48.0',
+      dataUrl: 'data:image/jpeg;base64,2',
+      originalDataUrl: 'data:image/jpeg;base64,2',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 24000,
+      sharpnessScore: 70,
+      selected: true,
+      isCropped: true,
+      source: 'auto' as const,
+    },
+    {
+      id: 'f_anomaly',
+      timestamp: 140.0,
+      formattedTime: '02:20.0',
+      dataUrl: 'data:image/jpeg;base64,3',
+      originalDataUrl: 'data:image/jpeg;base64,3',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 21000,
+      sharpnessScore: 68,
+      selected: true,
+      isCropped: false,
+      source: 'manual' as const,
+    },
+  ];
+
+  const highScore = computeFrameSimilarityScore({ frame: frames[0], lensMatches });
+  const midScore = computeFrameSimilarityScore({ frame: frames[1], lensMatches });
+  const anomalyScore = computeFrameSimilarityScore({ frame: frames[2], lensMatches });
+
+  assert.ok(highScore.similarityScore >= 90);
+  assert.equal(highScore.isPrimaryMatchHit, true);
+  assert.ok(midScore.similarityScore < highScore.similarityScore);
+  assert.ok(anomalyScore.similarityScore < 70);
+  assert.equal(anomalyScore.isPrimaryMatchHit, false);
+
+  const below85 = filterKeyframes(frames, 'below_threshold', {
+    similarityThreshold: 85,
+    lensMatches,
+  });
+  assert.deepEqual(
+    below85.map((f) => f.id),
+    ['f_mid', 'f_anomaly']
+  );
+
+  const below70 = filterKeyframes(frames, 'below_threshold', {
+    similarityThreshold: 70,
+    lensMatches,
+  });
+  assert.deepEqual(
+    below70.map((f) => f.id),
+    ['f_anomaly']
+  );
+});
+
+test('computeMagnifierLensTransform clamps cursor coordinates and computes 2.5x zoom lens positioning', () => {
+  const center = computeMagnifierLensTransform({
+    normX: 0.5,
+    normY: 0.5,
+    viewportWidth: 640,
+    viewportHeight: 360,
+    lensSize: 176,
+    zoomFactor: 2.5,
+  });
+  assert.equal(center.bgPosXPercent, 50);
+  assert.equal(center.bgPosYPercent, 50);
+  assert.equal(center.bgSizePercent, 250);
+  assert.equal(center.lensLeftPx, 320 - 88);
+  assert.equal(center.lensTopPx, 180 - 88);
+
+  // Near top-left corner should stay clamped within 8px padding inside the viewport
+  const corner = computeMagnifierLensTransform({
+    normX: 0.01,
+    normY: 0.01,
+    viewportWidth: 640,
+    viewportHeight: 360,
+    lensSize: 176,
+    zoomFactor: 2.5,
+  });
+  assert.equal(corner.lensLeftPx, 8);
+  assert.equal(corner.lensTopPx, 8);
+});
+
+test('normalizeVideoTrimRange, computeTrimmedSegmentCandidates, filterAndClipFramesForTrimRange, and sliceVideoBase64ForTrimRange clip video analysis input', () => {
+  const norm = normalizeVideoTrimRange({
+    enabled: true,
+    startTime: 25.0,
+    endTime: 90.0,
+    duration: 150.0,
+  });
+  assert.equal(norm.enabled, true);
+  assert.equal(norm.startTime, 25);
+  assert.equal(norm.endTime, 90);
+  assert.equal(norm.clipDuration, 65);
+  assert.equal(norm.formattedStart, '00:25.0');
+  assert.equal(norm.formattedEnd, '01:30.0');
+  assert.equal(norm.isSubClip, true);
+
+  const candidates = computeTrimmedSegmentCandidates({
+    startTime: 25.0,
+    endTime: 85.0,
+    durationSeconds: 150.0,
+    segmentCount: 3,
+    samplesPerSegment: 4,
+  });
+  assert.equal(candidates.length, 3);
+  for (const seg of candidates) {
+    for (const ts of seg) {
+      assert.ok(ts >= 25.0 && ts <= 85.0, `Expected ${ts} within [25, 85]`);
+    }
+  }
+
+  const frames = [
+    {
+      id: 'f1',
+      timestamp: 28.0,
+      formattedTime: '00:28.0',
+      dataUrl: 'data:image/jpeg;base64,1',
+      originalDataUrl: 'data:image/jpeg;base64,1',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 24000,
+      sharpnessScore: 72,
+      selected: true,
+      isCropped: false,
+      source: 'auto' as const,
+    },
+    {
+      id: 'f2',
+      timestamp: 65.0,
+      formattedTime: '01:05.0',
+      dataUrl: 'data:image/jpeg;base64,2',
+      originalDataUrl: 'data:image/jpeg;base64,2',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 24000,
+      sharpnessScore: 76,
+      selected: true,
+      isCropped: false,
+      source: 'auto' as const,
+    },
+    {
+      id: 'f3',
+      timestamp: 138.0,
+      formattedTime: '02:18.0',
+      dataUrl: 'data:image/jpeg;base64,3',
+      originalDataUrl: 'data:image/jpeg;base64,3',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 24000,
+      sharpnessScore: 81,
+      selected: true,
+      isCropped: false,
+      source: 'auto' as const,
+    },
+  ];
+
+  const clipped = filterAndClipFramesForTrimRange({
+    frames,
+    trimRange: { enabled: true, startTime: 20, endTime: 80 },
+    duration: 150,
+  });
+  assert.deepEqual(
+    clipped.clippedFrames.map((f) => f.id),
+    ['f1', 'f2']
+  );
+  assert.equal(clipped.excludedCount, 1);
+
+  // Also test base64 stream clipping
+  const fakePayload = 'data:video/mp4;base64,' + 'QUJD'.repeat(400);
+  const sliced = sliceVideoBase64ForTrimRange({
+    videoBase64: fakePayload,
+    startTime: 30,
+    endTime: 60,
+    totalDuration: 150,
+  });
+  assert.ok(sliced.clippedBase64.startsWith('data:video/mp4;base64,'));
+  assert.ok(sliced.clippedBytesEstimate < sliced.originalBytesEstimate);
+});
+
+test('computePixelDiffBuffer supports pixel-level subtraction and blending modes for Diff View', () => {
+  // 2x1 image (2 pixels): pixel 0 is identical (100,100,100), pixel 1 differs (100,100,100 vs 180,60,100)
+  const refRgba = new Uint8ClampedArray([100, 100, 100, 255, 100, 100, 100, 255]);
+  const targetRgba = new Uint8ClampedArray([100, 100, 100, 255, 180, 60, 100, 255]);
+
+  const subDiff = computePixelDiffBuffer({
+    refRgba,
+    targetRgba,
+    width: 2,
+    height: 1,
+    blendMode: 'subtraction',
+    threshold: 25,
+    gain: 2,
+  });
+
+  // Pixel 0 delta is 0 -> (0, 0, 0, 255)
+  assert.equal(subDiff.outputRgba[0], 0);
+  assert.equal(subDiff.outputRgba[1], 0);
+  assert.equal(subDiff.outputRgba[2], 0);
+  // Pixel 1 delta is (|180-100|*2=160, |60-100|*2=80, |100-100|*2=0)
+  assert.equal(subDiff.outputRgba[4], 160);
+  assert.equal(subDiff.outputRgba[5], 80);
+  assert.equal(subDiff.outputRgba[6], 0);
+  assert.equal(subDiff.changedPixelsCount, 1);
+  assert.equal(subDiff.changedPixelsPercent, 50);
+
+  const exclDiff = computePixelDiffBuffer({
+    refRgba,
+    targetRgba,
+    width: 2,
+    height: 1,
+    blendMode: 'exclusion',
+    threshold: 25,
+  });
+  assert.equal(exclDiff.blendMode, 'exclusion');
+  assert.ok(exclDiff.outputRgba[4] > 0);
+
+  const onionDiff = computePixelDiffBuffer({
+    refRgba,
+    targetRgba,
+    width: 2,
+    height: 1,
+    blendMode: 'onion_skin',
+    threshold: 25,
+  });
+  assert.equal(onionDiff.outputRgba[0], 100);
+  assert.ok(onionDiff.outputRgba[4] > 140);
 });
 

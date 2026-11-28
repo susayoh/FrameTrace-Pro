@@ -1,7 +1,10 @@
-import { CropRect, ExtractedFrame, FrameCountOption } from '../types/frametrace';
+import { CropRect, ExtractedFrame, FrameCountOption, SearchMode } from '../types/frametrace';
 import {
   computeAutoExtractTimestamps,
+  computeDeepSearchSegmentCandidates,
+  computeTrimmedSegmentCandidates,
   evaluateFrameSharpness,
+  filterAndClipFramesForTrimRange,
   formatTimestamp,
   FrameQualityMetrics,
 } from './frameMath';
@@ -122,21 +125,19 @@ export function captureFrameFromVideoElement(
   const rawW = video.videoWidth || 1146;
   const rawH = video.videoHeight || 480;
 
-  const scale = rawW > MAX_FRAME_WIDTH ? MAX_FRAME_WIDTH / rawW : 1;
-  const outW = Math.max(16, Math.round(rawW * scale));
-  const outH = Math.max(16, Math.round(rawH * scale));
-
-  const fullCanvas = document.createElement('canvas');
-  fullCanvas.width = outW;
-  fullCanvas.height = outH;
-  const ctx = fullCanvas.getContext('2d');
+  // Capture at full native original resolution first
+  const nativeCanvas = document.createElement('canvas');
+  nativeCanvas.width = Math.max(16, rawW);
+  nativeCanvas.height = Math.max(16, rawH);
+  const ctx = nativeCanvas.getContext('2d');
   if (ctx) {
-    ctx.drawImage(video, 0, 0, outW, outH);
+    ctx.drawImage(video, 0, 0, nativeCanvas.width, nativeCanvas.height);
   }
+  const nativeOriginalDataUrl = nativeCanvas.toDataURL('image/jpeg', 0.94);
 
   // Downsample to ~240px width for fast, accurate edge/variance sharpness scoring
-  const evalW = Math.min(240, outW);
-  const evalH = Math.max(16, Math.round((outH / outW) * evalW));
+  const evalW = Math.min(240, nativeCanvas.width);
+  const evalH = Math.max(16, Math.round((nativeCanvas.height / nativeCanvas.width) * evalW));
   const evalCanvas = document.createElement('canvas');
   evalCanvas.width = evalW;
   evalCanvas.height = evalH;
@@ -152,19 +153,19 @@ export function captureFrameFromVideoElement(
   };
 
   if (evalCtx) {
-    evalCtx.drawImage(fullCanvas, 0, 0, evalW, evalH);
+    evalCtx.drawImage(nativeCanvas, 0, 0, evalW, evalH);
     const imgData = evalCtx.getImageData(0, 0, evalW, evalH);
     metrics = evaluateFrameSharpness(imgData.data, evalW, evalH);
   }
 
-  const compressed = compressCanvasToJpegUnder450KB(fullCanvas);
+  const compressed = compressCanvasToJpegUnder450KB(nativeCanvas);
 
   const frame: ExtractedFrame = {
     id: `frame_${source}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     timestamp: Number(timestamp.toFixed(2)),
     formattedTime: formatTimestamp(timestamp),
     dataUrl: compressed.dataUrl,
-    originalDataUrl: compressed.dataUrl,
+    originalDataUrl: nativeOriginalDataUrl || compressed.dataUrl,
     width: compressed.width,
     height: compressed.height,
     originalWidth: rawW,
@@ -196,12 +197,12 @@ export async function loadRealBundledTrailerKeyframes(
   frameCount: FrameCountOption
 ): Promise<ExtractedFrame[]> {
   const specs = [
-    { url: '/sample/frames/doomsday_1.jpg', timestamp: 28.0 },
-    { url: '/sample/frames/doomsday_5.jpg', timestamp: 48.0 },
-    { url: '/sample/frames/doomsday_2.jpg', timestamp: 65.0 },
-    { url: '/sample/frames/doomsday_6.jpg', timestamp: 86.0 },
-    { url: '/sample/frames/doomsday_3.jpg', timestamp: 110.0 },
-    { url: '/sample/frames/doomsday_4.jpg', timestamp: 138.0 },
+    { url: '/sample/frames/doomsday_1.jpg', timestamp: 28.0, defaultLabel: 'Doctor Doom Citadel Reveal' },
+    { url: '/sample/frames/doomsday_5.jpg', timestamp: 48.0, defaultLabel: 'Doctor Doom Mask Reveal' },
+    { url: '/sample/frames/doomsday_2.jpg', timestamp: 65.0, defaultLabel: 'Avengers Assembly Deck' },
+    { url: '/sample/frames/doomsday_6.jpg', timestamp: 86.0, defaultLabel: 'Multiverse Incursion Horizon' },
+    { url: '/sample/frames/doomsday_3.jpg', timestamp: 110.0, defaultLabel: 'X-Mansion Incursion Sequence' },
+    { url: '/sample/frames/doomsday_4.jpg', timestamp: 138.0, defaultLabel: 'Avengers: Doomsday Title Slate' },
   ];
 
   const chosen =
@@ -234,6 +235,7 @@ export async function loadRealBundledTrailerKeyframes(
         if (ctx) {
           ctx.drawImage(img, 0, 0, w, h);
         }
+        const nativeOriginalDataUrl = canvas.toDataURL('image/jpeg', 0.95);
 
         const evalW = Math.min(240, w);
         const evalH = Math.max(16, Math.round((h / w) * evalW));
@@ -254,7 +256,7 @@ export async function loadRealBundledTrailerKeyframes(
           timestamp: item.timestamp,
           formattedTime: formatTimestamp(item.timestamp),
           dataUrl: compressed.dataUrl,
-          originalDataUrl: compressed.dataUrl,
+          originalDataUrl: nativeOriginalDataUrl || compressed.dataUrl,
           width: compressed.width,
           height: compressed.height,
           originalWidth: w,
@@ -286,7 +288,9 @@ export async function loadRealBundledTrailerKeyframes(
 export async function autoExtractSmartKeyframes(
   videoUrl: string,
   frameCount: FrameCountOption,
-  onProgress?: (prog: AutoExtractProgress) => void
+  onProgress?: (prog: AutoExtractProgress) => void,
+  searchMode: SearchMode = 'standard',
+  trimRange?: { enabled: boolean; startTime: number; endTime: number }
 ): Promise<{
   frames: ExtractedFrame[];
   duration: number;
@@ -295,9 +299,18 @@ export async function autoExtractSmartKeyframes(
 }> {
   const isBundledSample = videoUrl.includes('marvel_doomsday_trailer.mp4');
   if (isBundledSample) {
-    const realTrailerFrames = await loadRealBundledTrailerKeyframes(frameCount);
+    const effectiveCount: FrameCountOption =
+      searchMode === 'deepsearch' || trimRange?.enabled ? 6 : frameCount;
+    const realTrailerFrames = await loadRealBundledTrailerKeyframes(effectiveCount);
+    const finalFrames = trimRange?.enabled
+      ? filterAndClipFramesForTrimRange({
+          frames: realTrailerFrames,
+          trimRange,
+          duration: 150.92,
+        }).clippedFrames
+      : realTrailerFrames;
     return {
-      frames: realTrailerFrames,
+      frames: finalFrames,
       duration: 150.92,
       videoWidth: 1146,
       videoHeight: 480,
@@ -368,14 +381,26 @@ export async function autoExtractSmartKeyframes(
     const videoWidth = offscreenVideo.videoWidth || 1146;
     const videoHeight = offscreenVideo.videoHeight || 480;
 
-    const segments = computeAutoExtractTimestamps(duration, frameCount, 5);
+    const segments = trimRange?.enabled
+      ? computeTrimmedSegmentCandidates({
+          startTime: trimRange.startTime,
+          endTime: trimRange.endTime,
+          durationSeconds: duration,
+          segmentCount: frameCount,
+          samplesPerSegment: 5,
+        })
+      : searchMode === 'deepsearch'
+        ? computeDeepSearchSegmentCandidates(duration, frameCount, 5)
+        : computeAutoExtractTimestamps(duration, frameCount, 5);
     const pickedFrames: ExtractedFrame[] = [];
     let validDecodedCount = 0;
+    let previousSegmentMeanLum: number | null = null;
 
     for (let s = 0; s < segments.length; s++) {
       const timestamps = segments[s];
       let bestCandidate: ExtractedFrame | null = null;
       let bestValidScore = -1;
+      let bestMeanLum = 120;
       let fallbackCandidate: ExtractedFrame | null = null;
       let fallbackScore = -1;
 
@@ -386,25 +411,37 @@ export async function autoExtractSmartKeyframes(
           totalSegments: segments.length,
           sampleIndex: i + 1,
           totalSamplesPerSegment: timestamps.length,
-          message: `Segment ${s + 1}/${segments.length} · Evaluating sample ${i + 1}/5 at ${formatTimestamp(ts)}`,
+          message:
+            searchMode === 'deepsearch'
+              ? `DeepSearch Full-Timeline (1%–99%) · Segment ${s + 1}/${segments.length} · Sample ${i + 1}/5 at ${formatTimestamp(ts)}`
+              : `Segment ${s + 1}/${segments.length} · Evaluating sample ${i + 1}/5 at ${formatTimestamp(ts)}`,
         });
 
         await seekVideoTo(offscreenVideo, ts);
         const { frame, metrics } = captureFrameFromVideoElement(offscreenVideo, ts, 'auto', s + 1);
 
-        if (metrics.isValidContent && metrics.sharpnessScore > bestValidScore) {
-          bestValidScore = metrics.sharpnessScore;
+        // In DeepSearch mode, boost score when inter-scene luminance delta indicates a distinct scene cut
+        const sceneDeltaBonus =
+          searchMode === 'deepsearch' && previousSegmentMeanLum !== null
+            ? Math.min(25, Math.abs(metrics.meanLuminance - previousSegmentMeanLum) * 0.35)
+            : 0;
+        const compositeScore = metrics.sharpnessScore + sceneDeltaBonus;
+
+        if (metrics.isValidContent && compositeScore > bestValidScore) {
+          bestValidScore = compositeScore;
           bestCandidate = frame;
+          bestMeanLum = metrics.meanLuminance;
         }
 
-        if (metrics.sharpnessScore > fallbackScore) {
-          fallbackScore = metrics.sharpnessScore;
+        if (compositeScore > fallbackScore) {
+          fallbackScore = compositeScore;
           fallbackCandidate = frame;
         }
       }
 
       if (bestCandidate) {
         validDecodedCount += 1;
+        previousSegmentMeanLum = bestMeanLum;
       }
       const winner = bestCandidate || fallbackCandidate;
       if (winner) {
