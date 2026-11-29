@@ -670,9 +670,9 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
               >
                 {(
                   [
-                    { id: 'auto', label: '⚡ Auto', title: 'Fast Pass + Auto-Escalate if confidence < 80%' },
-                    { id: 'fast', label: '🚀 Fast', title: 'Tier 1 Fast Pass only (lowest quota)' },
-                    { id: 'deep', label: '🔬 Deep', title: 'Full multi-engine forensic escalation immediately' },
+                    { id: 'auto', label: 'Auto', title: 'Fast Pass + Auto-Escalate if confidence < 80%' },
+                    { id: 'fast', label: 'Fast', title: 'Tier 1 Fast Pass only (lowest quota)' },
+                    { id: 'deep', label: 'Deep', title: 'Full multi-engine forensic escalation immediately' },
                   ] as const
                 ).map((m) => {
                   const active = hybridSearchMode === m.id;
@@ -824,24 +824,22 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
         </div>
       )}
 
-      {/* Live Step-by-Step Progress Banner with Percentage & Estimated Time Remaining */}
+      {/* Sleek Editorial Segmented Progress Banner */}
       {isSearching && (
         <div
           role="status"
           aria-live="polite"
           data-testid="search-progress-banner"
-          className="p-4 sm:px-5 sm:py-4 rounded-lg bg-[#22211E] border border-[#D97757]/60 space-y-3 shadow-md"
+          className="p-4 sm:px-5 sm:py-4 rounded-xl bg-[#1C1B19] border border-[#383530] space-y-3 shadow-lg"
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="p-1.5 rounded-full bg-[#141311] border border-[#D97757]/50 shrink-0">
-                <BrandLogoMark size={24} spin />
-              </div>
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="w-2.5 h-2.5 rounded-full bg-[#D97757] animate-ping shrink-0" />
               <div className="min-w-0 space-y-0.5">
                 <div className="flex flex-wrap items-center gap-2">
                   <span
                     data-testid="dashboard-progress-step-badge"
-                    className="px-2 py-0.5 rounded bg-[#D97757]/20 border border-[#D97757]/50 text-[10px] font-mono font-bold text-[#D97757]"
+                    className="px-2 py-0.5 rounded bg-[#282623] border border-[#3E3B36] text-[10px] font-mono font-semibold text-[#D97757]"
                   >
                     {dashboardProgressStepInfo.stepBadgeText}
                   </span>
@@ -855,59 +853,53 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
               </div>
             </div>
             <div className="flex items-center gap-2 text-xs font-mono shrink-0">
-              <span className="px-2.5 py-1 rounded bg-[#141311] border border-[#D97757]/50 text-[#D97757] font-bold">
+              <span className="px-2.5 py-1 rounded bg-[#141311] border border-[#383530] text-[#D97757] font-semibold tabular-nums">
                 {searchProgressPercent}%
               </span>
-              <span className="px-2.5 py-1 rounded bg-[#141311] border border-[#312F2B] text-[#ECEAE4]">
+              <span className="px-2.5 py-1 rounded bg-[#141311] border border-[#312F2B] text-[#A6A29A] tabular-nums">
                 ~{Math.max(1, searchRemainingSeconds)}s remaining
               </span>
             </div>
           </div>
 
-          <div className="relative pt-1 pb-1">
-            <div className="relative w-full h-2.5 rounded-full bg-[#141311] overflow-hidden border border-[#312F2B]">
-              <div
-                style={{ width: `${Math.max(8, searchProgressPercent)}%` }}
-                className="h-full bg-gradient-to-r from-[#D97757] via-[#F2B89B] to-[#D97757] rounded-full transition-all duration-300 relative overflow-hidden"
-              >
-                <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/35 to-transparent animate-progress-shimmer" />
-              </div>
-            </div>
-            <div
-              style={{
-                left: `clamp(12px, ${Math.max(8, searchProgressPercent)}%, calc(100% - 12px))`,
-              }}
-              className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-6 h-6 rounded-full bg-[#141311] border border-[#D97757] shadow-[0_0_12px_rgba(217,119,87,0.85)] flex items-center justify-center transition-all duration-300 pointer-events-none"
-            >
-              <BrandLogoMark size={15} spin />
-            </div>
-          </div>
-
+          {/* Clean Segmented 4-Step Track */}
           <div
             data-testid="dashboard-progress-steps-grid"
-            className="grid grid-cols-2 sm:grid-cols-4 gap-2"
+            className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-0.5"
           >
-            {dashboardProgressStepInfo.steps.map((st) => (
-              <div
-                key={st.stepNumber}
-                className={`px-2.5 py-1.5 rounded text-[11px] font-mono border flex items-center gap-1.5 truncate ${
-                  st.status === 'active'
-                    ? 'bg-[#D97757]/20 border-[#D97757] text-[#ECEAE4] font-semibold'
-                    : st.status === 'completed'
-                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                      : 'bg-[#141311] border-[#312F2B] text-[#6E6A63]'
-                }`}
-              >
-                {st.status === 'completed' ? (
-                  <Check className="w-3 h-3 text-emerald-400 shrink-0" />
-                ) : st.status === 'active' ? (
-                  <span className="w-2 h-2 rounded-full bg-[#D97757] animate-ping shrink-0" />
-                ) : (
-                  <span className="w-2 h-2 rounded-full bg-[#6E6A63] shrink-0" />
-                )}
-                <span className="truncate">{st.shortLabel}</span>
-              </div>
-            ))}
+            {dashboardProgressStepInfo.steps.map((st) => {
+              const isDone = st.status === 'completed';
+              const isCurrent = st.status === 'active';
+              return (
+                <div key={st.stepNumber} className="space-y-1.5">
+                  <div className="h-1.5 w-full rounded-full bg-[#141311] overflow-hidden border border-[#2C2A27]">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${
+                        isDone
+                          ? 'w-full bg-[#6B9E78]'
+                          : isCurrent
+                            ? 'w-2/3 bg-[#D97757]'
+                            : 'w-0 bg-transparent'
+                      }`}
+                    />
+                  </div>
+                  <div
+                    className={`flex items-center justify-between text-[11px] font-mono truncate ${
+                      isCurrent
+                        ? 'text-[#ECEAE4] font-semibold'
+                        : isDone
+                          ? 'text-[#6B9E78]'
+                          : 'text-[#6E6A63]'
+                    }`}
+                  >
+                    <span className="truncate">
+                      0{st.stepNumber} · {st.shortLabel}
+                    </span>
+                    {isDone && <Check className="w-3 h-3 text-[#6B9E78] shrink-0" />}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}

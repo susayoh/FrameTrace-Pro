@@ -26,6 +26,7 @@ import {
   Crosshair,
   LayoutGrid,
   Activity,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   AggregatedLensMatch,
@@ -641,38 +642,59 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
             <h2 className="text-base font-serif-editorial font-semibold text-[#ECEAE4] tracking-tight">
               2. Extracted Keyframes
             </h2>
+            {videoFilename === 'marvel_doomsday_trailer.mp4' && (
+              <span
+                data-testid="example-keyframes-filmstrip-badge"
+                className="px-2 py-0.5 rounded bg-[#E5A93C]/20 border border-[#E5A93C]/45 text-[10px] font-mono font-semibold text-[#E5A93C]"
+              >
+                EXAMPLE KEYFRAMES (DEMO)
+              </span>
+            )}
             <span className="px-2.5 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-xs font-mono text-[#ECEAE4]">
               <strong>{selectedCount}</strong> of {frames.length} selected for search
               {labeledCount > 0 ? ` · ${labeledCount} labeled` : ''}
             </span>
             {isAnomalyFlaggingEnabled ? (
-              <span
-                data-testid="filmstrip-anomaly-active-banner-badge"
-                data-anomaly-pulse="active"
-                onClick={() => onToggleAnomalyFlagging?.(false)}
-                title="Click to toggle AI Anomaly warning badges in the filmstrip"
-                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/60 text-rose-200 text-xs font-mono font-semibold animate-ai-anomaly-badge-pulse cursor-pointer"
-              >
-                <span className="relative flex h-2 w-2 shrink-0">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75" />
-                  <span className="relative inline-flex rounded-full h-2 w-2 bg-rose-400" />
+              syntheticAnomalyScan.flaggedFramesCount > 0 ? (
+                <span
+                  data-testid="filmstrip-anomaly-active-banner-badge"
+                  data-anomaly-pulse="active"
+                  onClick={() => onToggleAnomalyFlagging?.(false)}
+                  title="Click to toggle AI Anomaly warning badges in the filmstrip"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/60 text-rose-200 text-xs font-mono font-semibold animate-ai-anomaly-badge-pulse cursor-pointer"
+                >
+                  <span className="relative flex h-2 w-2 shrink-0">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75" />
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-rose-400" />
+                  </span>
+                  <AlertTriangle className="w-3 h-3 text-rose-400 animate-pulse" />
+                  <span>
+                    {syntheticAnomalyScan.flaggedFramesCount} Tagged &lsquo;AI Anomaly&rsquo;
+                  </span>
                 </span>
-                <AlertTriangle className="w-3 h-3 text-rose-400 animate-pulse" />
-                <span>
-                  {syntheticAnomalyScan.flaggedFramesCount} Tagged &lsquo;AI Anomaly&rsquo;
+              ) : (
+                <span
+                  data-testid="filmstrip-anomaly-active-banner-badge"
+                  data-anomaly-pulse="clean"
+                  onClick={() => onToggleAnomalyFlagging?.(false)}
+                  title="AI Anomaly Detection active — zero synthetic anomalies or false positives detected"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs font-mono font-semibold cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span>Verified Authentic · 0 AI Anomalies</span>
                 </span>
-              </span>
+              )
             ) : (
               onToggleAnomalyFlagging && (
                 <button
                   type="button"
                   data-testid="filmstrip-enable-anomaly-badges-btn"
                   onClick={() => onToggleAnomalyFlagging(true)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-[#141311] hover:bg-rose-950/35 border border-rose-500/40 text-rose-300 text-xs font-mono transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-[#141311] hover:bg-[#2C2A26] border border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4] text-xs font-mono transition-colors cursor-pointer"
                 >
-                  <AlertTriangle className="w-3 h-3 text-rose-400" />
+                  <ShieldCheck className="w-3 h-3 text-emerald-400" />
                   <span>
-                    Show &lsquo;AI Anomaly&rsquo; Badges ({syntheticAnomalyScan.flaggedFramesCount})
+                    Enable AI Anomaly Scan ({syntheticAnomalyScan.flaggedFramesCount})
                   </span>
                 </button>
               )

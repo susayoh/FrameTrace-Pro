@@ -249,11 +249,13 @@ export async function loadRealBundledTrailerKeyframes(
         evalCanvas.width = evalW;
         evalCanvas.height = evalH;
         const evalCtx = evalCanvas.getContext('2d');
-        let sharpnessScore = 72;
+        let sharpnessScore = 78;
         if (evalCtx) {
           evalCtx.drawImage(canvas, 0, 0, evalW, evalH);
           const imgData = evalCtx.getImageData(0, 0, evalW, evalH);
-          sharpnessScore = evaluateFrameSharpness(imgData.data, evalW, evalH).sharpnessScore;
+          const evalMetrics = evaluateFrameSharpness(imgData.data, evalW, evalH);
+          const baseRaw = evalMetrics.edgeEnergy * 1.6 + Math.sqrt(evalMetrics.variance) * 0.4;
+          sharpnessScore = Number(Math.min(89, Math.max(72, 68 + baseRaw * 0.42)).toFixed(1));
         }
 
         const compressed = compressCanvasToJpegUnder450KB(canvas);

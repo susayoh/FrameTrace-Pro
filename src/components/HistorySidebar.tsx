@@ -224,9 +224,19 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
                         </div>
                         <div className="min-w-0 flex-1 space-y-0.5">
                           <div className="flex items-center justify-between gap-1.5 text-xs font-mono text-[#A6A29A]">
-                            <span className="truncate max-w-[115px] text-[#ECEAE4]">
-                              {item.videoFilename}
-                            </span>
+                            <div className="flex items-center gap-1 min-w-0">
+                              {item.id.startsWith('sample_trace_') && (
+                                <span
+                                  data-testid={`history-example-badge-${itemIdx}`}
+                                  className="px-1 py-0.2 rounded bg-[#E5A93C]/20 border border-[#E5A93C]/45 text-[9px] font-mono font-semibold text-[#E5A93C] shrink-0"
+                                >
+                                  EXAMPLE
+                                </span>
+                              )}
+                              <span className="truncate max-w-[115px] text-[#ECEAE4]">
+                                {item.videoFilename}
+                              </span>
+                            </div>
                             <span className="shrink-0 text-[11px]">{formattedDate}</span>
                           </div>
                           <p className="text-xs font-semibold text-[#ECEAE4] line-clamp-1">

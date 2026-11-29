@@ -388,6 +388,39 @@ export interface StandaloneImageHistorySnapshot {
   activeRatio?: string;
 }
 
+export type DescriptionSubjectCategory =
+  | 'any'
+  | 'person_character'
+  | 'movie_tv_scene'
+  | 'object_product'
+  | 'anime_gaming'
+  | 'viral_clip_meme';
+
+export interface DescriptionCandidateEntity {
+  id: string;
+  name: string;
+  entityType: string;
+  creatorOrOrigin: string;
+  releaseYearOrEra: string;
+  confidencePercent: number;
+  whyItMatches: string;
+  matchingTraits: string[];
+  primaryUrl: string;
+  verificationQueries: string[];
+  thumbnailUrl?: string;
+  imageGallery?: string[];
+  imageCaption?: string;
+}
+
+export interface DescriptionQueryHistorySnapshot {
+  description: string;
+  subjectCategory: DescriptionSubjectCategory;
+  eraOrYearHint?: string;
+  quoteOrDialogueHint?: string;
+  visualDetailsHint?: string;
+  candidateEntities?: DescriptionCandidateEntity[];
+}
+
 export interface SearchHistoryItem {
   id: string;
   videoFilename: string;
@@ -396,7 +429,7 @@ export interface SearchHistoryItem {
   summary: string;
   likelyTitle: string;
   searchMode?: SearchMode;
-  mediaType?: 'video' | 'image';
+  mediaType?: 'video' | 'image' | 'description';
   videoObjectUrl?: string;
   previewImageUrl?: string;
   topLinks: {
@@ -410,6 +443,7 @@ export interface SearchHistoryItem {
   framesSnapshot?: ExtractedFrame[];
   videoDuration?: number;
   standaloneImageSnapshot?: StandaloneImageHistorySnapshot;
+  descriptionQuerySnapshot?: DescriptionQueryHistorySnapshot;
 }
 
 export interface CropRect {
@@ -574,7 +608,7 @@ export interface AutoSavedSessionSettings {
   isCompareMode: boolean;
   resolutionDisplayMode: 'source' | 'frame';
   isSnapToNearestKeyframe: boolean;
-  studioWorkstationMode: 'dual' | 'video' | 'image';
+  studioWorkstationMode: 'dual' | 'video' | 'image' | 'describe';
   retentionPolicy: HistoryRetentionPolicy;
   isTrimEnabled: boolean;
   trimStartTime: number;

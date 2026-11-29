@@ -2499,7 +2499,7 @@ export interface StudioMiniPlayerOverlayProps {
   onChangeAudioVolume?: (volume: number) => void;
 }
 
-const LOCAL_STORAGE_MINI_PLAYER_MINIMIZED_KEY = 'frametrace_mini_player_minimized_v1';
+const LOCAL_STORAGE_MINI_PLAYER_MINIMIZED_KEY = 'frametrace_mini_player_minimized_v2';
 
 export const StudioMiniPlayerOverlay: React.FC<StudioMiniPlayerOverlayProps> = ({
   isVisible,
@@ -2518,9 +2518,10 @@ export const StudioMiniPlayerOverlay: React.FC<StudioMiniPlayerOverlayProps> = (
   );
   const [isMiniMinimized, setIsMiniMinimized] = useState<boolean>(() => {
     try {
-      return localStorage.getItem(LOCAL_STORAGE_MINI_PLAYER_MINIMIZED_KEY) === 'true';
+      const stored = localStorage.getItem(LOCAL_STORAGE_MINI_PLAYER_MINIMIZED_KEY);
+      return stored === null ? true : stored !== 'false';
     } catch {
-      return false;
+      return true;
     }
   });
 

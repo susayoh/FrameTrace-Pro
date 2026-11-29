@@ -898,6 +898,9 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
 
   const aspectLabel = formatImageAspectRatioLabel(imageAsset.width, imageAsset.height);
   const kbSize = (imageAsset.sizeBytes / 1024).toFixed(1);
+  const activeExampleStill = SAMPLE_FORENSIC_STILLS.find(
+    (still) => still.filename === imageAsset.filename
+  );
 
   return (
     <section
@@ -914,9 +917,12 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
             <h2 className="text-base sm:text-lg font-serif-editorial font-semibold text-[#ECEAE4] tracking-tight">
               Reverse Image Search
             </h2>
+            <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-[#252422] border border-[#383632] text-[#A6A29A]">
+              Isolated Still-Image Workspace
+            </span>
           </div>
           <p className="text-xs text-[#A6A29A]">
-            Upload, paste, or crop any image, screenshot, or frame to find its original source and matching links across the web.
+            Upload, paste, or crop any image or screenshot to find its original source across the web (kept separate from Reverse Video Search).
           </p>
         </div>
 
@@ -952,6 +958,34 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
         </div>
       </div>
 
+      {/* Explicit Example Photo Demo Callout Banner when a preloaded example photo is active */}
+      {activeExampleStill && (
+        <div
+          data-testid="example-photo-demo-banner"
+          className="px-4 sm:px-6 py-2.5 bg-[#E5A93C]/10 border-b border-[#E5A93C]/30 flex flex-wrap items-center justify-between gap-2"
+        >
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[#ECEAE4]">
+            <span className="px-2 py-0.5 rounded font-mono text-[10px] font-semibold uppercase tracking-wider bg-[#E5A93C]/20 text-[#E5A93C] border border-[#E5A93C]/40">
+              EXAMPLE PHOTO (PRELOADED DEMO)
+            </span>
+            <span className="text-[#C7C4BC]">
+              Currently viewing a preloaded example photo:{' '}
+              <strong className="text-[#ECEAE4]">
+                Interstellar (2014) — {activeExampleStill.label}
+              </strong>
+              . Upload or paste your own picture below to run a fresh reverse image search.
+            </span>
+          </div>
+          <label
+            htmlFor="standalone-image-upload-input"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-mono font-medium bg-[#1A1917] hover:bg-[#2C2A26] text-[#E5A93C] hover:text-[#ECEAE4] border border-[#E5A93C]/35 cursor-pointer transition-colors"
+          >
+            <Upload className="w-3 h-3" />
+            <span>Upload Your Own Photo</span>
+          </label>
+        </div>
+      )}
+
       {/* Main 12-Column Split Workstation: Left 7 Cols Image Inspector & Ingestion / Right 5 Cols Pipeline Controls */}
       <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[#312F2B] border-b border-[#312F2B]">
         {/* Left 7 Columns: Standalone Image Viewport, Optical Loupe & Quick Crop */}
@@ -959,6 +993,14 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
           {/* Image Inspector Toolbar */}
           <div className="px-4 sm:px-5 py-3 border-b border-[#312F2B] flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+              {activeExampleStill && (
+                <span
+                  data-testid="example-photo-toolbar-badge"
+                  className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-[#E5A93C]/20 text-[#E5A93C] border border-[#E5A93C]/40"
+                >
+                  EXAMPLE PHOTO
+                </span>
+              )}
               <span className="text-[#ECEAE4] font-semibold truncate max-w-[180px] sm:max-w-[240px]">
                 {imageAsset.filename}
               </span>
@@ -1101,6 +1143,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
               });
             }}
             onMouseMove={(e) => {
+              if (!isLoupeActive) return;
               const rect = e.currentTarget.getBoundingClientRect();
               if (rect.width > 0 && rect.height > 0) {
                 setLoupePointer({
@@ -1341,11 +1384,13 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
               </div>
             )}
 
-            {/* Quick Sample Stills & Import from Active Video Keyframes */}
+            {/* Explicitly Badged Example Photos Switcher (Isolated from Reverse Video Search) */}
             <div className="pt-2 border-t border-[#2A2824] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[#A6A29A]">Sample Stills:</span>
-                {SAMPLE_FORENSIC_STILLS.map((still) => (
+                <span className="px-1.5 py-0.5 rounded bg-[#E5A93C]/15 border border-[#E5A93C]/35 text-[#E5A93C] text-[10px] font-semibold">
+                  Example Photos (Demo):
+                </span>
+                {SAMPLE_FORENSIC_STILLS.map((still, idx) => (
                   <button
                     key={still.id}
                     type="button"
@@ -1357,29 +1402,13 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                         : 'bg-[#141311] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
                     }`}
                   >
-                    {still.label}
+                    Example Photo #{idx + 1}: {still.label}
                   </button>
                 ))}
               </div>
-
-              {videoFrames.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Film className="w-3 h-3 text-[#D97757]" />
-                  <span className="text-[#A6A29A]">Pull Video Frame:</span>
-                  {videoFrames.slice(0, 4).map((vf, idx) => (
-                    <button
-                      key={vf.id}
-                      type="button"
-                      data-testid={`import-video-frame-btn-${idx}`}
-                      onClick={() => handleImportFromVideoKeyframe(vf, idx)}
-                      className="px-2 py-0.5 rounded bg-[#141311] hover:bg-[#2C2A26] border border-[#312F2B] text-[#ECEAE4] transition-colors"
-                      title={`Import video keyframe at TC ${vf.formattedTime}`}
-                    >
-                      #{idx + 1} ({vf.formattedTime})
-                    </button>
-                  ))}
-                </div>
-              )}
+              <span className="text-[10px] text-[#6E6A63]">
+                Isolated from Reverse Video Search
+              </span>
             </div>
           </div>
         </div>
@@ -1528,16 +1557,14 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
               return (
                 <div
                   data-testid="standalone-image-search-progress"
-                  className="p-3 rounded-md bg-[#141311] border border-[#D97757]/45 space-y-2.5"
+                  className="p-3.5 rounded-xl bg-[#141311] border border-[#383530] space-y-2.5"
                 >
-                  <div className="flex items-start justify-between gap-2 text-[11px]">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
                     <div className="flex items-center gap-2 min-w-0">
-                      <div className="p-1 rounded-full bg-[#1A1917] border border-[#D97757]/45 shrink-0">
-                        <BrandLogoMark size={18} spin />
-                      </div>
+                      <span className="w-2 h-2 rounded-full bg-[#D97757] animate-ping shrink-0" />
                       <div className="min-w-0 space-y-0.5">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="px-1.5 py-0.5 rounded bg-[#D97757]/20 border border-[#D97757]/50 text-[10px] font-mono font-bold text-[#D97757]">
+                          <span className="px-1.5 py-0.5 rounded bg-[#24221F] border border-[#383530] text-[10px] font-mono font-semibold text-[#D97757]">
                             {imgStepInfo.stepBadgeText}
                           </span>
                           <span className="text-xs font-semibold text-[#ECEAE4] truncate">
@@ -1549,50 +1576,43 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                         </p>
                       </div>
                     </div>
-                    <span className="font-mono text-[#E28769] font-bold shrink-0">
-                      {imageProgressPercent}% · ~{imageRemainingSeconds}s left
+                    <span className="font-mono text-[#D97757] font-semibold tabular-nums shrink-0">
+                      {imageProgressPercent}% · ~{imageRemainingSeconds}s
                     </span>
                   </div>
 
-                  <div className="relative pt-1 pb-1">
-                    <div className="w-full h-2.5 rounded-full bg-[#24221F] overflow-hidden border border-[#312F2B]">
-                      <div
-                        className="h-full rounded-full bg-gradient-to-r from-[#D97757] via-[#F2A88D] to-[#D97757] animate-progress-shimmer transition-all duration-300 ease-out"
-                        style={{ width: `${Math.max(8, Math.min(100, imageProgressPercent))}%` }}
-                      />
-                    </div>
-                    <div
-                      style={{
-                        left: `clamp(10px, ${Math.max(8, Math.min(100, imageProgressPercent))}%, calc(100% - 10px))`,
-                      }}
-                      className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-5 h-5 rounded-full bg-[#141311] border border-[#D97757] shadow-[0_0_10px_rgba(217,119,87,0.8)] flex items-center justify-center transition-all duration-300 pointer-events-none"
-                    >
-                      <BrandLogoMark size={12} spin />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                    {imgStepInfo.steps.map((st) => (
-                      <div
-                        key={st.stepNumber}
-                        className={`px-2 py-1 rounded text-[10px] font-mono border flex items-center gap-1 truncate ${
-                          st.status === 'active'
-                            ? 'bg-[#D97757]/20 border-[#D97757] text-[#ECEAE4] font-semibold'
-                            : st.status === 'completed'
-                              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                              : 'bg-[#1A1917] border-[#2A2824] text-[#6E6A63]'
-                        }`}
-                      >
-                        {st.status === 'completed' ? (
-                          <Check className="w-2.5 h-2.5 text-emerald-400 shrink-0" />
-                        ) : st.status === 'active' ? (
-                          <span className="w-1.5 h-1.5 rounded-full bg-[#D97757] animate-ping shrink-0" />
-                        ) : (
-                          <span className="w-1.5 h-1.5 rounded-full bg-[#6E6A63] shrink-0" />
-                        )}
-                        <span className="truncate">{st.shortLabel}</span>
-                      </div>
-                    ))}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-0.5">
+                    {imgStepInfo.steps.map((st) => {
+                      const isDone = st.status === 'completed';
+                      const isCurrent = st.status === 'active';
+                      return (
+                        <div key={st.stepNumber} className="space-y-1">
+                          <div className="h-1.5 w-full rounded-full bg-[#24221F] overflow-hidden">
+                            <div
+                              className={`h-full rounded-full transition-all duration-300 ${
+                                isDone
+                                  ? 'w-full bg-[#6B9E78]'
+                                  : isCurrent
+                                    ? 'w-2/3 bg-[#D97757]'
+                                    : 'w-0 bg-transparent'
+                              }`}
+                            />
+                          </div>
+                          <div
+                            className={`flex items-center justify-between text-[10px] font-mono truncate ${
+                              isCurrent
+                                ? 'text-[#ECEAE4] font-semibold'
+                                : isDone
+                                  ? 'text-[#6B9E78]'
+                                  : 'text-[#6E6A63]'
+                            }`}
+                          >
+                            <span className="truncate">0{st.stepNumber} {st.shortLabel}</span>
+                            {isDone && <Check className="w-2.5 h-2.5 text-[#6B9E78] shrink-0" />}
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               );

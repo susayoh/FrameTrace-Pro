@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   aggregateAndRankLensMatches,
+  buildDeterministicDescriptionSearchResult,
   buildForensicMetadataCsv,
   buildForensicMetadataJson,
   buildMarkdownReport,
@@ -2244,18 +2245,71 @@ test('computeSyntheticAnomalyScan, computeReferenceFramePixelSimilarity, and com
     },
   ];
 
-  // 1. Anomaly scan flags frames with high-frequency edge artifacts or unexpected color noise
-  const anomalyScan = computeSyntheticAnomalyScan({
+  // 1. Anomaly scan produces ZERO false positives on authentic keyframes (even when report says "No synthetic face-swap detected")
+  const cleanAnomalyScan = computeSyntheticAnomalyScan({
     frames: sampleFrames,
+    geminiReport: {
+      likelyTitle: 'Avengers: Doomsday — Official Teaser Trailer',
+      likelyCreatorOrSource: 'Marvel Studios',
+      confidenceLevel: 'High',
+      executiveSummary: 'Official Marvel Studios theatrical trailer.',
+      visibleTextAndLogos: ['MARVEL STUDIOS'],
+      spokenQuotesOrLyrics: [],
+      visualClues: {
+        peopleOrCharacters: ['Doctor Doom'],
+        locationsOrSettings: ['Citadel'],
+        mediaOrGameElements: ['2.39:1 Cinemascope'],
+      },
+      searchQueriesSuggested: [],
+      groundedLinks: [],
+      analyzedWithVideoAudio: true,
+      authenticityAssessment:
+        'Verified original IMAX theatrical trailer master. No synthetic face-swap or deepfake interpolation artifacts detected across sampled keyframes.',
+    },
   });
-  assert.equal(anomalyScan.totalFramesScanned, 4);
-  assert.equal(anomalyScan.assessments.length, 4);
-  assert.ok(anomalyScan.flaggedFramesCount >= 1);
+  assert.equal(cleanAnomalyScan.totalFramesScanned, 4);
+  assert.equal(cleanAnomalyScan.assessments.length, 4);
+  assert.equal(
+    cleanAnomalyScan.flaggedFramesCount,
+    0,
+    'Authentic keyframes with negative authenticity verdict must produce zero false positives'
+  );
+  assert.equal(cleanAnomalyScan.overallSequenceRisk, 'Low / Authentic Variance');
+
+  // When a sequence contains a frame with genuine synthetic / spliced manipulation indicators, it accurately flags ONLY the anomalous frame
+  const framesWithAnomaly = [
+    ...sampleFrames,
+    {
+      id: 'kf_anomaly',
+      timestamp: 95.0,
+      formattedTime: '01:35.0',
+      dataUrl: '/sample/frames/doomsday_4.jpg',
+      originalDataUrl: '/sample/frames/doomsday_4.jpg',
+      width: 640,
+      height: 360,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 68500,
+      sharpnessScore: 97.4,
+      selected: true,
+      isCropped: true,
+      source: 'manual' as const,
+      label: 'Synthetic Inpainted Face-Swap Splice Anomaly',
+    },
+  ];
+
+  const anomalyScan = computeSyntheticAnomalyScan({
+    frames: framesWithAnomaly,
+  });
+  assert.equal(anomalyScan.totalFramesScanned, 5);
+  assert.equal(anomalyScan.assessments.length, 5);
+  assert.equal(anomalyScan.flaggedFramesCount, 1);
   const firstFlagged = anomalyScan.assessments.find((a) => a.isFlaggedAnomaly);
   assert.ok(firstFlagged);
+  assert.equal(firstFlagged.frameId, 'kf_anomaly');
   assert.ok(firstFlagged.highFreqEdgeArtifactScore > 0);
   assert.ok(firstFlagged.colorNoiseChromaScore > 0);
-  assert.ok(firstFlagged.combinedAnomalyRiskScore >= 50);
+  assert.ok(firstFlagged.combinedAnomalyRiskScore >= 58);
 
   // 2. AI Similarity Score against a chosen Source/Reference frame from the timeline
   const refSelf = computeReferenceFramePixelSimilarity({
@@ -2296,18 +2350,18 @@ test('computeSyntheticAnomalyScan, computeReferenceFramePixelSimilarity, and com
   // 4. Automatic AI Anomaly Detection background job telemetry
   const bgJobScanning = computeAiAnomalyBackgroundJobState({
     enabled: true,
-    frames: sampleFrames,
+    frames: framesWithAnomaly,
     scannedFramesCount: 2,
   });
   assert.equal(bgJobScanning.status, 'scanning');
-  assert.equal(bgJobScanning.progressPercent, 50);
+  assert.equal(bgJobScanning.progressPercent, 40);
   assert.equal(bgJobScanning.scannedFramesCount, 2);
-  assert.equal(bgJobScanning.totalFramesCount, 4);
+  assert.equal(bgJobScanning.totalFramesCount, 5);
 
   const bgJobComplete = computeAiAnomalyBackgroundJobState({
     enabled: true,
-    frames: sampleFrames,
-    scannedFramesCount: 4,
+    frames: framesWithAnomaly,
+    scannedFramesCount: 5,
   });
   assert.equal(bgJobComplete.status, 'completed');
   assert.equal(bgJobComplete.progressPercent, 100);
@@ -2350,7 +2404,7 @@ test('computeSyntheticAnomalyScan, computeReferenceFramePixelSimilarity, and com
 
   // 6. Full-video AI Anomaly Timeline Heatmap overlays detected anomalies & pinpoints synthetic manipulation hotspots
   const anomalyHeatmap = computeFullVideoAnomalyTimelineHeatmap({
-    frames: sampleFrames,
+    frames: framesWithAnomaly,
     videoDuration: 150.92,
     binCount: 24,
   });
@@ -2369,34 +2423,34 @@ test('computeSyntheticAnomalyScan, computeReferenceFramePixelSimilarity, and com
 
   // 7. Confidence Threshold slider calibrates AI Anomaly Detection sensitivity so only high-probability artifacts trigger the warning badge
   const scanLowThreshold = computeSyntheticAnomalyScan({
-    frames: sampleFrames,
+    frames: framesWithAnomaly,
     confidenceThreshold: 40,
   });
   const scanDefaultThreshold = computeSyntheticAnomalyScan({
-    frames: sampleFrames,
-    confidenceThreshold: 56,
+    frames: framesWithAnomaly,
+    confidenceThreshold: 58,
   });
   const scanStrictThreshold = computeSyntheticAnomalyScan({
-    frames: sampleFrames,
-    confidenceThreshold: 92,
+    frames: framesWithAnomaly,
+    confidenceThreshold: 96,
   });
   assert.equal(scanLowThreshold.confidenceThreshold, 40);
-  assert.equal(scanDefaultThreshold.confidenceThreshold, 56);
-  assert.equal(scanStrictThreshold.confidenceThreshold, 92);
+  assert.equal(scanDefaultThreshold.confidenceThreshold, 58);
+  assert.equal(scanStrictThreshold.confidenceThreshold, 96);
   assert.ok(
     scanLowThreshold.flaggedFramesCount >= scanDefaultThreshold.flaggedFramesCount,
     'Lower confidence threshold should flag at least as many frames as default'
   );
   assert.ok(
     scanStrictThreshold.flaggedFramesCount < scanDefaultThreshold.flaggedFramesCount,
-    'High confidence threshold (92%) should filter out medium-risk artifacts so only high-probability synthetic manipulation triggers the warning badge'
+    'High confidence threshold (96%) should filter out medium-risk artifacts so only ultra-high-probability synthetic manipulation triggers the warning badge'
   );
   assert.equal(scanStrictThreshold.flaggedFramesCount, 0);
 
   const bgJobCalibrated = computeAiAnomalyBackgroundJobState({
     enabled: true,
-    frames: sampleFrames,
-    scannedFramesCount: 4,
+    frames: framesWithAnomaly,
+    scannedFramesCount: 5,
     confidenceThreshold: 80,
   });
   assert.equal(bgJobCalibrated.confidenceThreshold, 80);
@@ -2514,12 +2568,12 @@ test('computeSyntheticAnomalyScan, computeReferenceFramePixelSimilarity, and com
   assert.ok(similarityTrend.summaryHeadline.includes('Avg AI Similarity'));
 
   // 10. Real-Time Video Player Anomaly Heatmap Overlay highlights flagged frames and supports direct point-of-concern scrubbing
-  const firstFlaggedTimestamp = firstFlagged ? firstFlagged.timestamp : 48.0;
+  const firstFlaggedTimestamp = firstFlagged ? firstFlagged.timestamp : 95.0;
   const playerOverlayAtFlagged = computeVideoPlayerAnomalyOverlayState({
-    frames: sampleFrames,
+    frames: framesWithAnomaly,
     currentPlayerTime: firstFlaggedTimestamp,
     videoDuration: 150.92,
-    confidenceThreshold: 56,
+    confidenceThreshold: 58,
   });
   assert.ok(playerOverlayAtFlagged.pointsOfConcern.length >= 1);
   assert.equal(playerOverlayAtFlagged.isPlayheadInsideAnomalyZone, true);
@@ -2529,18 +2583,18 @@ test('computeSyntheticAnomalyScan, computeReferenceFramePixelSimilarity, and com
   assert.ok(playerOverlayAtFlagged.statusBannerText.includes('ACTIVE ANOMALY'));
 
   const playerOverlayNominal = computeVideoPlayerAnomalyOverlayState({
-    frames: sampleFrames,
+    frames: framesWithAnomaly,
     currentPlayerTime: 2.0,
     videoDuration: 150.92,
-    confidenceThreshold: 56,
+    confidenceThreshold: 58,
   });
   assert.equal(playerOverlayNominal.isPlayheadInsideAnomalyZone, false);
   assert.equal(playerOverlayNominal.activePointOfConcern, null);
   assert.ok(playerOverlayNominal.nextPointOfConcern !== null);
 
   // 11. 'Anomaly Gallery' view filter mode ('flagged_anomalies') filters the filmstrip to ONLY display frames flagged as anomalies
-  const anomalyGalleryFiltered = filterKeyframes(sampleFrames, 'flagged_anomalies', {
-    anomalyConfidenceThreshold: 56,
+  const anomalyGalleryFiltered = filterKeyframes(framesWithAnomaly, 'flagged_anomalies', {
+    anomalyConfidenceThreshold: 58,
   });
   assert.equal(
     anomalyGalleryFiltered.length,
@@ -3164,6 +3218,39 @@ test('Fast-First, Deep-on-Demand Hybrid Search Engine: 64-bit dHash, Hamming dis
   assert.equal(initTel.stages[0].id, 'local_cache');
   assert.equal(initTel.stages[3].id, 'tier2_deep');
 });
+
+test('Describe & Match Engine: buildDeterministicDescriptionSearchResult and computeSearchProgressStepInfo with isDescriptionSearch', () => {
+  const doomDescResult = buildDeterministicDescriptionSearchResult({
+    description: 'Man in a green hooded cloak removing a silver metallic mask on a stage',
+    subjectCategory: 'person_character',
+    eraOrYearHint: '2024–2026',
+    quoteOrDialogueHint: 'New mask, same task',
+  });
+  assert.ok(doomDescResult.report.likelyTitle.includes('Doctor Doom'));
+  assert.equal(doomDescResult.report.confidenceLevel, 'High');
+  assert.ok(doomDescResult.candidateEntities.length >= 3);
+  assert.equal(doomDescResult.candidateEntities[0].confidencePercent, 98);
+  assert.ok(doomDescResult.matches.length >= 3);
+
+  const customObjectResult = buildDeterministicDescriptionSearchResult({
+    description: 'Vintage silver Sony Walkman cassette player with orange foam headphones',
+    subjectCategory: 'object_product',
+    eraOrYearHint: '1979',
+    visualDetailsHint: 'Brushed aluminum body with orange hot-line button',
+  });
+  assert.ok(customObjectResult.report.likelyTitle.length > 5);
+  assert.ok(customObjectResult.candidateEntities.length >= 3);
+  assert.ok(customObjectResult.matches.length >= 4);
+
+  const descProgressInfo = computeSearchProgressStepInfo({
+    progressPercent: 45,
+    isDescriptionSearch: true,
+  });
+  assert.equal(descProgressInfo.currentStepNumber, 2);
+  assert.equal(descProgressInfo.steps[0].shortLabel, '1. Parse Traits');
+  assert.equal(descProgressInfo.steps[1].shortLabel, '2. Entity & Quote Match');
+});
+
 
 
 

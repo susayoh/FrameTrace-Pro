@@ -33,11 +33,12 @@ import {
   ChevronLeft,
   ChevronRight,
   Tag,
-  Music,
+  Compass,
 } from 'lucide-react';
 import {
   AggregatedLensMatch,
   ConditionedFramePayload,
+  DescriptionQueryHistorySnapshot,
   ExponentialBackoffRetryState,
   ExtractedFrame,
   FilmstripFilterMode,
@@ -118,6 +119,7 @@ import { D3ScrubberHeatmap } from './components/D3ScrubberHeatmap';
 import { CodebaseDetailsView, computeLiveCodebaseTelemetry } from './components/CodebaseDetailsView';
 import { BrandLogoMark, StartupSplashScreen } from './components/StartupSplashScreen';
 import { ReverseImageSearchPanel } from './components/ReverseImageSearchPanel';
+import { DescriptionSearchPanel } from './components/DescriptionSearchPanel';
 import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal';
 import { StudioMiniPlayerOverlay, StudioMusicPlayerPanel } from './components/StudioMusicPlayerPanel';
 import {
@@ -547,7 +549,9 @@ export default function App() {
 
   // Settings, Codebase Telemetry, DevTools, Startup Screen, Workstation Mode, Audio Volume & History
   const [showStartupScreen, setShowStartupScreen] = useState<boolean>(false);
-  const [studioWorkstationMode, setStudioWorkstationMode] = useState<'dual' | 'video' | 'image' | 'songs'>('video');
+  const [studioWorkstationMode, setStudioWorkstationMode] = useState<
+    'dual' | 'video' | 'image' | 'describe' | 'songs'
+  >('video');
   const [audioVolume, setAudioVolume] = useState<number>(() => readPersistedAudioVolume(0.9));
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [isCodebaseViewOpen, setIsCodebaseViewOpen] = useState<boolean>(false);
@@ -609,6 +613,12 @@ export default function App() {
     imageAsset?: StandaloneImageHistorySnapshot;
     previewImageUrl?: string;
   } | null>(null);
+  const [restoredDescriptionTrace, setRestoredDescriptionTrace] = useState<{
+    token: number;
+    snapshot: DescriptionQueryHistorySnapshot;
+    geminiReport: GeminiDetectiveReport | null;
+    lensMatches: AggregatedLensMatch[];
+  } | null>(null);
   const [lastShortcutTriggered, setLastShortcutTriggered] = useState<string | null>(null);
   const [isReadOnlySharedView, setIsReadOnlySharedView] = useState<boolean>(false);
   const [sharedTraceTimestamp, setSharedTraceTimestamp] = useState<string | null>(null);
@@ -658,6 +668,22 @@ export default function App() {
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const magnifierCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const magnifierLensContainerRef = useRef<HTMLDivElement | null>(null);
+  const magnifierCoordsTextRef = useRef<HTMLSpanElement | null>(null);
+  const magnifierImageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const magnifierRafRef = useRef<number | null>(null);
+  const magnifierPointerRef = useRef<{
+    normX: number;
+    normY: number;
+    viewportWidth: number;
+    viewportHeight: number;
+  }>({
+    normX: 0.5,
+    normY: 0.5,
+    viewportWidth: 640,
+    viewportHeight: 340,
+  });
+  const magnifierLastStateSyncMsRef = useRef<number>(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const mainWorkspaceRef = useRef<HTMLElement | null>(null);
   const dragDepthRef = useRef<number>(0);
@@ -1551,11 +1577,46 @@ export default function App() {
     });
 
     setActiveHistoryId(restored.activeHistoryId);
+    setRestoredHistoryNotice(restored.bannerText);
+
+    if (restored.mediaType === 'image') {
+      // Strictly isolate Reverse Image Search history restoration from Reverse Video Search state
+      setRestoredHistoryTrace({
+        id: `${item.id}_${Date.now()}`,
+        filename: restored.videoFilename,
+        report: restored.geminiReport,
+        matches: restored.lensMatches,
+        imageAsset: restored.standaloneImageSnapshot,
+        previewImageUrl: restored.previewImageUrl,
+      });
+      setStudioWorkstationMode('image');
+      window.setTimeout(() => {
+        const targetEl = document.getElementById('reverse-image-search');
+        targetEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 40);
+      return;
+    }
+
+    if (restored.mediaType === 'description') {
+      // Strictly isolate Describe & Match history restoration from Reverse Video & Image states
+      if (restored.descriptionQuerySnapshot) {
+        setRestoredDescriptionTrace({
+          token: Date.now(),
+          snapshot: restored.descriptionQuerySnapshot,
+          geminiReport: restored.geminiReport,
+          lensMatches: restored.lensMatches,
+        });
+      }
+      setStudioWorkstationMode('describe');
+      return;
+    }
+
+    // Video history item: restore into Reverse Video Search workspace only
     setVideoFilename(restored.videoFilename);
     setVideoObjectUrl(restored.videoObjectUrl || null);
     setVideoDuration(restored.videoDuration);
     setActiveTracePreviewImageUrl(restored.previewImageUrl);
-    setActiveTraceMediaType(restored.mediaType);
+    setActiveTraceMediaType('video');
     setSearchMode(restored.searchMode);
     setGeminiError(null);
     setLensError(null);
@@ -1565,25 +1626,9 @@ export default function App() {
       setFrames(restored.restoredFrames);
       setCurrentPlayerTime(restored.restoredFrames[0].timestamp || 0);
     }
-    setRestoredHistoryTrace({
-      id: `${item.id}_${Date.now()}`,
-      filename: restored.videoFilename,
-      report: restored.geminiReport,
-      matches: restored.lensMatches,
-      imageAsset: restored.standaloneImageSnapshot,
-      previewImageUrl: restored.previewImageUrl,
-    });
-    setRestoredHistoryNotice(restored.bannerText);
-    if (restored.mediaType === 'image') {
-      setStudioWorkstationMode('image');
-    } else {
-      setStudioWorkstationMode('video');
-    }
+    setStudioWorkstationMode('video');
     window.setTimeout(() => {
-      const targetId =
-        restored.mediaType === 'image' ? 'reverse-image-search' : 'results-dashboard';
-      const targetEl =
-        document.getElementById(targetId) || document.getElementById('results-dashboard');
+      const targetEl = document.getElementById('results-dashboard');
       targetEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 40);
   };
@@ -1609,11 +1654,12 @@ export default function App() {
     lMatches: AggregatedLensMatch[],
     snapshotFrames?: ExtractedFrame[],
     options?: {
-      mediaType?: 'video' | 'image';
+      mediaType?: 'video' | 'image' | 'description';
       videoObjectUrl?: string | null;
       previewImageUrl?: string;
       videoDuration?: number;
       standaloneImageSnapshot?: StandaloneImageHistorySnapshot;
+      descriptionQuerySnapshot?: DescriptionQueryHistorySnapshot;
     }
   ) => {
     const topLinks: SearchHistoryItem['topLinks'] = [];
@@ -1635,25 +1681,36 @@ export default function App() {
       });
     }
 
-    const effectiveFrames =
-      Array.isArray(snapshotFrames) && snapshotFrames.length > 0
-        ? snapshotFrames
-        : frames;
     const resolvedMediaType =
       options?.mediaType ||
-      (options?.standaloneImageSnapshot ? 'image' : 'video');
+      (options?.descriptionQuerySnapshot
+        ? 'description'
+        : options?.standaloneImageSnapshot
+          ? 'image'
+          : 'video');
+
+    const effectiveFrames =
+      resolvedMediaType === 'video'
+        ? Array.isArray(snapshotFrames) && snapshotFrames.length > 0
+          ? snapshotFrames
+          : frames
+        : Array.isArray(snapshotFrames)
+          ? snapshotFrames
+          : [];
+
     const resolvedPreviewUrl =
       options?.previewImageUrl ||
+      options?.descriptionQuerySnapshot?.candidateEntities?.[0]?.thumbnailUrl ||
       options?.standaloneImageSnapshot?.dataUrl ||
       effectiveFrames[0]?.dataUrl ||
       lMatches[0]?.thumbnail ||
-      '/sample/frames/doomsday_1.jpg';
+      (resolvedMediaType === 'description' ? '' : '/sample/frames/doomsday_1.jpg');
     const resolvedVideoObjectUrl =
       options?.videoObjectUrl !== undefined
         ? options.videoObjectUrl || ''
-        : resolvedMediaType === 'image'
-        ? ''
-        : videoObjectUrl || '';
+        : resolvedMediaType !== 'video'
+          ? ''
+          : videoObjectUrl || '';
 
     const newItem: SearchHistoryItem = {
       id: `trace_${Date.now()}`,
@@ -1676,6 +1733,7 @@ export default function App() {
       lensMatches: lMatches,
       framesSnapshot: effectiveFrames,
       standaloneImageSnapshot: options?.standaloneImageSnapshot,
+      descriptionQuerySnapshot: options?.descriptionQuerySnapshot,
     };
 
     setHistory((prev) => {
@@ -1693,8 +1751,10 @@ export default function App() {
       return updated;
     });
     setActiveHistoryId(newItem.id);
-    setActiveTracePreviewImageUrl(resolvedPreviewUrl);
-    setActiveTraceMediaType(resolvedMediaType);
+    if (resolvedMediaType === 'video') {
+      setActiveTracePreviewImageUrl(resolvedPreviewUrl);
+      setActiveTraceMediaType('video');
+    }
     setRestoredHistoryNotice(null);
   };
 
@@ -3227,156 +3287,172 @@ export default function App() {
       ? getSamplePosterForTime(currentPlayerTime)
       : frames[0]?.dataUrl || '');
 
-  // Real-time canvas sampling for the Source Monitor magnifying glass (decoded video or poster/keyframe fallback)
-  useEffect(() => {
-    if (!isMagnifierActive) return;
-    let rafId: number | null = null;
-    let fallbackImg: HTMLImageElement | null = null;
-
-    const sampleCenterHex = (ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement) => {
-      try {
-        const midX = Math.floor(canvas.width / 2);
-        const midY = Math.floor(canvas.height / 2);
-        const pixel = ctx.getImageData(midX, midY, 1, 1).data;
-        const toHex = (n: number) => n.toString(16).padStart(2, '0').toUpperCase();
-        setMagnifierSampledHex(`#${toHex(pixel[0])}${toHex(pixel[1])}${toHex(pixel[2])}`);
-      } catch {
-        // ignore cross-origin read errors
-      }
-    };
-
-    const drawSourceWithObjectContain = (
-      ctx: CanvasRenderingContext2D,
-      canvas: HTMLCanvasElement,
-      source: CanvasImageSource,
-      srcW: number,
-      srcH: number
-    ) => {
-      const vpW = Math.max(1, magnifierPointer.viewportWidth);
-      const vpH = Math.max(1, magnifierPointer.viewportHeight);
-      const srcAspect = srcW / Math.max(1, srcH);
-      const vpAspect = vpW / vpH;
-      let renderW = vpW;
-      let renderH = vpH;
-      let offsetX = 0;
-      let offsetY = 0;
-
-      if (srcAspect > vpAspect) {
-        renderW = vpW;
-        renderH = vpW / srcAspect;
-        offsetY = (vpH - renderH) / 2;
-      } else {
-        renderH = vpH;
-        renderW = vpH * srcAspect;
-        offsetX = (vpW - renderW) / 2;
-      }
-
-      const cursorVpX = magnifierTransform.clampedNormX * vpW;
-      const cursorVpY = magnifierTransform.clampedNormY * vpH;
-      const normX = Math.max(0, Math.min(1, (cursorVpX - offsetX) / Math.max(1, renderW)));
-      const normY = Math.max(0, Math.min(1, (cursorVpY - offsetY) / Math.max(1, renderH)));
-
-      const zoom = magnifierTransform.zoomFactor;
-      const lensPx = magnifierTransform.lensSizePx;
-      const scaleX = srcW / Math.max(1, renderW);
-      const scaleY = srcH / Math.max(1, renderH);
-      const sampleW = Math.max(12, (lensPx / zoom) * scaleX);
-      const sampleH = Math.max(12, (lensPx / zoom) * scaleY);
-      const centerX = normX * srcW;
-      const centerY = normY * srcH;
-      const sx = Math.max(0, Math.min(srcW - sampleW, centerX - sampleW / 2));
-      const sy = Math.max(0, Math.min(srcH - sampleH, centerY - sampleH / 2));
-
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.fillStyle = '#0E0D0C';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.imageSmoothingEnabled = !isMagnifierPixelated;
-      ctx.imageSmoothingQuality = isMagnifierPixelated ? 'low' : 'high';
-      ctx.drawImage(source, sx, sy, sampleW, sampleH, 0, 0, canvas.width, canvas.height);
-
-      if (isMagnifierPixelated && zoom >= 4) {
-        const gridStep = Math.max(6, Math.round(canvas.width / Math.max(8, sampleW)));
-        if (gridStep >= 6) {
-          ctx.strokeStyle = 'rgba(255,255,255,0.08)';
-          ctx.lineWidth = 0.5;
-          ctx.beginPath();
-          for (let gx = gridStep; gx < canvas.width; gx += gridStep) {
-            ctx.moveTo(gx, 0);
-            ctx.lineTo(gx, canvas.height);
-          }
-          for (let gy = gridStep; gy < canvas.height; gy += gridStep) {
-            ctx.moveTo(0, gy);
-            ctx.lineTo(canvas.width, gy);
-          }
-          ctx.stroke();
-        }
-      }
-
-      sampleCenterHex(ctx, canvas);
-    };
-
-    const renderZoomedFrame = () => {
+  // Zero-lag 60fps canvas renderer for the Source Monitor magnifying glass using cached HTMLImageElements
+  const renderMagnifierFrameImmediate = React.useCallback(
+    (pointerOverride?: {
+      normX: number;
+      normY: number;
+      viewportWidth: number;
+      viewportHeight: number;
+    }, sampleHex = false) => {
       const canvas = magnifierCanvasRef.current;
-      const vid = videoRef.current;
       if (!canvas) return;
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
+      const ptr = pointerOverride || magnifierPointerRef.current;
+      const transform = computeMagnifierLensTransform({
+        normX: ptr.normX,
+        normY: ptr.normY,
+        viewportWidth: ptr.viewportWidth,
+        viewportHeight: ptr.viewportHeight,
+        lensSize: 184,
+        zoomFactor: magnifierZoomFactor,
+      });
+
+      // Update floating lens DOM element position directly at 60fps without waiting for React re-render
+      const lensEl = magnifierLensContainerRef.current;
+      if (lensEl) {
+        lensEl.style.left = `${transform.lensLeftPx}px`;
+        lensEl.style.top = `${transform.lensTopPx}px`;
+        lensEl.style.backgroundPosition = `${transform.bgPosXPercent}% ${transform.bgPosYPercent}%`;
+      }
+      const coordsEl = magnifierCoordsTextRef.current;
+      if (coordsEl) {
+        coordsEl.textContent = `X:${Math.round(transform.bgPosXPercent)}% Y:${Math.round(
+          transform.bgPosYPercent
+        )}%`;
+      }
+
+      const drawSourceWithObjectContain = (
+        source: CanvasImageSource,
+        srcW: number,
+        srcH: number
+      ) => {
+        const vpW = Math.max(1, ptr.viewportWidth);
+        const vpH = Math.max(1, ptr.viewportHeight);
+        const srcAspect = srcW / Math.max(1, srcH);
+        const vpAspect = vpW / vpH;
+        let renderW = vpW;
+        let renderH = vpH;
+        let offsetX = 0;
+        let offsetY = 0;
+
+        if (srcAspect > vpAspect) {
+          renderW = vpW;
+          renderH = vpW / srcAspect;
+          offsetY = (vpH - renderH) / 2;
+        } else {
+          renderH = vpH;
+          renderW = vpH * srcAspect;
+          offsetX = (vpW - renderW) / 2;
+        }
+
+        const cursorVpX = transform.clampedNormX * vpW;
+        const cursorVpY = transform.clampedNormY * vpH;
+        const normX = Math.max(0, Math.min(1, (cursorVpX - offsetX) / Math.max(1, renderW)));
+        const normY = Math.max(0, Math.min(1, (cursorVpY - offsetY) / Math.max(1, renderH)));
+
+        const zoom = transform.zoomFactor;
+        const lensPx = transform.lensSizePx;
+        const scaleX = srcW / Math.max(1, renderW);
+        const scaleY = srcH / Math.max(1, renderH);
+        const sampleW = Math.max(12, (lensPx / zoom) * scaleX);
+        const sampleH = Math.max(12, (lensPx / zoom) * scaleY);
+        const centerX = normX * srcW;
+        const centerY = normY * srcH;
+        const sx = Math.max(0, Math.min(srcW - sampleW, centerX - sampleW / 2));
+        const sy = Math.max(0, Math.min(srcH - sampleH, centerY - sampleH / 2));
+
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = '#0E0D0C';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.imageSmoothingEnabled = !isMagnifierPixelated;
+        ctx.imageSmoothingQuality = isMagnifierPixelated ? 'low' : 'high';
+        ctx.drawImage(source, sx, sy, sampleW, sampleH, 0, 0, canvas.width, canvas.height);
+
+        if (isMagnifierPixelated && zoom >= 4) {
+          const gridStep = Math.max(6, Math.round(canvas.width / Math.max(8, sampleW)));
+          if (gridStep >= 6) {
+            ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+            ctx.lineWidth = 0.5;
+            ctx.beginPath();
+            for (let gx = gridStep; gx < canvas.width; gx += gridStep) {
+              ctx.moveTo(gx, 0);
+              ctx.lineTo(gx, canvas.height);
+            }
+            for (let gy = gridStep; gy < canvas.height; gy += gridStep) {
+              ctx.moveTo(0, gy);
+              ctx.lineTo(canvas.width, gy);
+            }
+            ctx.stroke();
+          }
+        }
+
+        if (sampleHex) {
+          try {
+            const midX = Math.floor(canvas.width / 2);
+            const midY = Math.floor(canvas.height / 2);
+            const pixel = ctx.getImageData(midX, midY, 1, 1).data;
+            const toHex = (n: number) => n.toString(16).padStart(2, '0').toUpperCase();
+            setMagnifierSampledHex(`#${toHex(pixel[0])}${toHex(pixel[1])}${toHex(pixel[2])}`);
+          } catch {
+            // ignore cross-origin read errors
+          }
+        }
+      };
+
+      const vid = videoRef.current;
       if (vid && vid.readyState >= 2 && vid.videoWidth > 0 && vid.videoHeight > 0) {
         try {
-          drawSourceWithObjectContain(ctx, canvas, vid, vid.videoWidth, vid.videoHeight);
+          drawSourceWithObjectContain(vid, vid.videoWidth, vid.videoHeight);
+          return;
         } catch {
-          // Fallback to poster image below if video draw fails
+          // Fallback to cached poster image below
         }
-      } else if (magnifierBackdropImageUrl) {
-        if (!fallbackImg) {
-          fallbackImg = new Image();
-          fallbackImg.crossOrigin = 'anonymous';
-          fallbackImg.onload = () => {
-            if (
-              fallbackImg &&
-              fallbackImg.naturalWidth > 0 &&
-              fallbackImg.naturalHeight > 0 &&
-              magnifierCanvasRef.current
-            ) {
-              const fCtx = magnifierCanvasRef.current.getContext('2d');
-              if (fCtx) {
-                try {
-                  drawSourceWithObjectContain(
-                    fCtx,
-                    magnifierCanvasRef.current,
-                    fallbackImg,
-                    fallbackImg.naturalWidth,
-                    fallbackImg.naturalHeight
-                  );
-                } catch {
-                  // ignore
-                }
+      }
+
+      if (magnifierBackdropImageUrl) {
+        let cachedImg = magnifierImageCacheRef.current.get(magnifierBackdropImageUrl);
+        if (!cachedImg) {
+          cachedImg = new Image();
+          cachedImg.crossOrigin = 'anonymous';
+          const imgRef = cachedImg;
+          magnifierImageCacheRef.current.set(magnifierBackdropImageUrl, imgRef);
+          imgRef.onload = () => {
+            if (imgRef.naturalWidth > 0 && imgRef.naturalHeight > 0) {
+              try {
+                drawSourceWithObjectContain(imgRef, imgRef.naturalWidth, imgRef.naturalHeight);
+              } catch {
+                // ignore
               }
             }
           };
-          fallbackImg.src = magnifierBackdropImageUrl;
-        } else if (fallbackImg.complete && fallbackImg.naturalWidth > 0) {
+          imgRef.src = magnifierBackdropImageUrl;
+        } else if (cachedImg.complete && cachedImg.naturalWidth > 0) {
           try {
-            drawSourceWithObjectContain(
-              ctx,
-              canvas,
-              fallbackImg,
-              fallbackImg.naturalWidth,
-              fallbackImg.naturalHeight
-            );
+            drawSourceWithObjectContain(cachedImg, cachedImg.naturalWidth, cachedImg.naturalHeight);
           } catch {
             // ignore
           }
         }
       }
+    },
+    [isMagnifierPixelated, magnifierBackdropImageUrl, magnifierZoomFactor]
+  );
 
+  useEffect(() => {
+    if (!isMagnifierActive) return;
+    let rafId: number | null = null;
+
+    const tick = () => {
+      renderMagnifierFrameImmediate(undefined, true);
       if (isVideoPlaying) {
-        rafId = window.requestAnimationFrame(renderZoomedFrame);
+        rafId = window.requestAnimationFrame(tick);
       }
     };
 
-    renderZoomedFrame();
+    tick();
     return () => {
       if (rafId !== null) {
         window.cancelAnimationFrame(rafId);
@@ -3386,14 +3462,7 @@ export default function App() {
     isMagnifierActive,
     isVideoPlaying,
     currentPlayerTime,
-    isMagnifierPixelated,
-    magnifierBackdropImageUrl,
-    magnifierPointer.viewportWidth,
-    magnifierPointer.viewportHeight,
-    magnifierTransform.clampedNormX,
-    magnifierTransform.clampedNormY,
-    magnifierTransform.zoomFactor,
-    magnifierTransform.lensSizePx,
+    renderMagnifierFrameImmediate,
   ]);
 
   const videoAutoTags = React.useMemo(
@@ -3466,17 +3535,6 @@ export default function App() {
           >
             Image Search
           </a>
-          <button
-            type="button"
-            data-testid="topbar-songs-nav-btn"
-            onClick={() => setStudioWorkstationMode('songs')}
-            className={`inline-flex items-center gap-1 hover:text-[#1ed760] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              studioWorkstationMode === 'songs' ? 'text-[#1ed760] font-semibold' : ''
-            }`}
-          >
-            <Music className="w-3.5 h-3.5 text-[#1DB954]" />
-            <span>Songs</span>
-          </button>
           <a
             href="#results-dashboard"
             onClick={() => {
@@ -3593,7 +3651,7 @@ export default function App() {
             )}
           </button>
 
-          {/* Compact ⚡ Auto | 🚀 Fast | 🔬 Deep Segmented Mode Selector next to Topbar Trace Button */}
+          {/* Compact Auto | Fast | Deep Segmented Mode Selector next to Topbar Trace Button */}
           <div
             role="group"
             aria-label="Hybrid search mode selector"
@@ -3602,9 +3660,9 @@ export default function App() {
           >
             {(
               [
-                { id: 'auto', label: '⚡ Auto', title: 'Auto: Fast pass + auto-escalate if confidence < 80%' },
-                { id: 'fast', label: '🚀 Fast', title: 'Fast: Tier 1 only (lowest quota)' },
-                { id: 'deep', label: '🔬 Deep', title: 'Deep: Full multi-engine investigation immediately' },
+                { id: 'auto', label: 'Auto', title: 'Auto: Fast pass + auto-escalate if confidence < 80%' },
+                { id: 'fast', label: 'Fast', title: 'Fast: Tier 1 only (lowest quota)' },
+                { id: 'deep', label: 'Deep', title: 'Deep: Full multi-engine investigation immediately' },
               ] as const
             ).map((m) => {
               const active = hybridSearchMode === m.id;
@@ -3627,30 +3685,32 @@ export default function App() {
             })}
           </div>
 
-          <button
-            type="button"
-            data-testid="topbar-trace-btn"
-            disabled={selectedFramesCount === 0}
-            onClick={() => handleRunSearchPipeline()}
-            className="px-3 sm:px-4 py-1.5 text-xs font-semibold text-[#141311] bg-[#D97757] hover:bg-[#E28769] disabled:opacity-40 rounded-md transition-colors whitespace-nowrap shrink-0 shadow-sm cursor-pointer"
-          >
-            {isSearching ? (
-              <>
-                <span className="sm:hidden">
-                  Queue{searchTaskQueue.length > 0 ? ` (${searchTaskQueue.length})` : ''}
-                </span>
-                <span className="hidden sm:inline">
-                  Searching · Queue Next
-                  {searchTaskQueue.length > 0 ? ` (${searchTaskQueue.length} Pending)` : ''}
-                </span>
-              </>
-            ) : (
-              <>
-                <span className="sm:hidden">Search ({selectedFramesCount})</span>
-                <span className="hidden sm:inline">Find Video Source ({selectedFramesCount} Frames)</span>
-              </>
-            )}
-          </button>
+          {studioWorkstationMode !== 'describe' && (
+            <button
+              type="button"
+              data-testid="topbar-trace-btn"
+              disabled={selectedFramesCount === 0}
+              onClick={() => handleRunSearchPipeline()}
+              className="px-3 sm:px-4 py-1.5 text-xs font-semibold text-[#141311] bg-[#D97757] hover:bg-[#E28769] disabled:opacity-40 rounded-md transition-colors whitespace-nowrap shrink-0 shadow-sm cursor-pointer"
+            >
+              {isSearching ? (
+                <>
+                  <span className="sm:hidden">
+                    Queue{searchTaskQueue.length > 0 ? ` (${searchTaskQueue.length})` : ''}
+                  </span>
+                  <span className="hidden sm:inline">
+                    Searching · Queue Next
+                    {searchTaskQueue.length > 0 ? ` (${searchTaskQueue.length} Pending)` : ''}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="sm:hidden">Search ({selectedFramesCount})</span>
+                  <span className="hidden sm:inline">Find Video Source ({selectedFramesCount} Frames)</span>
+                </>
+              )}
+            </button>
+          )}
         </div>
       </header>
 
@@ -3683,14 +3743,6 @@ export default function App() {
           >
             Image Search
           </a>
-          <span aria-hidden="true" className="text-[#3E3B36]">·</span>
-          <button
-            type="button"
-            onClick={() => setStudioWorkstationMode('songs')}
-            className="hover:text-[#1ed760] whitespace-nowrap shrink-0 text-[#1DB954] font-semibold cursor-pointer"
-          >
-            Songs
-          </button>
           <span aria-hidden="true" className="text-[#3E3B36]">·</span>
           <a
             href="#results-dashboard"
@@ -3795,31 +3847,45 @@ export default function App() {
                 <div className="flex items-center gap-2">
                   <BrandLogoMark size={15} />
                   <p className="text-[11px] sm:text-xs font-mono uppercase tracking-wider text-[#D97757] font-semibold">
-                    Reverse Video &amp; Image Search Engine
+                    {studioWorkstationMode === 'describe'
+                      ? 'Search Engine'
+                      : studioWorkstationMode === 'image'
+                        ? 'Reverse Image Search Engine'
+                        : 'Reverse Video & Image Search Engine'}
                   </p>
                 </div>
                 <h1 className="text-xl sm:text-3xl font-serif-editorial font-semibold text-[#ECEAE4] tracking-tight">
-                  Find the Original Source of Any Video Clip
+                  {studioWorkstationMode === 'describe'
+                    ? 'Search Engine'
+                    : studioWorkstationMode === 'image'
+                      ? 'Find the Original Source of Any Image'
+                      : 'Find the Original Source of Any Video Clip'}
                 </h1>
                 <p className="text-xs sm:text-sm text-[#A6A29A] max-w-2xl leading-relaxed">
-                  Upload a video or inspect extracted keyframes to identify the movie, show, creator, spoken quotes, and exact matching links across YouTube, TikTok, Reddit, and the web.
+                  {studioWorkstationMode === 'describe'
+                    ? 'Describe what you are looking for in plain words — visual traits, clothing, objects, setting, quotes, or year — and get ranked matches and verified web links.'
+                    : studioWorkstationMode === 'image'
+                      ? 'Upload, paste, or crop any still image or screenshot to identify its original source, creator, and matching appearances across the web.'
+                      : 'Upload a video or inspect extracted keyframes to identify the movie, show, creator, spoken quotes, and exact matching links across YouTube, TikTok, Reddit, and the web.'}
                 </p>
               </div>
               <div className="flex flex-col items-start sm:items-end gap-1.5">
                 <div className="flex flex-wrap items-center gap-2">
-                  <div className="px-2.5 py-1 rounded-md bg-[#22211E] border border-[#312F2B] text-xs font-mono text-[#A6A29A] inline-flex flex-wrap items-center gap-1.5">
-                    <span>
-                      Active Clip: <span className="text-[#ECEAE4] font-semibold">{videoFilename}</span> ·{' '}
-                      {(videoSizeBytes / (1024 * 1024)).toFixed(1)} MB
-                    </span>
-                    <span
-                      title={videoAutoTags.rationale}
-                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#D97757]/15 border border-[#D97757]/45 text-[10px] font-mono font-semibold text-[#D97757]"
-                    >
-                      <Tag className="w-2.5 h-2.5 shrink-0" />
-                      <span>{videoAutoTags.primaryCategory}</span>
-                    </span>
-                  </div>
+                  {(studioWorkstationMode === 'video' || studioWorkstationMode === 'dual') && (
+                    <div className="px-2.5 py-1 rounded-md bg-[#22211E] border border-[#312F2B] text-xs font-mono text-[#A6A29A] inline-flex flex-wrap items-center gap-1.5">
+                      <span>
+                        Active Clip: <span className="text-[#ECEAE4] font-semibold">{videoFilename}</span> ·{' '}
+                        {(videoSizeBytes / (1024 * 1024)).toFixed(1)} MB
+                      </span>
+                      <span
+                        title={videoAutoTags.rationale}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#D97757]/15 border border-[#D97757]/45 text-[10px] font-mono font-semibold text-[#D97757]"
+                      >
+                        <Tag className="w-2.5 h-2.5 shrink-0" />
+                        <span>{videoAutoTags.primaryCategory}</span>
+                      </span>
+                    </div>
+                  )}
                   <button
                     type="button"
                     data-testid="autosave-status-indicator"
@@ -3891,62 +3957,64 @@ export default function App() {
               </div>
             </div>
 
-            {/* 3-Step Visual Workflow Strip: Makes the Reverse Video Search Engine Immediately Understandable */}
-            <div
-              data-testid="reverse-video-quick-guide"
-              className="grid grid-cols-1 md:grid-cols-3 gap-2.5 p-3 rounded-lg bg-[#22211E]/90 border border-[#312F2B]"
-            >
-              <a
-                href="#workspace"
-                className="flex items-start gap-3 p-2.5 rounded-md bg-[#1A1917] hover:bg-[#262420] border border-[#2A2824] transition-colors"
+            {/* 3-Step Visual Workflow Strip: Only rendered in Reverse Video Search mode */}
+            {(studioWorkstationMode === 'video' || studioWorkstationMode === 'dual') && (
+              <div
+                data-testid="reverse-video-quick-guide"
+                className="grid grid-cols-1 md:grid-cols-3 gap-2.5 p-3 rounded-lg bg-[#22211E]/90 border border-[#312F2B]"
               >
-                <span className="w-6 h-6 rounded-full bg-[#D97757]/20 border border-[#D97757]/50 text-[#D97757] font-mono text-xs font-bold inline-flex items-center justify-center shrink-0 mt-0.5">
-                  1
-                </span>
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold text-[#ECEAE4]">Load or Preview Video</p>
-                  <p className="text-[11px] text-[#A6A29A] leading-snug mt-0.5">
-                    Upload an <code className="font-mono text-[#ECEAE4]">.mp4/.mov/.webm</code> clip or scrub the preloaded trailer below.
-                  </p>
-                </div>
-              </a>
+                <a
+                  href="#workspace"
+                  className="flex items-start gap-3 p-2.5 rounded-md bg-[#1A1917] hover:bg-[#262420] border border-[#2A2824] transition-colors"
+                >
+                  <span className="w-6 h-6 rounded-full bg-[#D97757]/20 border border-[#D97757]/50 text-[#D97757] font-mono text-xs font-bold inline-flex items-center justify-center shrink-0 mt-0.5">
+                    1
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-[#ECEAE4]">Load or Preview Video</p>
+                    <p className="text-[11px] text-[#A6A29A] leading-snug mt-0.5">
+                      Upload an <code className="font-mono text-[#ECEAE4]">.mp4/.mov/.webm</code> clip or scrub the preloaded trailer below.
+                    </p>
+                  </div>
+                </a>
 
-              <a
-                href="#filmstrip"
-                className="flex items-start gap-3 p-2.5 rounded-md bg-[#1A1917] hover:bg-[#262420] border border-[#2A2824] transition-colors"
-              >
-                <span className="w-6 h-6 rounded-full bg-[#D97757]/20 border border-[#D97757]/50 text-[#D97757] font-mono text-xs font-bold inline-flex items-center justify-center shrink-0 mt-0.5">
-                  2
-                </span>
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold text-[#ECEAE4]">
-                    Review Keyframes ({selectedFramesCount} of {frames.length} Selected)
-                  </p>
-                  <p className="text-[11px] text-[#A6A29A] leading-snug mt-0.5">
-                    Smart extraction picks the clearest frames automatically, or click <strong>Capture Frame</strong> at any timestamp.
-                  </p>
-                </div>
-              </a>
+                <a
+                  href="#filmstrip"
+                  className="flex items-start gap-3 p-2.5 rounded-md bg-[#1A1917] hover:bg-[#262420] border border-[#2A2824] transition-colors"
+                >
+                  <span className="w-6 h-6 rounded-full bg-[#D97757]/20 border border-[#D97757]/50 text-[#D97757] font-mono text-xs font-bold inline-flex items-center justify-center shrink-0 mt-0.5">
+                    2
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-[#ECEAE4]">
+                      Review Keyframes ({selectedFramesCount} of {frames.length} Selected)
+                    </p>
+                    <p className="text-[11px] text-[#A6A29A] leading-snug mt-0.5">
+                      Smart extraction picks the clearest frames automatically, or click <strong>Capture Frame</strong> at any timestamp.
+                    </p>
+                  </div>
+                </a>
 
-              <a
-                href="#results-dashboard"
-                className="flex items-start gap-3 p-2.5 rounded-md bg-[#1A1917] hover:bg-[#262420] border border-[#2A2824] transition-colors"
-              >
-                <span className="w-6 h-6 rounded-full bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 font-mono text-xs font-bold inline-flex items-center justify-center shrink-0 mt-0.5">
-                  3
-                </span>
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold text-[#ECEAE4]">
-                    Run Search &amp; Read Findings
-                  </p>
-                  <p className="text-[11px] text-[#A6A29A] leading-snug mt-0.5">
-                    See the identified title, creator, verified links, and visual matches ({lensMatches.length} found).
-                  </p>
-                </div>
-              </a>
-            </div>
+                <a
+                  href="#results-dashboard"
+                  className="flex items-start gap-3 p-2.5 rounded-md bg-[#1A1917] hover:bg-[#262420] border border-[#2A2824] transition-colors"
+                >
+                  <span className="w-6 h-6 rounded-full bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 font-mono text-xs font-bold inline-flex items-center justify-center shrink-0 mt-0.5">
+                    3
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-[#ECEAE4]">
+                      Run Search &amp; Read Findings
+                    </p>
+                    <p className="text-[11px] text-[#A6A29A] leading-snug mt-0.5">
+                      See the identified title, creator, verified links, and visual matches ({lensMatches.length} found).
+                    </p>
+                  </div>
+                </a>
+              </div>
+            )}
 
-            {/* Simple Workstation Mode Switcher: Reverse Video Search, Reverse Image Search, or Songs */}
+            {/* Simple Workstation Mode Switcher: Reverse Video Search, Reverse Image Search, Describe & Match, or Songs */}
             <div
               data-testid="workstation-modality-switcher"
               className="flex flex-wrap items-center justify-between gap-2"
@@ -3989,6 +4057,21 @@ export default function App() {
                 <button
                   type="button"
                   role="tab"
+                  data-testid="workstation-mode-describe-btn"
+                  aria-selected={studioWorkstationMode === 'describe'}
+                  onClick={() => setStudioWorkstationMode('describe')}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
+                    studioWorkstationMode === 'describe'
+                      ? 'bg-[#D97757] text-[#141311] font-semibold'
+                      : 'text-[#A6A29A] hover:text-[#ECEAE4]'
+                  }`}
+                >
+                  <Compass className="w-3.5 h-3.5" />
+                  <span>Search Engine</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
                   data-testid="workstation-mode-songs-btn"
                   aria-selected={studioWorkstationMode === 'songs'}
                   onClick={() => setStudioWorkstationMode('songs')}
@@ -3998,21 +4081,22 @@ export default function App() {
                       : 'text-[#A6A29A] hover:text-[#1ed760]'
                   }`}
                 >
-                  <Music className="w-3.5 h-3.5" />
                   <span>Songs</span>
                 </button>
               </div>
 
-              {studioWorkstationMode !== 'image' && studioWorkstationMode !== 'songs' && (
-                <div className="flex items-center gap-3">
-                  <a
-                    href="#results-dashboard"
-                    className="inline-flex items-center gap-1.5 text-xs font-mono text-emerald-400 hover:text-emerald-300 underline underline-offset-4"
-                  >
-                    <span>Jump to Search Results ↓</span>
-                  </a>
-                </div>
-              )}
+              {studioWorkstationMode !== 'image' &&
+                studioWorkstationMode !== 'describe' &&
+                studioWorkstationMode !== 'songs' && (
+                  <div className="flex items-center gap-3">
+                    <a
+                      href="#results-dashboard"
+                      className="inline-flex items-center gap-1.5 text-xs font-mono text-emerald-400 hover:text-emerald-300 underline underline-offset-4"
+                    >
+                      <span>Jump to Search Results ↓</span>
+                    </a>
+                  </div>
+                )}
             </div>
           </div>
 
@@ -4024,11 +4108,11 @@ export default function App() {
             />
           </div>
 
-          {/* Standalone Reverse Image Search Panel when 'image' mode is active */}
+          {/* Standalone Reverse Image Search Panel when 'image' mode is active (Strictly Isolated from Reverse Video Search) */}
           {studioWorkstationMode === 'image' && (
             <ReverseImageSearchPanel
               serpApiKey={serpApiKey}
-              videoFrames={frames}
+              videoFrames={[]}
               restoredHistoryTrace={restoredHistoryTrace}
               showDevToolsMode={isDevToolsUnlocked}
               onOpenSettings={() => {
@@ -4036,10 +4120,6 @@ export default function App() {
                 setIsSettingsOpen(true);
               }}
               onRecordHistoryTrace={(imgName, gReport, lMatches, imgSnapshot) => {
-                if (gReport) setGeminiReport(gReport);
-                if (Array.isArray(lMatches) && lMatches.length > 0) {
-                  setLensMatches(lMatches);
-                }
                 const singleImageFrames: ExtractedFrame[] = imgSnapshot
                   ? [
                       {
@@ -4060,12 +4140,8 @@ export default function App() {
                         label: imgName,
                       },
                     ]
-                  : frames;
-                setVideoFilename(imgName);
-                setVideoObjectUrl(null);
-                if (imgSnapshot) {
-                  setFrames(singleImageFrames);
-                }
+                  : [];
+                // Save to history as an isolated 'image' trace WITHOUT overwriting Reverse Video Search state
                 saveInvestigationToHistory(imgName, 1, gReport, lMatches, singleImageFrames, {
                   mediaType: 'image',
                   videoObjectUrl: '',
@@ -4077,8 +4153,65 @@ export default function App() {
             />
           )}
 
+          {/* Describe & Match Engine Panel when 'describe' mode is active (Strictly Isolated from Video & Image Search) */}
+          {studioWorkstationMode === 'describe' && (
+            <DescriptionSearchPanel
+              restoredSnapshot={restoredDescriptionTrace}
+              onRecordHistoryTrace={({
+                queryTitle,
+                geminiReport: descReport,
+                lensMatches: descMatches,
+                descriptionSnapshot,
+              }) => {
+                saveInvestigationToHistory(queryTitle, 0, descReport, descMatches, [], {
+                  mediaType: 'description',
+                  videoObjectUrl: '',
+                  previewImageUrl: undefined,
+                  videoDuration: 1,
+                  descriptionQuerySnapshot: descriptionSnapshot,
+                });
+              }}
+            />
+          )}
+
           {/* Section 1: Unified Studio Monitor & Pipeline Control Deck */}
-          <div className={studioWorkstationMode === 'image' || studioWorkstationMode === 'songs' ? 'hidden' : 'space-y-6'}>
+          <div
+            className={
+              studioWorkstationMode === 'image' ||
+              studioWorkstationMode === 'describe' ||
+              studioWorkstationMode === 'songs'
+                ? 'hidden'
+                : 'space-y-6'
+            }
+          >
+          {/* Explicit Example Video Demo Banner so users immediately know the preloaded trailer is an example */}
+          {videoFilename === DEFAULT_SAMPLE_FILENAME && (
+            <div
+              data-testid="example-video-demo-banner"
+              className="px-4 sm:px-5 py-2.5 rounded-lg bg-[#E5A93C]/10 border border-[#E5A93C]/35 flex flex-wrap items-center justify-between gap-2.5"
+            >
+              <div className="flex flex-wrap items-center gap-2 text-xs text-[#ECEAE4]">
+                <span className="px-2 py-0.5 rounded font-mono text-[10px] font-semibold uppercase tracking-wider bg-[#E5A93C]/20 text-[#E5A93C] border border-[#E5A93C]/45">
+                  EXAMPLE VIDEO (PRELOADED DEMO)
+                </span>
+                <span className="text-[#C7C4BC]">
+                  Currently loaded with the preloaded example video:{' '}
+                  <strong className="text-[#ECEAE4]">
+                    Avengers: Doomsday — Official Teaser Trailer (marvel_doomsday_trailer.mp4)
+                  </strong>{' '}
+                  and 6 example keyframes so you can test Reverse Video Search right away.
+                </span>
+              </div>
+              <label
+                htmlFor="video-upload-input"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-mono font-medium bg-[#1A1917] hover:bg-[#2C2A26] text-[#E5A93C] hover:text-[#ECEAE4] border border-[#E5A93C]/35 cursor-pointer transition-colors"
+              >
+                <Upload className="w-3 h-3" />
+                <span>Upload Your Own Video</span>
+              </label>
+            </div>
+          )}
+
           <section
             id="workspace"
             aria-label="Video Upload, Scrubber & Smart Keyframe Extraction"
@@ -4097,6 +4230,14 @@ export default function App() {
                     <h2 className="text-base font-serif-editorial font-semibold text-[#ECEAE4] tracking-tight">
                       1. Video Preview &amp; Timeline
                     </h2>
+                    {videoFilename === DEFAULT_SAMPLE_FILENAME && (
+                      <span
+                        data-testid="example-video-header-badge"
+                        className="px-2 py-0.5 rounded bg-[#E5A93C]/20 border border-[#E5A93C]/45 text-[10px] font-mono font-semibold text-[#E5A93C]"
+                      >
+                        EXAMPLE VIDEO (DEMO)
+                      </span>
+                    )}
                     <span
                       data-testid="source-monitor-metadata"
                       title={sourceMonitorResolution.detailText}
@@ -4111,10 +4252,10 @@ export default function App() {
                       <button
                         type="button"
                         onClick={handleLoadBundledSampleVideo}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#A6A29A] hover:text-[#ECEAE4] bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#E5A93C] hover:text-[#ECEAE4] bg-[#1A1917] hover:bg-[#2C2A26] border border-[#E5A93C]/35 rounded-md transition-colors whitespace-nowrap cursor-pointer"
                       >
-                        <Film className="w-3.5 h-3.5 text-[#D97757]" />
-                        <span>Load Sample Trailer</span>
+                        <Film className="w-3.5 h-3.5 text-[#E5A93C]" />
+                        <span>Load Example Trailer (Demo)</span>
                       </button>
                     )}
                     <input
@@ -4426,16 +4567,31 @@ export default function App() {
                   if (droppedFile) handleVideoFileSelected(droppedFile);
                 }}
                 onMouseMove={(e) => {
+                  if (!isMagnifierActive) return;
                   const rect = e.currentTarget.getBoundingClientRect();
                   if (rect.width > 0 && rect.height > 0) {
                     const normX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
                     const normY = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-                    setMagnifierPointer({
+                    const nextPtr = {
                       normX,
                       normY,
                       viewportWidth: rect.width,
                       viewportHeight: rect.height,
+                    };
+                    magnifierPointerRef.current = nextPtr;
+                    if (magnifierRafRef.current !== null) {
+                      window.cancelAnimationFrame(magnifierRafRef.current);
+                    }
+                    const nowMs = performance.now();
+                    const shouldSyncReactState =
+                      nowMs - magnifierLastStateSyncMsRef.current >= 110;
+                    magnifierRafRef.current = window.requestAnimationFrame(() => {
+                      renderMagnifierFrameImmediate(nextPtr, shouldSyncReactState);
                     });
+                    if (shouldSyncReactState) {
+                      magnifierLastStateSyncMsRef.current = nowMs;
+                      setMagnifierPointer(nextPtr);
+                    }
                   }
                 }}
                 onTouchMove={(e) => {
@@ -4446,12 +4602,15 @@ export default function App() {
                   if (rect.width > 0 && rect.height > 0) {
                     const normX = Math.max(0, Math.min(1, (touch.clientX - rect.left) / rect.width));
                     const normY = Math.max(0, Math.min(1, (touch.clientY - rect.top) / rect.height));
-                    setMagnifierPointer({
+                    const nextPtr = {
                       normX,
                       normY,
                       viewportWidth: rect.width,
                       viewportHeight: rect.height,
-                    });
+                    };
+                    magnifierPointerRef.current = nextPtr;
+                    renderMagnifierFrameImmediate(nextPtr, false);
+                    setMagnifierPointer(nextPtr);
                   }
                 }}
                 onWheel={(e) => {
@@ -4469,8 +4628,8 @@ export default function App() {
                 onClick={(e) => {
                   if (!isMagnifierActive) return;
                   const rect = e.currentTarget.getBoundingClientRect();
-                  let clickNormX = magnifierPointer.normX;
-                  let clickNormY = magnifierPointer.normY;
+                  let clickNormX = magnifierPointerRef.current.normX;
+                  let clickNormY = magnifierPointerRef.current.normY;
                   if (rect.width > 0 && rect.height > 0 && (e.clientX !== 0 || e.clientY !== 0)) {
                     clickNormX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
                     clickNormY = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
@@ -4565,9 +4724,10 @@ export default function App() {
                   </div>
                 )}
 
-                {/* Real-Time Magnifying Glass Loupe Overlay (activated when holding 'Z' or toggled, no center crosshair) */}
+                {/* Real-Time Magnifying Glass Loupe Overlay (activated when holding 'Z' or toggled, 60fps direct ref positioning) */}
                 {isMagnifierActive && (
                   <div
+                    ref={magnifierLensContainerRef}
                     data-testid="source-monitor-magnifying-glass"
                     role="region"
                     aria-label={`Real-time video magnifying glass (${magnifierTransform.zoomFactor}x zoom)`}
@@ -4583,6 +4743,7 @@ export default function App() {
                       backgroundSize: `${magnifierTransform.bgSizePercent}%`,
                       backgroundPosition: `${magnifierTransform.bgPosXPercent}% ${magnifierTransform.bgPosYPercent}%`,
                       backgroundRepeat: 'no-repeat',
+                      willChange: 'left, top',
                     }}
                     className="absolute z-30 pointer-events-none rounded-full border-2 border-[#D97757] bg-[#141311] shadow-[0_0_0_3px_rgba(20,19,17,0.85),0_12px_32px_rgba(0,0,0,0.85)] overflow-hidden"
                   >
@@ -4617,7 +4778,7 @@ export default function App() {
                         <span className="text-[#D97757] font-bold">
                           {magnifierTransform.zoomFactor}×
                         </span>
-                        <span>
+                        <span ref={magnifierCoordsTextRef}>
                           X:{Math.round(magnifierTransform.bgPosXPercent)}% Y:
                           {Math.round(magnifierTransform.bgPosYPercent)}%
                         </span>
@@ -4774,16 +4935,29 @@ export default function App() {
               {isVideoPlayerHeatmapOverlayEnabled && (
                 <div
                   data-testid="video-player-points-of-concern-bar"
-                  className="px-4 sm:px-5 py-2.5 bg-[#151213] border-t border-rose-500/35 flex flex-wrap items-center justify-between gap-2 text-xs"
+                  className={`px-4 sm:px-5 py-2.5 border-t flex flex-wrap items-center justify-between gap-2 text-xs ${
+                    videoPlayerAnomalyOverlay.pointsOfConcern.length > 0
+                      ? 'bg-[#151213] border-rose-500/35'
+                      : 'bg-[#131715] border-emerald-500/30'
+                  }`}
                 >
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-rose-200 font-semibold">
-                      <ShieldCheck className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                      <span>
-                        AI Check: {videoPlayerAnomalyOverlay.pointsOfConcern.length} suspicious frame
-                        {videoPlayerAnomalyOverlay.pointsOfConcern.length === 1 ? '' : 's'} found
+                    {videoPlayerAnomalyOverlay.pointsOfConcern.length > 0 ? (
+                      <span className="inline-flex items-center gap-1.5 text-rose-200 font-semibold">
+                        <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                        <span>
+                          AI Check: {videoPlayerAnomalyOverlay.pointsOfConcern.length} suspicious frame
+                          {videoPlayerAnomalyOverlay.pointsOfConcern.length === 1 ? '' : 's'} found
+                        </span>
                       </span>
-                    </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 text-emerald-200 font-semibold">
+                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        <span>
+                          AI Check: Verified Authentic · 0 suspicious frames (no synthetic artifacts or false positives)
+                        </span>
+                      </span>
+                    )}
 
                     {videoPlayerAnomalyOverlay.pointsOfConcern.map((poc, idx) => {
                       const isActive =
@@ -4811,7 +4985,11 @@ export default function App() {
 
                   <a
                     href="#forensic-anomaly-section"
-                    className="text-[11px] font-mono text-rose-300 hover:text-rose-200 underline underline-offset-4"
+                    className={`text-[11px] font-mono underline underline-offset-4 ${
+                      videoPlayerAnomalyOverlay.pointsOfConcern.length > 0
+                        ? 'text-rose-300 hover:text-rose-200'
+                        : 'text-emerald-300 hover:text-emerald-200'
+                    }`}
                   >
                     Open AI Detector ↓
                   </a>
@@ -5820,9 +5998,9 @@ export default function App() {
                   >
                     {(
                       [
-                        { id: 'auto', label: '⚡ Auto' },
-                        { id: 'fast', label: '🚀 Fast' },
-                        { id: 'deep', label: '🔬 Deep' },
+                        { id: 'auto', label: 'Auto' },
+                        { id: 'fast', label: 'Fast' },
+                        { id: 'deep', label: 'Deep' },
                       ] as const
                     ).map((m) => {
                       const active = hybridSearchMode === m.id;
@@ -5873,18 +6051,16 @@ export default function App() {
                 {isSearching && (
                   <div
                     data-testid="control-panel-search-progress"
-                    className="p-3.5 rounded-md bg-[#141311] border border-[#D97757]/55 space-y-2.5 shadow-inner"
+                    className="p-3.5 rounded-xl bg-[#141311] border border-[#383530] space-y-2.5"
                   >
-                    <div className="flex items-start justify-between gap-2.5">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="p-1 rounded-full bg-[#1A1917] border border-[#D97757]/45 shrink-0">
-                          <BrandLogoMark size={20} spin />
-                        </div>
+                    <div className="flex items-center justify-between gap-2.5">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="w-2 h-2 rounded-full bg-[#D97757] animate-ping shrink-0" />
                         <div className="min-w-0 space-y-0.5">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span
                               data-testid="control-panel-progress-step-badge"
-                              className="px-1.5 py-0.5 rounded bg-[#D97757]/20 border border-[#D97757]/50 text-[10px] font-mono font-bold text-[#D97757]"
+                              className="px-1.5 py-0.5 rounded bg-[#24221F] border border-[#383530] text-[10px] font-mono font-semibold text-[#D97757]"
                             >
                               {searchStepInfo.stepBadgeText}
                             </span>
@@ -5897,57 +6073,47 @@ export default function App() {
                           </p>
                         </div>
                       </div>
-                      <span className="text-xs font-mono text-[#D97757] font-bold shrink-0">
-                        {searchProgressPercent}% · ~{searchRemainingSeconds}s left
+                      <span className="text-xs font-mono text-[#D97757] font-semibold tabular-nums shrink-0">
+                        {searchProgressPercent}% · ~{searchRemainingSeconds}s
                       </span>
                     </div>
 
-                    {/* Progress Track with Shimmer Fill & Animated Logo Playhead */}
-                    <div className="relative pt-1 pb-1">
-                      <div className="relative w-full h-2.5 rounded-full bg-[#22211E] overflow-hidden border border-[#312F2B]">
-                        <div
-                          style={{ width: `${Math.max(8, searchProgressPercent)}%` }}
-                          className="h-full bg-gradient-to-r from-[#D97757] via-[#F2B89B] to-[#D97757] rounded-full transition-all duration-300 relative overflow-hidden"
-                        >
-                          <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/35 to-transparent animate-progress-shimmer" />
-                        </div>
-                      </div>
-                      <div
-                        style={{
-                          left: `clamp(10px, ${Math.max(8, searchProgressPercent)}%, calc(100% - 10px))`,
-                        }}
-                        className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-5 h-5 rounded-full bg-[#141311] border border-[#D97757] shadow-[0_0_10px_rgba(217,119,87,0.8)] flex items-center justify-center transition-all duration-300 pointer-events-none"
-                      >
-                        <BrandLogoMark size={13} spin />
-                      </div>
-                    </div>
-
-                    {/* 4-Step Pipeline Breakdown Pills */}
+                    {/* Clean Segmented 4-Step Pipeline Track */}
                     <div
                       data-testid="control-panel-progress-steps-grid"
                       className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-0.5"
                     >
-                      {searchStepInfo.steps.map((st) => (
-                        <div
-                          key={st.stepNumber}
-                          className={`px-2 py-1 rounded text-[10px] font-mono border flex items-center gap-1 truncate ${
-                            st.status === 'active'
-                              ? 'bg-[#D97757]/20 border-[#D97757] text-[#ECEAE4] font-semibold'
-                              : st.status === 'completed'
-                                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                                : 'bg-[#1A1917] border-[#2A2824] text-[#6E6A63]'
-                          }`}
-                        >
-                          {st.status === 'completed' ? (
-                            <Check className="w-2.5 h-2.5 text-emerald-400 shrink-0" />
-                          ) : st.status === 'active' ? (
-                            <span className="w-1.5 h-1.5 rounded-full bg-[#D97757] animate-ping shrink-0" />
-                          ) : (
-                            <span className="w-1.5 h-1.5 rounded-full bg-[#6E6A63] shrink-0" />
-                          )}
-                          <span className="truncate">{st.shortLabel}</span>
-                        </div>
-                      ))}
+                      {searchStepInfo.steps.map((st) => {
+                        const isDone = st.status === 'completed';
+                        const isCurrent = st.status === 'active';
+                        return (
+                          <div key={st.stepNumber} className="space-y-1">
+                            <div className="h-1.5 w-full rounded-full bg-[#24221F] overflow-hidden">
+                              <div
+                                className={`h-full rounded-full transition-all duration-300 ${
+                                  isDone
+                                    ? 'w-full bg-[#6B9E78]'
+                                    : isCurrent
+                                      ? 'w-2/3 bg-[#D97757]'
+                                      : 'w-0 bg-transparent'
+                                }`}
+                              />
+                            </div>
+                            <div
+                              className={`flex items-center justify-between text-[10px] font-mono truncate ${
+                                isCurrent
+                                  ? 'text-[#ECEAE4] font-semibold'
+                                  : isDone
+                                    ? 'text-[#6B9E78]'
+                                    : 'text-[#6E6A63]'
+                              }`}
+                            >
+                              <span className="truncate">0{st.stepNumber} {st.shortLabel}</span>
+                              {isDone && <Check className="w-2.5 h-2.5 text-[#6B9E78] shrink-0" />}
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 )}
@@ -6098,16 +6264,28 @@ export default function App() {
           <span aria-hidden="true" className="text-[#3E3B36]">
             ·
           </span>
-          <span className="font-mono text-[11px]">
-            {loadedVideoMetadata.width}×{loadedVideoMetadata.height} px · {loadedVideoMetadata.frameRate} fps ·{' '}
-            {loadedVideoMetadata.mimeType}
-          </span>
-          <span aria-hidden="true" className="hidden sm:inline text-[#3E3B36]">
-            ·
-          </span>
-          <span className="hidden sm:inline font-mono text-[11px]">
-            {frames.length} Keyframes ({selectedFramesCount} Selected)
-          </span>
+          {studioWorkstationMode === 'describe' ? (
+            <span className="font-mono text-[11px]">
+              Search Engine · Natural-Language Identification
+            </span>
+          ) : studioWorkstationMode === 'image' ? (
+            <span className="font-mono text-[11px]">
+              Reverse Image Search · Isolated Still-Image Workspace
+            </span>
+          ) : (
+            <>
+              <span className="font-mono text-[11px]">
+                {loadedVideoMetadata.width}×{loadedVideoMetadata.height} px · {loadedVideoMetadata.frameRate} fps ·{' '}
+                {loadedVideoMetadata.mimeType}
+              </span>
+              <span aria-hidden="true" className="hidden sm:inline text-[#3E3B36]">
+                ·
+              </span>
+              <span className="hidden sm:inline font-mono text-[11px]">
+                {frames.length} Keyframes ({selectedFramesCount} Selected)
+              </span>
+            </>
+          )}
         </div>
 
         <div className="flex items-center gap-2.5">
