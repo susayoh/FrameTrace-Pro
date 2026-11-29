@@ -2,29 +2,47 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   aggregateAndRankLensMatches,
+  buildForensicMetadataCsv,
+  buildForensicMetadataJson,
   buildMarkdownReport,
   buildSessionExportJson,
   buildShareableTraceUrl,
   buildSingleFrameMarkdown,
+  buildSourceComparisonPairForFrame,
+  buildStandaloneImageForensicMarkdown,
+  classifyGroundedLinkClusterCategory,
   classifyMatchVariant,
   classifyPlatform,
+  clusterGroundedLinksByCategory,
   computeAspectRatioCropRect,
   computeAutoExtractTimestamps,
   computeDeepSearchSegmentCandidates,
   computeDeepSearchTimestamps,
+  computeDiffSliderClipGeometry,
+  computeExponentialBackoffDelayMs,
+  computeFilmstripSelectionAnimation,
   computeFrameSimilarityScore,
+  computeGeminiQuotaTelemetry,
+  computeKeyframeEngineComparison,
   computeMagnifierLensTransform,
+  computeMagnifierSnapshotCropRect,
   computePixelDiffBuffer,
   computeTrimmedSegmentCandidates,
   computeVisualSimilarityHeatmap,
+  createForensicZoomSnapshot,
+  createFrameRegionAnnotation,
   decodeShareableTracePayload,
+  deserializeAutoSavedSessionSnapshot,
   encodeShareableTracePayload,
   enforceHistoryRetentionPolicy,
+  enqueueSearchTask,
   evaluateFrameSharpness,
   filterAndClipFramesForTrimRange,
   filterHistoryItems,
   filterKeyframes,
   findNearestKeyframeForScrubber,
+  formatImageAspectRatioLabel,
+  formatRegionAnnotationSummary,
   formatSourceMonitorResolutionDisplay,
   formatTimestamp,
   formatVideoMetadataSummary,
@@ -32,12 +50,18 @@ import {
   getHighContrastVideoFilter,
   getOriginalFrameDownloadPayload,
   inferVideoMimeType,
+  isGeminiRateLimitResponse,
+  normalizeDrawnAnnotationRect,
   normalizeVideoTrimRange,
   parseFormattedTimestampToSeconds,
   resolveBookmarkTooltipPreview,
+  resolveLensMatchThumbnail,
+  serializeAutoSavedSessionSnapshot,
   sliceVideoBase64ForTrimRange,
   sortKeyframes,
+  STUDIO_KEYBOARD_SHORTCUTS,
   suggestFrameAutoLabels,
+  synthesizeVisualMatchesFromGeminiReport,
 } from './frameMath';
 import { computeCrc32, createZipArchive, dataUrlToUint8Array } from './zipBuilder';
 
@@ -1374,4 +1398,770 @@ test('computePixelDiffBuffer supports pixel-level subtraction and blending modes
   assert.equal(onionDiff.outputRgba[0], 100);
   assert.ok(onionDiff.outputRgba[4] > 140);
 });
+
+test('computeFilmstripSelectionAnimation computes scale and border-glow states for selected and deselected keyframes', () => {
+  const selectedAnim = computeFilmstripSelectionAnimation({ selected: true });
+  const deselectedAnim = computeFilmstripSelectionAnimation({ selected: false });
+  const playheadAnim = computeFilmstripSelectionAnimation({
+    selected: true,
+    isHighlightedByScrubber: true,
+  });
+
+  assert.equal(selectedAnim.scale, 1);
+  assert.ok(selectedAnim.boxShadow.includes('217, 119, 87'));
+  assert.equal(selectedAnim.opacity, 1);
+
+  assert.ok(deselectedAnim.scale < selectedAnim.scale);
+  assert.ok(deselectedAnim.opacity < selectedAnim.opacity);
+
+  assert.ok(playheadAnim.scale > selectedAnim.scale);
+  assert.equal(playheadAnim.borderColor, '#D97757');
+});
+
+test('formatImageAspectRatioLabel and buildStandaloneImageForensicMarkdown format standalone reverse image search dossiers', () => {
+  assert.equal(formatImageAspectRatioLabel(1920, 1080), '16:9');
+  assert.equal(formatImageAspectRatioLabel(1146, 480), '2.39:1');
+  assert.equal(formatImageAspectRatioLabel(1000, 1000), '1:1');
+
+  const md = buildStandaloneImageForensicMarkdown({
+    imageFilename: 'doomsday_citadel_still.jpg',
+    width: 1146,
+    height: 480,
+    sizeBytes: 24500,
+    sharpnessScore: 78.4,
+    isCropped: true,
+    geminiReport: {
+      likelyTitle: 'Avengers: Doomsday — Doctor Doom Still',
+      likelyCreatorOrSource: 'Marvel Studios',
+      confidenceLevel: 'High',
+      executiveSummary: 'Theatrical production still showing Victor von Doom.',
+      visibleTextAndLogos: ['MARVEL STUDIOS'],
+      spokenQuotesOrLyrics: [],
+      visualClues: {
+        peopleOrCharacters: ['Doctor Doom'],
+        locationsOrSettings: ['Citadel'],
+        mediaOrGameElements: ['2.39:1 Still'],
+      },
+      searchQueriesSuggested: ['Doctor Doom Marvel still'],
+      groundedLinks: [
+        {
+          title: 'Marvel Studios Official Page',
+          uri: 'https://www.marvel.com/movies/avengers-doomsday',
+          domain: 'marvel.com',
+        },
+      ],
+      analyzedWithVideoAudio: false,
+    },
+    lensMatches: [],
+  });
+
+  assert.ok(md.includes('Standalone Reverse Image Search Dossier'));
+  assert.ok(md.includes('doomsday_citadel_still.jpg'));
+  assert.ok(md.includes('2.39:1'));
+  assert.ok(md.includes('ROI Cropped'));
+  assert.ok(md.includes('Avengers: Doomsday — Doctor Doom Still'));
+});
+
+test('computeExponentialBackoffDelayMs, isGeminiRateLimitResponse, enqueueSearchTask, and computeGeminiQuotaTelemetry manage 429 retries, task queueing, and quota tracking', () => {
+  // 1. Exponential backoff delays for up to 3 retries (attempts 0, 1, 2)
+  assert.equal(computeExponentialBackoffDelayMs(0, 1500, 12000), 1500);
+  assert.equal(computeExponentialBackoffDelayMs(1, 1500, 12000), 3000);
+  assert.equal(computeExponentialBackoffDelayMs(2, 1500, 12000), 6000);
+  assert.equal(computeExponentialBackoffDelayMs(5, 1500, 12000), 12000);
+
+  // 2. 429 rate-limit response detection
+  assert.equal(isGeminiRateLimitResponse(429, {}), true);
+  assert.equal(
+    isGeminiRateLimitResponse(200, {
+      code: 'GEMINI_QUOTA_EXCEEDED',
+      error: '429 RESOURCE_EXHAUSTED',
+    }),
+    true
+  );
+  assert.equal(isGeminiRateLimitResponse(200, { error: 'Invalid input' }), false);
+
+  // 3. FIFO search task queueing when a search is already running
+  const queued = enqueueSearchTask([], {
+    id: 'task_1',
+    createdAt: '2026-11-28T09:35:00.000Z',
+    videoFilename: 'marvel_doomsday_trailer.mp4',
+    searchMode: 'deepsearch',
+    selectedFramesCount: 6,
+    selectedFrames: [],
+    enableGeminiEngine: true,
+    enableLensEngine: false,
+    analyzeFullVideoAudio: true,
+    isTrimEnabled: false,
+    trimStartTime: 20,
+    trimEndTime: 115,
+    videoDuration: 150.92,
+    autoLabelOnDeepSearch: true,
+    status: 'queued',
+    retryAttempt: 0,
+    maxRetries: 3,
+  });
+  assert.equal(queued.length, 1);
+  assert.equal(queued[0].id, 'task_1');
+  assert.equal(queued[0].status, 'queued');
+
+  // 4. Real-time Gemini API quota telemetry calculation
+  const nowMs = 1_700_000_060_000;
+  const telemetry = computeGeminiQuotaTelemetry({
+    recentRequestTimestampsMs: [nowMs - 45_000, nowMs - 20_000, nowMs - 5_000],
+    dailyRequestsUsed: 18,
+    rpmLimit: 15,
+    dailyLimit: 250,
+    nowMs,
+    activeModel: 'gemini-4-hydrogen',
+    rateLimitHits429: 1,
+    totalRetriesExecuted: 2,
+  });
+
+  assert.equal(telemetry.rpmLimit, 15);
+  assert.equal(telemetry.rpmUsed, 3);
+  assert.equal(telemetry.rateLimitRemaining, 12);
+  assert.equal(telemetry.dailyUsed, 18);
+  assert.equal(telemetry.dailyRemaining, 232);
+  assert.equal(telemetry.dailyUsagePercent, 7.2);
+  assert.equal(telemetry.healthLevel, 'nominal');
+  assert.equal(telemetry.windowResetInSeconds, 15);
+  assert.equal(telemetry.rateLimitHits429, 1);
+  assert.equal(telemetry.totalRetriesExecuted, 2);
+});
+
+test('serializeAutoSavedSessionSnapshot and deserializeAutoSavedSessionSnapshot round-trip frames, settings, and bookmarks for localStorage auto-save', () => {
+  const sampleFrames = [
+    {
+      id: 'frame_uncropped',
+      timestamp: 28.0,
+      formattedTime: '00:28.0',
+      dataUrl: 'data:image/jpeg;base64,UNCROPPED_JPEG',
+      originalDataUrl: 'data:image/jpeg;base64,UNCROPPED_JPEG',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 24500,
+      sharpnessScore: 81.2,
+      selected: true,
+      isCropped: false,
+      source: 'auto' as const,
+      label: 'Citadel Throne Room',
+    },
+    {
+      id: 'frame_cropped',
+      timestamp: 48.0,
+      formattedTime: '00:48.0',
+      dataUrl: 'data:image/jpeg;base64,CROPPED_ROI_JPEG',
+      originalDataUrl: 'data:image/jpeg;base64,FULL_ORIGINAL_JPEG',
+      width: 640,
+      height: 360,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 14200,
+      sharpnessScore: 76.5,
+      selected: false,
+      isCropped: true,
+      source: 'manual' as const,
+      label: 'Doom Mask Close-Up',
+    },
+  ];
+
+  const sampleBookmarks = [
+    {
+      id: 'bm_1',
+      timestamp: 48.0,
+      formattedTime: '00:48.0',
+      label: 'Doctor Doom Mask Reveal',
+      thumbnailDataUrl: '/sample/frames/doomsday_5.jpg',
+      createdAt: '2026-11-28T05:00:00.000Z',
+    },
+  ];
+
+  const serialized = serializeAutoSavedSessionSnapshot({
+    videoFilename: 'marvel_doomsday_trailer.mp4',
+    videoSizeBytes: 14908571,
+    videoDuration: 150.92,
+    frames: sampleFrames,
+    bookmarks: sampleBookmarks,
+    settings: {
+      searchMode: 'deepsearch',
+      frameCountOption: 6,
+      autoLabelOnDeepSearch: true,
+      enableGeminiEngine: true,
+      enableLensEngine: true,
+      analyzeFullVideoAudio: true,
+      isHighContrast: true,
+      showDevTelemetry: true,
+      isCompareMode: false,
+      resolutionDisplayMode: 'frame',
+      isSnapToNearestKeyframe: true,
+      studioWorkstationMode: 'dual',
+      retentionPolicy: 'keep_last_10',
+      isTrimEnabled: true,
+      trimStartTime: 25.0,
+      trimEndTime: 110.0,
+      currentPlayerTime: 48.0,
+    },
+    geminiReport: null,
+    lensMatches: [],
+    savedAt: '2026-11-28T09:50:00.000Z',
+  });
+
+  // Verify uncropped frame deduplicated originalDataUrl in JSON string to save localStorage space
+  const rawParsed = JSON.parse(serialized);
+  assert.equal(rawParsed.frames[0].originalDataUrl, '');
+  assert.equal(rawParsed.frames[1].originalDataUrl, 'data:image/jpeg;base64,FULL_ORIGINAL_JPEG');
+
+  // Verify deserialization restores originalDataUrl on uncropped frame and preserves all settings & bookmarks
+  const restored = deserializeAutoSavedSessionSnapshot(serialized);
+  assert.ok(restored);
+  assert.equal(restored.videoFilename, 'marvel_doomsday_trailer.mp4');
+  assert.equal(restored.frames.length, 2);
+  assert.equal(restored.frames[0].originalDataUrl, 'data:image/jpeg;base64,UNCROPPED_JPEG');
+  assert.equal(restored.frames[1].originalDataUrl, 'data:image/jpeg;base64,FULL_ORIGINAL_JPEG');
+  assert.equal(restored.frames[1].dataUrl, 'data:image/jpeg;base64,CROPPED_ROI_JPEG');
+  assert.equal(restored.bookmarks.length, 1);
+  assert.equal(restored.bookmarks[0].label, 'Doctor Doom Mask Reveal');
+  assert.equal(restored.settings.isHighContrast, true);
+  assert.equal(restored.settings.isTrimEnabled, true);
+  assert.equal(restored.settings.trimStartTime, 25.0);
+  assert.equal(restored.settings.retentionPolicy, 'keep_last_10');
+  assert.equal(deserializeAutoSavedSessionSnapshot('invalid_json'), null);
+});
+
+test('synthesizeVisualMatchesFromGeminiReport generates media-specific visual matches across platforms for any searched picture or video', () => {
+  const customReport = {
+    likelyTitle: 'Interstellar (2014) — Gargantua Black Hole Sequence',
+    likelyCreatorOrSource: 'Paramount Pictures / Directed by Christopher Nolan',
+    confidenceLevel: 'High' as const,
+    executiveSummary: 'Visual keyframes depict the gravitational lensing accretion disk of Gargantua from Interstellar.',
+    visibleTextAndLogos: ['PARAMOUNT', 'IMAX 70MM'],
+    spokenQuotesOrLyrics: ['Do not go gentle into that good night'],
+    visualClues: {
+      peopleOrCharacters: ['Joseph Cooper'],
+      locationsOrSettings: ['Gargantua Accretion Disk'],
+      mediaOrGameElements: ['IMAX 70mm film frame'],
+    },
+    searchQueriesSuggested: [
+      'Interstellar Gargantua black hole official IMAX clip',
+      'Christopher Nolan Interstellar black hole VFX breakdown',
+    ],
+    groundedLinks: [
+      {
+        title: 'Interstellar — Gargantua Visual Effects Breakdown',
+        uri: 'https://www.wired.com/2014/10/astrophysics-interstellar-black-hole/',
+        domain: 'wired.com',
+      },
+    ],
+    analyzedWithVideoAudio: true,
+    searchMode: 'deepsearch' as const,
+  };
+
+  const customFrames = [
+    {
+      id: 'f1',
+      timestamp: 12.5,
+      formattedTime: '00:12.5',
+      dataUrl: 'data:image/jpeg;base64,CUSTOM_FRAME_1',
+    },
+    {
+      id: 'f2',
+      timestamp: 45.0,
+      formattedTime: '00:45.0',
+      dataUrl: 'data:image/jpeg;base64,CUSTOM_FRAME_2',
+    },
+  ];
+
+  const synthesized = synthesizeVisualMatchesFromGeminiReport(customReport, customFrames);
+  assert.ok(synthesized.length >= 4);
+  // None of the matches should reference the Avengers: Doomsday sample video
+  assert.equal(
+    synthesized.some((m) => m.normalizedUrl.includes('avengers-doomsday')),
+    false
+  );
+  // Should include the grounded link and cover all 4 platforms (News & Web, YouTube, Reddit, TikTok / Social)
+  assert.equal(
+    synthesized.some((m) => m.domain === 'wired.com'),
+    true
+  );
+  const platforms = new Set(synthesized.map((m) => m.platform));
+  assert.equal(platforms.has('News & Web'), true);
+  assert.equal(platforms.has('YouTube'), true);
+  assert.equal(platforms.has('Reddit'), true);
+  assert.equal(platforms.has('TikTok / Social'), true);
+  assert.equal(synthesized[0].thumbnail, 'data:image/jpeg;base64,CUSTOM_FRAME_1');
+});
+
+test('computeDiffSliderClipGeometry, buildForensicMetadataJson, buildForensicMetadataCsv, and STUDIO_KEYBOARD_SHORTCUTS support Compare Mode diff slider, metadata export, and shortcuts modal', () => {
+  // 1. Draggable diff slider clip-path geometry
+  const midGeo = computeDiffSliderClipGeometry(50);
+  assert.equal(midGeo.sliderPercent, 50);
+  assert.equal(midGeo.clipPathInsetRightPercent, 50);
+  assert.equal(midGeo.dividerLeftPercent, 50);
+  assert.equal(midGeo.frameAVisiblePercent, 50);
+  assert.equal(midGeo.frameBVisiblePercent, 50);
+
+  const clampedLow = computeDiffSliderClipGeometry(-20);
+  assert.equal(clampedLow.sliderPercent, 0);
+  assert.equal(clampedLow.clipPathInsetRightPercent, 100);
+
+  const clampedHigh = computeDiffSliderClipGeometry(135);
+  assert.equal(clampedHigh.sliderPercent, 100);
+  assert.equal(clampedHigh.clipPathInsetRightPercent, 0);
+
+  // 2. Studio keyboard shortcuts catalog
+  assert.ok(STUDIO_KEYBOARD_SHORTCUTS.length >= 7);
+  assert.ok(STUDIO_KEYBOARD_SHORTCUTS.some((s) => s.keyBadge === '?'));
+  assert.ok(STUDIO_KEYBOARD_SHORTCUTS.some((s) => s.keyBadge === 'Space'));
+  assert.ok(STUDIO_KEYBOARD_SHORTCUTS.some((s) => s.keyBadge === 'M'));
+
+  // 3. Technical metadata & keyframe timestamps JSON & CSV export
+  const exportParams = {
+    videoFilename: 'marvel_doomsday_trailer.mp4',
+    videoSizeBytes: 14908571,
+    videoDurationSeconds: 150.92,
+    loadedVideoMetadata: {
+      width: 1146,
+      height: 480,
+      frameRate: 24,
+      mimeType: 'video/mp4',
+    },
+    frames: [
+      {
+        id: 'kf_1',
+        timestamp: 28.0,
+        formattedTime: '00:28.0',
+        dataUrl: 'data:image/jpeg;base64,1',
+        originalDataUrl: 'data:image/jpeg;base64,1',
+        width: 1146,
+        height: 480,
+        originalWidth: 1146,
+        originalHeight: 480,
+        sizeBytes: 24500,
+        sharpnessScore: 76.4,
+        selected: true,
+        isCropped: false,
+        source: 'auto' as const,
+        label: 'Citadel Throne Room, "Doom"',
+      },
+      {
+        id: 'kf_2',
+        timestamp: 48.0,
+        formattedTime: '00:48.0',
+        dataUrl: 'data:image/jpeg;base64,2',
+        originalDataUrl: 'data:image/jpeg;base64,2',
+        width: 840,
+        height: 360,
+        originalWidth: 1146,
+        originalHeight: 480,
+        sizeBytes: 18200,
+        sharpnessScore: 81.2,
+        selected: false,
+        isCropped: true,
+        source: 'manual' as const,
+        label: 'Doctor Doom Mask Reveal',
+      },
+    ],
+    bookmarks: [
+      {
+        id: 'bm_1',
+        timestamp: 48.0,
+        formattedTime: '00:48.0',
+        label: 'Doom Mask',
+        createdAt: '2026-11-28T05:00:00.000Z',
+      },
+    ],
+    exportedAt: '2026-11-28T21:10:00.000Z',
+  };
+
+  const jsonStr = buildForensicMetadataJson(exportParams);
+  const parsedJson = JSON.parse(jsonStr);
+  assert.equal(parsedJson.videoTechnicalMetadata.filename, 'marvel_doomsday_trailer.mp4');
+  assert.equal(parsedJson.videoTechnicalMetadata.resolution, '1146x480');
+  assert.equal(parsedJson.videoTechnicalMetadata.frameRateFps, 24);
+  assert.equal(parsedJson.videoTechnicalMetadata.mimeType, 'video/mp4');
+  assert.equal(parsedJson.keyframes.length, 2);
+  assert.equal(parsedJson.keyframes[0].formattedTimecode, '00:28.0');
+  assert.equal(parsedJson.keyframes[1].isCropped, true);
+
+  const csvStr = buildForensicMetadataCsv(exportParams);
+  const csvLines = csvStr.split('\n');
+  assert.equal(csvLines.length, 3); // 1 header + 2 keyframes
+  assert.ok(
+    csvLines[0].includes(
+      'video_resolution,video_width,video_height,video_frame_rate_fps,video_mime_type'
+    )
+  );
+  assert.ok(csvLines[1].includes('1146x480,1146,480,24,video/mp4'));
+  assert.ok(csvLines[1].includes('00:28.0'));
+  // Verify CSV escaping of quotes and commas in label
+  assert.ok(csvLines[1].includes('"Citadel Throne Room, ""Doom"""'));
+  assert.ok(csvLines[2].includes('00:48.0'));
+});
+
+test('Canvas region annotations, per-keyframe Compare/Inspect vs. Original Source pair, and Google Lens picture thumbnail resolution work accurately', () => {
+  // 1. Canvas pointer drag normalization (handles inverted drag directions and clamping)
+  const rect = normalizeDrawnAnnotationRect({
+    startX: 800,
+    startY: 360,
+    endX: 200,
+    endY: 120,
+    viewportWidth: 1000,
+    viewportHeight: 480,
+  });
+  assert.equal(rect.x, 0.2);
+  assert.equal(rect.y, 0.25);
+  assert.equal(rect.width, 0.6);
+  assert.equal(rect.height, 0.5);
+
+  const bboxAnn = createFrameRegionAnnotation({
+    id: 'ann_bbox_1',
+    tool: 'bbox',
+    x: rect.x,
+    y: rect.y,
+    width: rect.width,
+    height: rect.height,
+    color: '#EF4444',
+    label: 'Doctor Doom Mask Detail',
+    createdAt: '2026-11-28T21:15:00.000Z',
+  });
+  const highlightAnn = createFrameRegionAnnotation({
+    id: 'ann_hl_2',
+    tool: 'highlight',
+    x: 0.55,
+    y: 0.72,
+    width: 0.35,
+    height: 0.18,
+    color: '#F59E0B',
+    label: 'Studio Watermark Overlay',
+    createdAt: '2026-11-28T21:16:00.000Z',
+  });
+
+  const summaryStr = formatRegionAnnotationSummary(bboxAnn, 1000, 480);
+  assert.ok(summaryStr.includes('[BBox] Doctor Doom Mask Detail (600x240px @ 200,120)'));
+
+  const annotatedFrame = {
+    id: 'kf_ann_1',
+    timestamp: 48.0,
+    formattedTime: '00:48.0',
+    dataUrl: 'data:image/jpeg;base64,CROPPED_DATA',
+    originalDataUrl: 'data:image/jpeg;base64,ORIGINAL_SOURCE_DATA',
+    width: 840,
+    height: 360,
+    originalWidth: 1146,
+    originalHeight: 480,
+    sizeBytes: 19400,
+    sharpnessScore: 84.5,
+    selected: true,
+    isCropped: true,
+    source: 'auto' as const,
+    label: 'Mask Reveal',
+    annotations: [bboxAnn, highlightAnn],
+  };
+
+  // 2. Verify annotations are saved in Session JSON, Forensic Metadata JSON/CSV, and Markdown reports
+  const sessionJson = JSON.parse(
+    buildSessionExportJson({
+      videoFilename: 'marvel_doomsday_trailer.mp4',
+      videoSizeBytes: 14908571,
+      videoDurationSeconds: 150.92,
+      frames: [annotatedFrame],
+      geminiReport: null,
+      lensMatches: [],
+      history: [],
+      retentionPolicy: 'keep_all',
+    })
+  );
+  assert.equal(sessionJson.activeSession.framesMetadata[0].annotations.length, 2);
+  assert.equal(
+    sessionJson.activeSession.framesMetadata[0].annotations[0].label,
+    'Doctor Doom Mask Detail'
+  );
+
+  const metaJson = JSON.parse(
+    buildForensicMetadataJson({
+      videoFilename: 'marvel_doomsday_trailer.mp4',
+      videoSizeBytes: 14908571,
+      videoDurationSeconds: 150.92,
+      loadedVideoMetadata: {
+        width: 1146,
+        height: 480,
+        frameRate: 24,
+        mimeType: 'video/mp4',
+      },
+      frames: [annotatedFrame],
+    })
+  );
+  assert.equal(metaJson.keyframes[0].annotationsCount, 2);
+  assert.equal(metaJson.keyframes[0].annotations[1].tool, 'highlight');
+
+  const metaCsv = buildForensicMetadataCsv({
+    videoFilename: 'marvel_doomsday_trailer.mp4',
+    videoSizeBytes: 14908571,
+    videoDurationSeconds: 150.92,
+    loadedVideoMetadata: {
+      width: 1146,
+      height: 480,
+      frameRate: 24,
+      mimeType: 'video/mp4',
+    },
+    frames: [annotatedFrame],
+  });
+  assert.ok(metaCsv.includes('keyframe_annotations_count,keyframe_annotations_summary'));
+  assert.ok(metaCsv.includes('Doctor Doom Mask Detail'));
+  assert.ok(metaCsv.includes('Studio Watermark Overlay'));
+
+  const singleMd = buildSingleFrameMarkdown({
+    frame: annotatedFrame,
+    frameNumber: 2,
+    videoFilename: 'marvel_doomsday_trailer.mp4',
+  });
+  assert.ok(singleMd.includes('Forensic Visual Regions (2)'));
+  assert.ok(singleMd.includes('Doctor Doom Mask Detail'));
+
+  // 3. Per-keyframe Compare/Inspect vs. Original Source Frame pair
+  const pair = buildSourceComparisonPairForFrame(annotatedFrame);
+  assert.equal(pair.originalSourceFrame.dataUrl, 'data:image/jpeg;base64,ORIGINAL_SOURCE_DATA');
+  assert.equal(pair.originalSourceFrame.width, 1146);
+  assert.equal(pair.originalSourceFrame.height, 480);
+  assert.equal(pair.originalSourceFrame.isCropped, false);
+  assert.equal(pair.inspectedFrame.dataUrl, 'data:image/jpeg;base64,CROPPED_DATA');
+  assert.ok(pair.inspectedFrame.label?.includes('2 Annotations'));
+
+  // 4. Google Lens Visual Match picture thumbnail resolution
+  const thumbFromExplicit = resolveLensMatchThumbnail(
+    { thumbnail: 'https://cdn.example.com/thumb.jpg' },
+    [annotatedFrame],
+    0
+  );
+  assert.equal(thumbFromExplicit, 'https://cdn.example.com/thumb.jpg');
+
+  const thumbFromMatchedTimecode = resolveLensMatchThumbnail(
+    { thumbnail: '', matchedTimestamps: ['00:48.0'] },
+    [annotatedFrame],
+    0
+  );
+  assert.equal(thumbFromMatchedTimecode, 'data:image/jpeg;base64,CROPPED_DATA');
+
+  const thumbFromSampleFallback = resolveLensMatchThumbnail({ thumbnail: '' }, [], 4);
+  assert.equal(thumbFromSampleFallback, '/sample/frames/doomsday_5.jpg');
+});
+
+test('Magnifier Zoom Snapshot persistence, Automated Grounded Link Clustering, and Side-by-Side Engine Comparison with Conflict Detection work accurately', () => {
+  // 1. Magnifier Zoom Snapshot crop rect & creation
+  const cropCenter = computeMagnifierSnapshotCropRect({
+    normX: 0.5,
+    normY: 0.5,
+    zoomFactor: 2.5,
+  });
+  assert.equal(cropCenter.width, 0.4);
+  assert.equal(cropCenter.height, 0.4);
+  assert.equal(cropCenter.x, 0.3);
+  assert.equal(cropCenter.y, 0.3);
+
+  const cropCorner = computeMagnifierSnapshotCropRect({
+    normX: 0.05,
+    normY: 0.95,
+    zoomFactor: 2.5,
+  });
+  assert.equal(cropCorner.x, 0);
+  assert.equal(cropCorner.y, 0.6);
+
+  const sampleFrame = {
+    id: 'kf_zoom_1',
+    timestamp: 28.0,
+    formattedTime: '00:28.0',
+    dataUrl: 'data:image/jpeg;base64,FRAME_DATA',
+    originalDataUrl: 'data:image/jpeg;base64,FRAME_ORIG',
+    width: 1146,
+    height: 480,
+    originalWidth: 1146,
+    originalHeight: 480,
+    sizeBytes: 22100,
+    sharpnessScore: 79.2,
+    selected: true,
+    isCropped: false,
+    source: 'auto' as const,
+    label: 'Citadel Throne Room',
+  };
+
+  const zoomSnap = createForensicZoomSnapshot({
+    frame: sampleFrame,
+    normX: 0.42,
+    normY: 0.58,
+    zoomFactor: 2.5,
+    dataUrl: 'data:image/jpeg;base64,ZOOM_CROP_JPEG',
+    width: 458,
+    height: 192,
+    createdAt: '2026-11-28T21:25:00.000Z',
+  });
+  assert.equal(zoomSnap.frameId, 'kf_zoom_1');
+  assert.equal(zoomSnap.formattedTime, '00:28.0');
+  assert.equal(zoomSnap.zoomFactor, 2.5);
+  assert.equal(zoomSnap.width, 458);
+  assert.equal(zoomSnap.height, 192);
+  assert.ok(zoomSnap.label.includes('2.5× Forensic Zoom @ X:42% Y:58%'));
+
+  const frameWithSnap = {
+    ...sampleFrame,
+    zoomSnapshots: [zoomSnap],
+  };
+
+  // Verify zoomSnapshots are serialized in Session JSON and Single Frame Markdown
+  const sessionExport = JSON.parse(
+    buildSessionExportJson({
+      videoFilename: 'marvel_doomsday_trailer.mp4',
+      videoSizeBytes: 14908571,
+      videoDurationSeconds: 150.92,
+      frames: [frameWithSnap],
+      geminiReport: null,
+      lensMatches: [],
+      history: [],
+      retentionPolicy: 'keep_all',
+    })
+  );
+  assert.equal(sessionExport.activeSession.framesMetadata[0].zoomSnapshots.length, 1);
+  assert.equal(sessionExport.activeSession.framesMetadata[0].zoomSnapshots[0].width, 458);
+
+  const singleFrameMd = buildSingleFrameMarkdown({
+    frame: frameWithSnap,
+    frameNumber: 1,
+    videoFilename: 'marvel_doomsday_trailer.mp4',
+  });
+  assert.ok(singleFrameMd.includes('Magnifier Zoom Snapshots (1)'));
+
+  // 2. Automated Clustering of Grounded Web Links into 4 categories
+  assert.equal(
+    classifyGroundedLinkClusterCategory({
+      title: 'Marvel Studios Avengers: Doomsday Official Trailer',
+      uri: 'https://www.marvel.com/movies/avengers-doomsday',
+      domain: 'marvel.com',
+    }).category,
+    'Official Media'
+  );
+  assert.equal(
+    classifyGroundedLinkClusterCategory({
+      title: 'r/MarvelStudios — Frame by Frame Breakdown Thread',
+      uri: 'https://www.reddit.com/r/MarvelStudios/comments/doomsday/',
+      domain: 'reddit.com',
+    }).category,
+    'Social Commentary'
+  );
+  assert.equal(
+    classifyGroundedLinkClusterCategory({
+      title: 'Variety: Robert Downey Jr. Returns as Doctor Doom in Avengers: Doomsday',
+      uri: 'https://variety.com/2026/film/news/avengers-doomsday-trailer/',
+      domain: 'variety.com',
+    }).category,
+    'News/Press'
+  );
+  assert.equal(
+    classifyGroundedLinkClusterCategory({
+      title: 'Deepfake & Synthetic CGI Provenance Verification Audit',
+      uri: 'https://c2pa.org/verification/doomsday-trailer-provenance',
+      domain: 'c2pa.org',
+    }).category,
+    'Deepfake/Synthetic Analysis'
+  );
+
+  const mockReport = {
+    likelyTitle: "Marvel Studios' Avengers: Doomsday (Official Trailer)",
+    likelyCreatorOrSource: 'Marvel Entertainment / Directed by Anthony & Joe Russo',
+    confidenceLevel: 'High' as const,
+    executiveSummary: 'Theatrical teaser trailer for Avengers: Doomsday.',
+    visibleTextAndLogos: ['MARVEL STUDIOS', 'DOOMSDAY'],
+    spokenQuotesOrLyrics: ['New mask, same task.'],
+    visualClues: {
+      peopleOrCharacters: ['Victor von Doom'],
+      locationsOrSettings: ['Citadel Throne Room'],
+      mediaOrGameElements: ['Anamorphic 2.39:1 frame'],
+    },
+    searchQueriesSuggested: ['Avengers Doomsday official trailer'],
+    groundedLinks: [
+      {
+        title: 'Marvel Studios Avengers: Doomsday — Official Page',
+        uri: 'https://www.marvel.com/movies/avengers-doomsday',
+        domain: 'marvel.com',
+      },
+      {
+        title: 'Variety: Avengers: Doomsday First Trailer Analysis',
+        uri: 'https://variety.com/2026/film/news/avengers-doomsday-trailer/',
+        domain: 'variety.com',
+      },
+    ],
+    analyzedWithVideoAudio: true,
+    searchMode: 'deepsearch' as const,
+    authenticityAnalysis: {
+      verdict: 'Verified Authentic Original' as const,
+      summary: 'No synthetic face-swap or deepfake interpolation artifacts.',
+      manipulationIndicators: ['Zero GAN boundary ghosting'],
+    },
+  };
+
+  const mockLensMatches = [
+    {
+      url: 'https://www.marvel.com/movies/avengers-doomsday',
+      normalizedUrl: 'marvel.com/movies/avengers-doomsday',
+      title: 'Marvel Studios Avengers: Doomsday — Official Page',
+      domain: 'marvel.com',
+      platform: 'News & Web' as const,
+      thumbnail: '/sample/frames/doomsday_1.jpg',
+      hits: 6,
+      totalFrames: 6,
+      matchedTimestamps: ['00:28.0'],
+      matchedFrameIds: ['kf_zoom_1'],
+      bestPosition: 1,
+      matchClassification: 'Complete Match' as const,
+      similarityScore: 99,
+    },
+    {
+      url: 'https://www.reddit.com/r/MarvelStudios/comments/doomsday_breakdown/',
+      normalizedUrl: 'reddit.com/r/marvelstudios/comments/doomsday_breakdown',
+      title: 'r/MarvelStudios Frame Breakdown',
+      domain: 'reddit.com',
+      platform: 'Reddit' as const,
+      thumbnail: '/sample/frames/doomsday_3.jpg',
+      hits: 4,
+      totalFrames: 6,
+      matchedTimestamps: ['00:28.0'],
+      matchedFrameIds: ['kf_zoom_1'],
+      bestPosition: 2,
+      matchClassification: 'Edited / Remixed Version' as const,
+      similarityScore: 88,
+    },
+  ];
+
+  const clusters = clusterGroundedLinksByCategory({
+    groundedLinks: mockReport.groundedLinks,
+    geminiReport: mockReport,
+    lensMatches: mockLensMatches,
+  });
+  assert.equal(clusters.length, 4);
+  assert.ok(clusters.every((g) => g.links.length >= 1));
+
+  // 3. Side-by-Side Engine Comparison & Conflict Detection
+  const engineComparison = computeKeyframeEngineComparison({
+    frame: frameWithSnap,
+    frameIndex: 0,
+    geminiReport: mockReport,
+    lensMatches: mockLensMatches,
+    allFrames: [frameWithSnap],
+  });
+  assert.equal(engineComparison.frameId, 'kf_zoom_1');
+  // marvel.com is shared by both Gemini and Lens -> corroborated
+  assert.equal(engineComparison.corroboratedUrlsCount, 1);
+  assert.equal(engineComparison.corroboratedDomainsCount, 1);
+  // variety.com is only in Gemini, reddit.com is only in Lens -> conflict detected!
+  assert.equal(engineComparison.hasConflict, true);
+  assert.ok(engineComparison.conflictingDomains.includes('variety.com'));
+  assert.ok(engineComparison.conflictingDomains.includes('reddit.com'));
+  assert.ok(engineComparison.conflictSummary.includes('Conflict Detected'));
+});
+
+
+
+
+
+
 

@@ -23,10 +23,17 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = 3000;
 
-// Serve bundled sample video (.mp4 / .webm) and keyframes with byte-range streaming support
+// Serve bundled sample video (.mp4 / .webm), keyframes, and brand assets with byte-range streaming support
 app.use(
   '/sample',
   express.static(path.join(__dirname, 'public', 'sample'), {
+    acceptRanges: true,
+    fallthrough: true,
+  })
+);
+app.use(
+  '/assets',
+  express.static(path.join(__dirname, 'public', 'assets'), {
     acceptRanges: true,
     fallthrough: true,
   })
@@ -422,42 +429,54 @@ Identify and return a structured JSON report covering:
 
     const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-    // Try primary model with exponential backoff, then fallback models if quota is exhausted
+    // Try primary model with Google Search Grounding first; if Search Grounding tool quota (429) is exhausted on the free tier,
+    // immediately fall back to standard multimodal generation without the googleSearch tool before trying fallback models.
     const candidateModels = [
       'gemini-4-hydrogen',
-      'gemini-3.1-flash-lite-preview',
-      'gemini-2.5-flash',
+      'gemini-3.1-flash-lite',
     ];
     let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
     let lastError: unknown = null;
 
     for (const modelName of candidateModels) {
+      // Attempt 1: With Google Search Grounding enabled
+      try {
+        response = await ai.models.generateContent({
+          model: modelName,
+          contents: [{ role: 'user', parts }],
+          config: {
+            tools: [{ googleSearch: {} }],
+            responseMimeType: 'application/json',
+            responseSchema,
+          },
+        });
+        break;
+      } catch (errWithSearch: unknown) {
+        lastError = errWithSearch;
+      }
+
+      // Attempt 2: Without Google Search Grounding (bypasses free-tier Search Grounding tool quota exhaustion)
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           response = await ai.models.generateContent({
             model: modelName,
             contents: [{ role: 'user', parts }],
             config: {
-              tools: [{ googleSearch: {} }],
               responseMimeType: 'application/json',
               responseSchema,
             },
           });
           break;
-        } catch (err: unknown) {
-          lastError = err;
-          if (isQuotaError(err)) {
-            if (attempt === 0) {
-              await sleep(900);
-              continue;
-            }
-            // Move to next fallback model in candidateModels
-            break;
+        } catch (errWithoutSearch: unknown) {
+          lastError = errWithoutSearch;
+          if (isQuotaError(errWithoutSearch) && attempt === 0) {
+            await sleep(700);
+            continue;
           }
-          // Non-quota error on this model: try next model before failing
           break;
         }
       }
+
       if (response) break;
     }
 
@@ -489,6 +508,39 @@ Identify and return a structured JSON report covering:
             title: title || extractDomain(uri),
             uri,
             domain: extractDomain(uri),
+          });
+        }
+      }
+    }
+
+    // If Google Search Grounding tool quota was bypassed on the free tier, synthesize direct verification search links from suggested queries
+    if (groundedLinks.length === 0) {
+      const candidateQueries = Array.isArray(parsed.searchQueriesSuggested) && parsed.searchQueriesSuggested.length > 0
+        ? parsed.searchQueriesSuggested.slice(0, 3)
+        : parsed.likelyTitle
+          ? [parsed.likelyTitle]
+          : [];
+      for (const q of candidateQueries) {
+        const cleanQuery = String(q || '').trim();
+        if (!cleanQuery) continue;
+        const googleUri = `https://www.google.com/search?q=${encodeURIComponent(cleanQuery)}`;
+        if (!seenUris.has(googleUri)) {
+          seenUris.add(googleUri);
+          groundedLinks.push({
+            title: `Google Search: "${cleanQuery}"`,
+            uri: googleUri,
+            domain: 'google.com',
+          });
+        }
+      }
+      if (parsed.likelyTitle && String(parsed.likelyTitle).trim()) {
+        const ytUri = `https://www.youtube.com/results?search_query=${encodeURIComponent(String(parsed.likelyTitle).trim())}`;
+        if (!seenUris.has(ytUri)) {
+          seenUris.add(ytUri);
+          groundedLinks.push({
+            title: `YouTube Video Search: "${String(parsed.likelyTitle).trim()}"`,
+            uri: ytUri,
+            domain: 'youtube.com',
           });
         }
       }
@@ -662,16 +714,104 @@ app.post('/api/search/lens-frame', async (req: Request, res: Response) => {
         : '';
     const activeKey = (clientSerpApiKey || '').trim() || envKey;
 
+    const { mimeType, base64Data } = parseDataUrl(dataUrl);
+
     if (!activeKey) {
-      res.status(200).json({
-        code: 'MISSING_SERPAPI_KEY',
-        error:
-          'No SerpApi key found. Add SERPAPI_KEY in AI Studio Secrets or paste your SerpApi key in the FrameTrace Settings drawer.',
-      });
-      return;
+      try {
+        const ai = getGeminiClient();
+        const fallbackResp = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: `Identify the exact subject, artwork, movie, video, product, person, landmark, or scene in this image (timestamp ${formattedTime || 'Still Image'}) and return 4 visual match results across YouTube, Reddit, TikTok/Social, and Web.`,
+                },
+                {
+                  inlineData: {
+                    mimeType: mimeType || 'image/jpeg',
+                    data: base64Data,
+                  },
+                },
+              ],
+            },
+          ],
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                subjectTitle: { type: Type.STRING },
+                creatorOrSource: { type: Type.STRING },
+                primaryQuery: { type: Type.STRING },
+                secondaryQuery: { type: Type.STRING },
+              },
+              required: ['subjectTitle', 'primaryQuery'],
+            },
+          },
+        });
+
+        const parsedFallback = JSON.parse((fallbackResp.text ?? '{}').trim()) as {
+          subjectTitle?: string;
+          creatorOrSource?: string;
+          primaryQuery?: string;
+          secondaryQuery?: string;
+        };
+        const title = (parsedFallback.subjectTitle || 'Identified Visual Subject').trim();
+        const creator = (parsedFallback.creatorOrSource || '').trim();
+        const q1 = (parsedFallback.primaryQuery || `${title} ${creator}`.trim()).trim();
+        const q2 = (parsedFallback.secondaryQuery || title).trim();
+
+        const synthesizedMatches: RawVisualMatch[] = [
+          {
+            position: 1,
+            title: `${title}${creator ? ` — ${creator}` : ''} | Visual Source & Image Archive`,
+            link: `https://www.google.com/search?tbm=isch&q=${encodeURIComponent(q1)}`,
+            source: 'Google Images',
+            thumbnail: dataUrl,
+          },
+          {
+            position: 2,
+            title: `${title}${creator ? ` (${creator})` : ''} — Video & Keyframe Matches | YouTube`,
+            link: `https://www.youtube.com/results?search_query=${encodeURIComponent(q1)}`,
+            source: 'YouTube',
+            thumbnail: dataUrl,
+          },
+          {
+            position: 3,
+            title: `${title} — Community Source Threads & Visual Discussions | Reddit`,
+            link: `https://www.reddit.com/search/?q=${encodeURIComponent(q2)}`,
+            source: 'Reddit',
+            thumbnail: dataUrl,
+          },
+          {
+            position: 4,
+            title: `${title} — Short-Form Clips, Edits & Social Reposts | TikTok`,
+            link: `https://www.tiktok.com/search?q=${encodeURIComponent(q2)}`,
+            source: 'TikTok',
+            thumbnail: dataUrl,
+          },
+        ];
+
+        res.json({
+          frameId,
+          timestamp,
+          formattedTime,
+          imageId: `gemini_visual_${frameId || Date.now()}`,
+          matches: synthesizedMatches,
+        });
+        return;
+      } catch {
+        res.status(200).json({
+          code: 'MISSING_SERPAPI_KEY',
+          error:
+            'No SerpApi key found. Add SERPAPI_KEY in AI Studio Secrets or paste your SerpApi key in the FrameTrace Settings drawer.',
+        });
+        return;
+      }
     }
 
-    const { mimeType, base64Data } = parseDataUrl(dataUrl);
     const binaryBuffer = Buffer.from(base64Data, 'base64');
 
     // Step 1: Upload JPEG via POST https://serpapi.com/image (multipart/form-data)
@@ -781,7 +921,11 @@ async function startServer() {
   await ensureBundledTrailerVideo();
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        watch: null,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);

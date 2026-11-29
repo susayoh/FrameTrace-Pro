@@ -44,6 +44,11 @@ interface SettingsDrawerProps {
   onDownloadSessionJson?: () => void;
   onBulkDeleteSelected?: () => void;
   onLoadSampleVideo?: () => void;
+  isAutoSaveEnabled?: boolean;
+  onToggleAutoSave?: () => void;
+  lastAutoSavedAt?: string | null;
+  onManualAutoSaveNow?: () => void;
+  onClearAutoSavedSession?: () => void;
 }
 
 const RETENTION_OPTIONS: Array<{
@@ -93,6 +98,11 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   onDownloadSessionJson,
   onBulkDeleteSelected,
   onLoadSampleVideo,
+  isAutoSaveEnabled = true,
+  onToggleAutoSave,
+  lastAutoSavedAt = null,
+  onManualAutoSaveNow,
+  onClearAutoSavedSession,
 }) => {
   const [draftKey, setDraftKey] = useState(serpApiKey);
   const [savedNotice, setSavedNotice] = useState(false);
@@ -307,6 +317,81 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 {/* Active Policy Explanation */}
                 <div className="p-3 rounded-md bg-[#1A1917] border border-[#312F2B] text-xs text-[#ECEAE4] leading-relaxed">
                   {RETENTION_OPTIONS.find((o) => o.value === retentionPolicy)?.description}
+                </div>
+              </div>
+
+              {/* Periodic Session Auto-Save (Frames, Settings & Bookmarks) */}
+              <div
+                data-testid="settings-autosave-section"
+                className="pt-5 border-t border-[#312F2B] space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Archive className="w-4 h-4 text-[#D97757]" />
+                    <h3 className="text-xs font-semibold text-[#ECEAE4]">
+                      Periodic Session Auto-Save (Frames, Settings &amp; Bookmarks)
+                    </h3>
+                  </div>
+                  {onToggleAutoSave && (
+                    <button
+                      type="button"
+                      data-testid="toggle-autosave-btn"
+                      aria-pressed={isAutoSaveEnabled}
+                      onClick={onToggleAutoSave}
+                      className={`px-2.5 py-1 rounded text-xs font-mono border transition-colors whitespace-nowrap ${
+                        isAutoSaveEnabled
+                          ? 'bg-[#D97757] border-[#D97757] text-[#141311] font-semibold'
+                          : 'bg-[#141311] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
+                      }`}
+                    >
+                      {isAutoSaveEnabled ? 'AUTO-SAVE ON (15s)' : 'AUTO-SAVE OFF'}
+                    </button>
+                  )}
+                </div>
+
+                <p className="text-xs text-[#A6A29A] leading-relaxed">
+                  Automatically persists extracted keyframes (including crops and labels), pipeline
+                  settings, and bookmarked timestamps to browser{' '}
+                  <code className="font-mono text-[#ECEAE4]">localStorage</code> every 15 seconds
+                  and on state changes so progress is restored after accidental refreshes.
+                </p>
+
+                <div className="p-3 rounded-md bg-[#1A1917] border border-[#312F2B] flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span
+                    data-testid="settings-autosave-timestamp"
+                    className="font-mono tabular-nums text-[#ECEAE4]"
+                  >
+                    {lastAutoSavedAt
+                      ? `Last saved: ${new Date(lastAutoSavedAt).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          second: '2-digit',
+                        })}`
+                      : 'Auto-save ready'}
+                  </span>
+
+                  <div className="flex items-center gap-2">
+                    {onManualAutoSaveNow && (
+                      <button
+                        type="button"
+                        onClick={onManualAutoSaveNow}
+                        data-testid="manual-autosave-now-btn"
+                        className="px-2.5 py-1 rounded bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] text-xs font-medium text-[#ECEAE4] transition-colors whitespace-nowrap"
+                      >
+                        Save Snapshot Now
+                      </button>
+                    )}
+                    {onClearAutoSavedSession && (
+                      <button
+                        type="button"
+                        onClick={onClearAutoSavedSession}
+                        data-testid="clear-autosave-snapshot-btn"
+                        className="px-2.5 py-1 rounded bg-[#22211E] hover:bg-rose-950/40 border border-[#312F2B] text-xs font-medium text-[#A6A29A] hover:text-rose-300 transition-colors whitespace-nowrap"
+                      >
+                        Clear Snapshot
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
 

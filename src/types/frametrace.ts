@@ -29,6 +29,40 @@ export interface ExtractedFrame {
   segmentIndex?: number;
   label?: string;
   similarityScore?: number;
+  annotations?: FrameRegionAnnotation[];
+  zoomSnapshots?: ForensicZoomSnapshot[];
+}
+
+export interface ForensicZoomSnapshot {
+  id: string;
+  frameId: string;
+  timestamp: number;
+  formattedTime: string;
+  normX: number; // 0..1 center X
+  normY: number; // 0..1 center Y
+  zoomFactor: number; // e.g. 2.5
+  cropRect: CropRect;
+  dataUrl: string; // High-resolution cropped JPEG dataUrl of the zoomed forensic region
+  width: number;
+  height: number;
+  label: string;
+  createdAt: string;
+}
+
+export type FrameAnnotationToolMode = 'bbox' | 'highlight';
+
+export type FrameAnnotationColor = '#EF4444' | '#F59E0B' | '#10B981' | '#3B82F6';
+
+export interface FrameRegionAnnotation {
+  id: string;
+  tool: FrameAnnotationToolMode;
+  x: number; // 0..1 normalized horizontal start
+  y: number; // 0..1 normalized vertical start
+  width: number; // 0..1 normalized width
+  height: number; // 0..1 normalized height
+  color: FrameAnnotationColor;
+  label: string;
+  createdAt: string;
 }
 
 export interface GroundedSourceLink {
@@ -189,6 +223,8 @@ export interface SessionExportPayload {
       isCropped: boolean;
       source: 'auto' | 'manual' | 'sample';
       label?: string;
+      annotations?: FrameRegionAnnotation[];
+      zoomSnapshots?: ForensicZoomSnapshot[];
     }>;
     geminiReport: GeminiDetectiveReport | null;
     lensMatches: AggregatedLensMatch[];
@@ -237,10 +273,273 @@ export interface SharedTracePayload {
     sharpnessScore: number;
     selected: boolean;
     label?: string;
+    annotations?: FrameRegionAnnotation[];
+    zoomSnapshots?: ForensicZoomSnapshot[];
   }>;
   geminiReport: GeminiDetectiveReport | null;
   lensMatches: AggregatedLensMatch[];
   bookmarks?: VideoBookmark[];
 }
+
+export type QueuedSearchTaskStatus =
+  | 'queued'
+  | 'running'
+  | 'retrying'
+  | 'completed'
+  | 'failed';
+
+export interface SearchTaskQueueItem {
+  id: string;
+  createdAt: string;
+  videoFilename: string;
+  searchMode: SearchMode;
+  selectedFramesCount: number;
+  selectedFrames: ExtractedFrame[];
+  enableGeminiEngine: boolean;
+  enableLensEngine: boolean;
+  analyzeFullVideoAudio: boolean;
+  isTrimEnabled: boolean;
+  trimStartTime: number;
+  trimEndTime: number;
+  videoDuration: number;
+  autoLabelOnDeepSearch: boolean;
+  status: QueuedSearchTaskStatus;
+  retryAttempt: number;
+  maxRetries: number;
+}
+
+export interface ExponentialBackoffRetryState {
+  isRetrying: boolean;
+  attempt: number;
+  maxRetries: number;
+  delayMs: number;
+  nextRetryTimestampMs: number | null;
+  lastErrorStatus: number | null;
+  reason: string | null;
+}
+
+export type QuotaHealthLevel = 'nominal' | 'warning' | 'critical';
+
+export interface GeminiQuotaTelemetryState {
+  rpmLimit: number;
+  rpmUsed: number;
+  rateLimitRemaining: number;
+  rateLimitRemainingPercent: number;
+  windowResetInSeconds: number;
+  dailyLimit: number;
+  dailyUsed: number;
+  dailyRemaining: number;
+  dailyUsagePercent: number;
+  healthLevel: QuotaHealthLevel;
+  healthLabel: string;
+  activeModel: string;
+  rateLimitHits429: number;
+  totalRetriesExecuted: number;
+  lastUpdatedAt: string;
+}
+
+export interface AutoSavedSessionSettings {
+  searchMode: SearchMode;
+  frameCountOption: FrameCountOption;
+  autoLabelOnDeepSearch: boolean;
+  enableGeminiEngine: boolean;
+  enableLensEngine: boolean;
+  analyzeFullVideoAudio: boolean;
+  isHighContrast: boolean;
+  showDevTelemetry: boolean;
+  isCompareMode: boolean;
+  resolutionDisplayMode: 'source' | 'frame';
+  isSnapToNearestKeyframe: boolean;
+  studioWorkstationMode: 'dual' | 'video' | 'image';
+  retentionPolicy: HistoryRetentionPolicy;
+  isTrimEnabled: boolean;
+  trimStartTime: number;
+  trimEndTime: number;
+  currentPlayerTime: number;
+}
+
+export interface AutoSavedSessionSnapshot {
+  version: 1;
+  savedAt: string;
+  videoFilename: string;
+  videoSizeBytes: number;
+  videoDuration: number;
+  frames: ExtractedFrame[];
+  bookmarks: VideoBookmark[];
+  settings: AutoSavedSessionSettings;
+  geminiReport: GeminiDetectiveReport | null;
+  lensMatches: AggregatedLensMatch[];
+}
+
+export type MetadataExportFormat = 'csv' | 'json';
+
+export interface DiffSliderClipGeometry {
+  sliderPercent: number;
+  clipPathInsetRightPercent: number;
+  dividerLeftPercent: number;
+  frameAVisiblePercent: number;
+  frameBVisiblePercent: number;
+}
+
+export interface StudioKeyboardShortcutItem {
+  id: string;
+  keyBadge: string;
+  title: string;
+  category: 'Playback & Monitor' | 'Keyframe Forensics' | 'Search Pipeline' | 'Studio & Help';
+  description: string;
+}
+
+export type GroundedLinkClusterCategory =
+  | 'Official Media'
+  | 'Social Commentary'
+  | 'News/Press'
+  | 'Deepfake/Synthetic Analysis';
+
+export interface ClusteredGroundedLink extends GroundedSourceLink {
+  category: GroundedLinkClusterCategory;
+  confidenceScore: number;
+  domainRationale: string;
+  isSynthesizedCorroboration?: boolean;
+}
+
+export interface GroundedLinkClusterGroup {
+  category: GroundedLinkClusterCategory;
+  description: string;
+  links: ClusteredGroundedLink[];
+}
+
+export type EngineConflictStatus =
+  | 'corroborated'
+  | 'conflict_unique_url'
+  | 'conflict_unique_domain';
+
+export interface KeyframeEngineComparisonLink {
+  title: string;
+  url: string;
+  normalizedUrl: string;
+  domain: string;
+  engine: 'gemini' | 'lens';
+  status: EngineConflictStatus;
+  conflictNote: string;
+  matchClassification?: MatchClassification;
+  similarityScore?: number;
+}
+
+export interface KeyframeEngineComparisonResult {
+  frameId: string;
+  frameIndex: number;
+  formattedTime: string;
+  frameLabel: string;
+  geminiHeadline: string;
+  geminiSceneClue: string;
+  geminiDetectedText: string;
+  lensTopMatchTitle: string;
+  lensTopSimilarityScore: number;
+  geminiLinks: KeyframeEngineComparisonLink[];
+  lensLinks: KeyframeEngineComparisonLink[];
+  corroboratedUrlsCount: number;
+  corroboratedDomainsCount: number;
+  conflictingUrlsCount: number;
+  conflictingDomains: string[];
+  hasConflict: boolean;
+  conflictSummary: string;
+}
+
+export type SyntheticAnomalyCategory =
+  | 'High-Frequency Edge Artifact'
+  | 'Unexpected Color / Chroma Noise'
+  | 'Synthetic Frame Interpolation'
+  | 'Clean Authentic Frame';
+
+export interface SyntheticAnomalyFrameAssessment {
+  frameId: string;
+  frameIndex: number;
+  timestamp: number;
+  formattedTime: string;
+  highFreqEdgeArtifactScore: number;
+  colorNoiseChromaScore: number;
+  interpolationRiskScore: number;
+  combinedAnomalyRiskScore: number;
+  isFlaggedAnomaly: boolean;
+  anomalyCategory: SyntheticAnomalyCategory;
+  severity: 'high' | 'moderate' | 'clean';
+  forensicIndicators: string[];
+  summaryNote: string;
+}
+
+export interface SyntheticAnomalyScanResult {
+  totalFramesScanned: number;
+  flaggedFramesCount: number;
+  flaggedFrameIds: string[];
+  overallSequenceRisk: 'High Manipulation Risk' | 'Moderate Artifact Warning' | 'Low / Authentic Variance';
+  assessmentsByFrameId: Record<string, SyntheticAnomalyFrameAssessment>;
+  assessments: SyntheticAnomalyFrameAssessment[];
+}
+
+export type PixelModificationStatus =
+  | 'Reference Source'
+  | 'Identical / Unmodified'
+  | 'Slight Modification'
+  | 'Moderate Visual Delta'
+  | 'Scene / Cut Divergence';
+
+export interface ReferenceFramePixelSimilarityResult {
+  targetFrameId: string;
+  referenceFrameId: string;
+  referenceFrameNumber: number;
+  referenceFormattedTime: string;
+  isReferenceFrame: boolean;
+  aiSimilarityScore: number;
+  pixelDiffPercentage: number;
+  edgeStructureSimilarity: number;
+  lumaChromaConsistency: number;
+  modificationStatus: PixelModificationStatus;
+  summaryBadgeText: string;
+  diagnosticNote: string;
+}
+
+export interface SharedVisualElementItem {
+  id: string;
+  label: string;
+  category: 'Character / Subject' | 'Visible Text / Logo' | 'Scene / Architecture' | 'Optical / Encoding';
+  occurrenceCount: number;
+  totalComparedFrames: number;
+  coveragePercent: number;
+  matchedFrameIds: string[];
+  matchedFormattedTimes: string[];
+  highlightBox: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    color: string;
+  };
+}
+
+export interface ContactSheetFrameCell {
+  frameId: string;
+  frameIndex: number;
+  slotLabel: string;
+  formattedTime: string;
+  label: string;
+  aiSimilarityToFirst: number;
+  pixelDeltaFromFirst: number;
+  sharedElementIds: string[];
+  sharedElementLabels: string[];
+  consistencyScore: number;
+}
+
+export interface MultiFrameContactSheetAnalysis {
+  comparedFramesCount: number;
+  multiShotConsistencyScore: number;
+  sharedElements: SharedVisualElementItem[];
+  cells: ContactSheetFrameCell[];
+  cellsByFrameId: Record<string, ContactSheetFrameCell>;
+  summaryHeadline: string;
+}
+
+
+
+
 
 

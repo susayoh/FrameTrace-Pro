@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
+import { motion } from 'motion/react';
 import {
   Crop,
   Download,
@@ -15,19 +16,30 @@ import {
   Sparkles,
   Wand2,
   AlertTriangle,
+  ArrowLeftRight,
+  Maximize2,
+  SlidersHorizontal,
   X,
+  Eye,
+  Square,
+  ZoomIn,
 } from 'lucide-react';
 import {
   AggregatedLensMatch,
   ExtractedFrame,
   FilmstripFilterMode,
   FilmstripSortMode,
+  ForensicZoomSnapshot,
+  FrameRegionAnnotation,
   GeminiDetectiveReport,
 } from '../types/frametrace';
 import {
   BatchCropAspectRatio,
   buildSingleFrameMarkdown,
+  buildSourceComparisonPairForFrame,
   computeAspectRatioCropRect,
+  computeDiffSliderClipGeometry,
+  computeFilmstripSelectionAnimation,
   computeFrameSimilarityScore,
   filterKeyframes,
   FrameSimilarityAssessment,
@@ -39,6 +51,7 @@ import {
 import { cropFrameDataUrl } from '../utils/videoExtractor';
 import { createZipArchive, dataUrlToUint8Array } from '../utils/zipBuilder';
 import { CompareModal } from './CompareModal';
+import { FrameAnnotationModal } from './FrameAnnotationModal';
 
 interface FilmstripProps {
   frames: ExtractedFrame[];
@@ -53,6 +66,8 @@ interface FilmstripProps {
   onSeekToTimestamp?: (timestamp: number) => void;
   onUpdateFrameLabel?: (frameId: string, label: string) => void;
   onBulkUpdateFrameLabels?: (updates: Record<string, string>) => void;
+  onUpdateFrameAnnotations?: (frameId: string, annotations: FrameRegionAnnotation[]) => void;
+  onDeleteZoomSnapshot?: (frameId: string, snapshotId: string) => void;
   onBatchApplyCrop?: (
     updates: Record<
       string,
@@ -94,6 +109,8 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
   onSeekToTimestamp,
   onUpdateFrameLabel,
   onBulkUpdateFrameLabels,
+  onUpdateFrameAnnotations,
+  onDeleteZoomSnapshot,
   onBatchApplyCrop,
   isCompareMode: externalCompareMode,
   onToggleCompareMode: externalToggleCompareMode,
@@ -105,6 +122,9 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
   const [internalCompareMode, setInternalCompareMode] = useState<boolean>(false);
   const [compareFrameIds, setCompareFrameIds] = useState<string[]>([]);
   const [isCompareModalOpen, setIsCompareModalOpen] = useState<boolean>(false);
+  const [annotatingFrameId, setAnnotatingFrameId] = useState<string | null>(null);
+  const [sourceCompareToggleIds, setSourceCompareToggleIds] = useState<string[]>([]);
+  const [inspectingSourceFrameId, setInspectingSourceFrameId] = useState<string | null>(null);
   const [filterMode, setFilterMode] = useState<FilmstripFilterMode>('all');
   const [similarityThreshold, setSimilarityThreshold] = useState<number>(85);
   const [sortMode, setSortMode] = useState<FilmstripSortMode>('timestamp_asc');
@@ -127,6 +147,12 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
   const [batchCropRatio, setBatchCropRatio] = useState<BatchCropAspectRatio>('16:9');
   const [isBatchCropping, setIsBatchCropping] = useState<boolean>(false);
   const [batchCropFeedbackText, setBatchCropFeedbackText] = useState<string | null>(null);
+
+  // Filmstrip Compare Mode Draggable Diff Slider state
+  const [diffSliderPercent, setDiffSliderPercent] = useState<number>(50);
+  const [diffOverlayBlendMode, setDiffOverlayBlendMode] = useState<'split' | 'difference'>('split');
+  const [isDraggingDiffSlider, setIsDraggingDiffSlider] = useState<boolean>(false);
+  const diffStageRef = useRef<HTMLDivElement | null>(null);
 
   const isCompareMode =
     typeof externalCompareMode === 'boolean' ? externalCompareMode : internalCompareMode;
@@ -320,6 +346,12 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
   };
 
   const handleToggleCompareMode = () => {
+    if (!isCompareMode && compareFrameIds.length < 2 && frames.length >= 2) {
+      const seedPair = (selectedFrames.length >= 2 ? selectedFrames : frames)
+        .slice(0, 2)
+        .map((f) => f.id);
+      setCompareFrameIds(seedPair);
+    }
     if (externalToggleCompareMode) {
       externalToggleCompareMode();
       return;
@@ -338,12 +370,21 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
       if (prev.includes(frameId)) {
         return prev.filter((id) => id !== frameId);
       }
-      const next = [...prev, frameId];
-      if (next.length === 2) {
-        setIsCompareModalOpen(true);
+      if (prev.length >= 2) {
+        return [prev[1], frameId];
       }
-      return next;
+      return [...prev, frameId];
     });
+  };
+
+  const updateDiffSliderFromClientX = (clientX: number) => {
+    const stageEl = diffStageRef.current;
+    if (!stageEl) return;
+    const rect = stageEl.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const rawPct = ((clientX - rect.left) / rect.width) * 100;
+    const clamped = Math.max(0, Math.min(100, Number(rawPct.toFixed(1))));
+    setDiffSliderPercent(clamped);
   };
 
   const handleBulkRemoveClick = () => {
@@ -448,7 +489,7 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
       className="bg-[#22211E] border border-[#312F2B] rounded-lg overflow-hidden"
     >
       {/* Filmstrip Toolbar Header */}
-      <div className="px-5 py-3.5 border-b border-[#312F2B] flex flex-wrap items-center justify-between gap-4">
+      <div className="px-3.5 sm:px-5 py-3.5 border-b border-[#312F2B] flex flex-wrap items-center justify-between gap-3 sm:gap-4">
         <div className="flex flex-wrap items-center gap-3">
           <h2 className="text-base font-serif-editorial font-semibold text-[#ECEAE4] tracking-tight">
             Keyframes
@@ -574,6 +615,23 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
             <span>Batch Crop ({selectedCount})</span>
           </button>
 
+          {/* Compare Mode Toggle Button (Inline A/B Keyframe Overlay & Draggable Diff Slider) */}
+          <button
+            type="button"
+            disabled={frames.length < 2}
+            onClick={handleToggleCompareMode}
+            aria-pressed={isCompareMode}
+            data-testid="toggle-compare-mode-btn"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 cursor-pointer ${
+              isCompareMode
+                ? 'bg-[#D97757] border-[#D97757] text-[#141311] font-semibold'
+                : 'bg-[#1A1917] hover:bg-[#2C2A26] border-[#D97757]/60 text-[#ECEAE4]'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <span>{isCompareMode ? 'Exit Compare Mode' : 'Compare Mode (Diff Slider)'}</span>
+          </button>
+
           {/* Compare Selected Button (opens side-by-side view of all selected keyframes in modal) */}
           <button
             type="button"
@@ -594,6 +652,7 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
               data-testid="open-compare-overlay-btn"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#141311] bg-[#ECEAE4] hover:bg-white rounded-md transition-colors whitespace-nowrap shrink-0"
             >
+              <Maximize2 className="w-3.5 h-3.5" />
               <span>View Side-by-Side</span>
             </button>
           )}
@@ -629,35 +688,17 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
           </button>
 
           {showDevTelemetry && (
-            <>
-              <button
-                type="button"
-                disabled={frames.length < 2}
-                onClick={handleToggleCompareMode}
-                aria-pressed={isCompareMode}
-                data-testid="toggle-compare-mode-btn"
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 ${
-                  isCompareMode
-                    ? 'bg-[#2C2A26] border-[#D97757] text-[#ECEAE4] font-semibold'
-                    : 'bg-[#1A1917] hover:bg-[#2C2A26] border-[#312F2B] text-[#ECEAE4]'
-                }`}
-              >
-                <Columns2 className="w-3.5 h-3.5 text-[#D97757]" />
-                <span>Compare Mode</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={selectedCount === 0}
-                onClick={handleBulkRemoveClick}
-                data-testid="bulk-remove-selected-btn"
-                aria-label={`Bulk remove ${selectedCount} selected keyframes`}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-rose-300 bg-[#1A1917] hover:bg-rose-950/35 border border-[#312F2B] hover:border-rose-500/40 disabled:opacity-40 rounded-md transition-colors whitespace-nowrap shrink-0"
-              >
-                <Trash2 className="w-3.5 h-3.5 text-rose-400" />
-                <span>Remove Selected</span>
-              </button>
-            </>
+            <button
+              type="button"
+              disabled={selectedCount === 0}
+              onClick={handleBulkRemoveClick}
+              data-testid="bulk-remove-selected-btn"
+              aria-label={`Bulk remove ${selectedCount} selected keyframes`}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-rose-300 bg-[#1A1917] hover:bg-rose-950/35 border border-[#312F2B] hover:border-rose-500/40 disabled:opacity-40 rounded-md transition-colors whitespace-nowrap shrink-0"
+            >
+              <Trash2 className="w-3.5 h-3.5 text-rose-400" />
+              <span>Remove Selected</span>
+            </button>
           )}
         </div>
       </div>
@@ -1085,45 +1126,311 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
         </div>
       )}
 
-      {/* Compare Mode Banner (shown when activated from DevTools) */}
+      {/* Compare Mode Banner & Interactive Two-Keyframe Draggable 'Diff' Slider Workbench */}
       {isCompareMode && (
         <div
-          role="status"
+          role="region"
+          aria-label="Filmstrip Compare Mode — Two-Keyframe Overlay & Draggable Diff Slider"
           data-testid="compare-mode-banner"
-          className="px-5 py-2.5 bg-[#1A1917] border-b border-[#312F2B] flex flex-wrap items-center justify-between gap-3 text-xs"
+          className="px-4 sm:px-5 py-4 bg-[#181715] border-b border-[#D97757]/50 space-y-4"
         >
-          <div className="flex items-center gap-2 text-[#ECEAE4]">
-            <Columns2 className="w-3.5 h-3.5 text-[#D97757] shrink-0" />
-            <span>
-              <strong>Compare Mode Active:</strong> Pick keyframes below or click{' '}
-              <strong>Compare Selected</strong> to launch the full-screen side-by-side forensic
-              overlay ({compareFrameIds.length} picked).
-            </span>
-          </div>
-          <div className="flex items-center gap-3">
-            {compareFrameIds.length < 2 && frames.length >= 2 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2 text-[#ECEAE4]">
+              <SlidersHorizontal className="w-4 h-4 text-[#D97757] shrink-0" />
+              <div>
+                <span className="font-semibold text-[#ECEAE4]">
+                  Compare Mode — Two-Keyframe A/B Overlay &amp; Draggable &apos;Diff&apos; Slider
+                </span>
+                <p className="text-[11px] text-[#A6A29A]">
+                  Select any two keyframes below (or via the Frame A / Frame B selectors) and drag
+                  the vertical diff divider to inspect frame manipulation, splices, or subtle visual
+                  changes between segments.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {frames.length >= 2 && (
+                <button
+                  type="button"
+                  data-testid="quick-compare-first-two-btn"
+                  onClick={() => {
+                    setCompareFrameIds([frames[0].id, frames[1].id]);
+                  }}
+                  className="px-2.5 py-1 rounded bg-[#141311] hover:bg-[#2C2A26] border border-[#312F2B] text-xs font-mono text-[#D97757] hover:text-[#E28769] transition-colors cursor-pointer"
+                >
+                  Load Frame #1 &amp; #2
+                </button>
+              )}
+              {compareFrameA && compareFrameB && (
+                <button
+                  type="button"
+                  data-testid="compare-swap-frames-btn"
+                  onClick={() => setCompareFrameIds([compareFrameB.id, compareFrameA.id])}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#141311] hover:bg-[#2C2A26] border border-[#312F2B] text-xs font-mono text-[#ECEAE4] transition-colors cursor-pointer"
+                >
+                  <ArrowLeftRight className="w-3 h-3 text-[#D97757]" />
+                  <span>Swap A ⇄ B</span>
+                </button>
+              )}
               <button
                 type="button"
-                data-testid="quick-compare-first-two-btn"
-                onClick={() => {
-                  setCompareFrameIds([frames[0].id, frames[1].id]);
-                  setIsCompareModalOpen(true);
-                }}
-                className="text-xs font-mono text-[#D97757] hover:text-[#E28769] underline underline-offset-4"
+                onClick={handleToggleCompareMode}
+                className="px-2.5 py-1 rounded bg-[#141311] hover:bg-[#2C2A26] border border-[#312F2B] text-xs font-mono text-[#A6A29A] hover:text-[#ECEAE4] transition-colors cursor-pointer"
               >
-                Compare Frame #1 &amp; #2
+                Close Compare
               </button>
-            )}
-            {compareFrameIds.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setCompareFrameIds([])}
-                className="text-xs font-mono text-[#A6A29A] hover:text-[#ECEAE4] underline underline-offset-4"
-              >
-                Reset Pair
-              </button>
-            )}
+            </div>
           </div>
+
+          {compareFrameA && compareFrameB && (() => {
+            const clipGeo = computeDiffSliderClipGeometry(diffSliderPercent);
+            const idxA = frames.findIndex((f) => f.id === compareFrameA.id);
+            const idxB = frames.findIndex((f) => f.id === compareFrameB.id);
+            const timeDeltaSec = Math.abs(compareFrameB.timestamp - compareFrameA.timestamp).toFixed(1);
+            const sharpnessDelta = Math.abs(
+              compareFrameB.sharpnessScore - compareFrameA.sharpnessScore
+            ).toFixed(1);
+
+            return (
+              <div
+                data-testid="filmstrip-compare-slider-panel"
+                className="rounded-lg bg-[#141311] border border-[#312F2B] p-3.5 sm:p-4 space-y-3.5"
+              >
+                {/* Frame A & Frame B Selectors + Blend Mode Switcher */}
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
+                  <div className="md:col-span-4 flex items-center gap-2">
+                    <span className="px-2 py-0.5 rounded bg-[#D97757] text-[#141311] text-[11px] font-mono font-bold shrink-0">
+                      FRAME A (LEFT)
+                    </span>
+                    <select
+                      data-testid="compare-frame-a-select"
+                      aria-label="Select Frame A for Compare Mode diff slider"
+                      value={compareFrameA.id}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        setCompareFrameIds([nextId, compareFrameB.id]);
+                      }}
+                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded bg-[#1A1917] border border-[#312F2B] focus:border-[#D97757] text-xs font-mono text-[#ECEAE4] focus:outline-none cursor-pointer"
+                    >
+                      {frames.map((f, i) => (
+                        <option key={f.id} value={f.id}>
+                          #{String(i + 1).padStart(2, '0')} · TC {f.formattedTime}
+                          {f.label ? ` · ${f.label}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="md:col-span-4 flex items-center justify-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="compare-blend-split-btn"
+                      aria-pressed={diffOverlayBlendMode === 'split'}
+                      onClick={() => setDiffOverlayBlendMode('split')}
+                      className={`px-2.5 py-1 rounded text-xs font-mono border transition-colors cursor-pointer ${
+                        diffOverlayBlendMode === 'split'
+                          ? 'bg-[#D97757] border-[#D97757] text-[#141311] font-semibold'
+                          : 'bg-[#1A1917] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
+                      }`}
+                    >
+                      A/B Split Wipe
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="compare-blend-difference-btn"
+                      aria-pressed={diffOverlayBlendMode === 'difference'}
+                      onClick={() => setDiffOverlayBlendMode('difference')}
+                      className={`px-2.5 py-1 rounded text-xs font-mono border transition-colors cursor-pointer ${
+                        diffOverlayBlendMode === 'difference'
+                          ? 'bg-[#D97757] border-[#D97757] text-[#141311] font-semibold'
+                          : 'bg-[#1A1917] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
+                      }`}
+                    >
+                      Delta |A − B| Highlight
+                    </button>
+                  </div>
+
+                  <div className="md:col-span-4 flex items-center gap-2">
+                    <span className="px-2 py-0.5 rounded bg-sky-500 text-[#141311] text-[11px] font-mono font-bold shrink-0">
+                      FRAME B (RIGHT)
+                    </span>
+                    <select
+                      data-testid="compare-frame-b-select"
+                      aria-label="Select Frame B for Compare Mode diff slider"
+                      value={compareFrameB.id}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        setCompareFrameIds([compareFrameA.id, nextId]);
+                      }}
+                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded bg-[#1A1917] border border-[#312F2B] focus:border-[#D97757] text-xs font-mono text-[#ECEAE4] focus:outline-none cursor-pointer"
+                    >
+                      {frames.map((f, i) => (
+                        <option key={f.id} value={f.id}>
+                          #{String(i + 1).padStart(2, '0')} · TC {f.formattedTime}
+                          {f.label ? ` · ${f.label}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Interactive Overlay Viewport with Draggable Vertical Diff Slider */}
+                <div
+                  ref={diffStageRef}
+                  data-testid="filmstrip-compare-stage"
+                  onMouseDown={(e) => {
+                    setIsDraggingDiffSlider(true);
+                    updateDiffSliderFromClientX(e.clientX);
+                  }}
+                  onMouseMove={(e) => {
+                    if (!isDraggingDiffSlider && e.buttons !== 1) return;
+                    updateDiffSliderFromClientX(e.clientX);
+                  }}
+                  onMouseUp={() => setIsDraggingDiffSlider(false)}
+                  onMouseLeave={() => setIsDraggingDiffSlider(false)}
+                  onTouchStart={(e) => {
+                    const touch = e.touches[0];
+                    if (touch) {
+                      setIsDraggingDiffSlider(true);
+                      updateDiffSliderFromClientX(touch.clientX);
+                    }
+                  }}
+                  onTouchMove={(e) => {
+                    const touch = e.touches[0];
+                    if (touch) {
+                      updateDiffSliderFromClientX(touch.clientX);
+                    }
+                  }}
+                  onTouchEnd={() => setIsDraggingDiffSlider(false)}
+                  className="relative w-full max-w-3xl mx-auto aspect-video rounded-md overflow-hidden bg-black border border-[#312F2B] select-none cursor-ew-resize"
+                >
+                  {/* Base Layer: Frame B (Right side / Full Underlay) */}
+                  <img
+                    src={compareFrameB.dataUrl}
+                    alt={`Frame B (#${idxB + 1} at ${compareFrameB.formattedTime})`}
+                    data-testid="compare-overlay-frame-b-img"
+                    referrerPolicy="no-referrer"
+                    draggable={false}
+                    className="absolute inset-0 w-full h-full object-contain pointer-events-none"
+                  />
+
+                  {/* Clipped Layer: Frame A (Left side up to diffSliderPercent, or Difference blend) */}
+                  <div
+                    data-testid="compare-overlay-frame-a-clip"
+                    style={{
+                      clipPath: `inset(0 ${clipGeo.clipPathInsetRightPercent}% 0 0)`,
+                    }}
+                    className={`absolute inset-0 w-full h-full pointer-events-none ${
+                      diffOverlayBlendMode === 'difference' ? 'mix-blend-difference' : ''
+                    }`}
+                  >
+                    <img
+                      src={compareFrameA.dataUrl}
+                      alt={`Frame A (#${idxA + 1} at ${compareFrameA.formattedTime})`}
+                      data-testid="compare-overlay-frame-a-img"
+                      referrerPolicy="no-referrer"
+                      draggable={false}
+                      className="w-full h-full object-contain bg-black"
+                    />
+                  </div>
+
+                  {/* Corner Badges for Frame A and Frame B */}
+                  <div className="absolute top-2.5 left-2.5 z-20 pointer-events-none flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#141311]/90 border border-[#D97757] text-[11px] font-mono text-[#ECEAE4] shadow">
+                    <span className="text-[#D97757] font-bold">A</span>
+                    <span>
+                      #{String(idxA + 1).padStart(2, '0')} · TC {compareFrameA.formattedTime}
+                    </span>
+                    <span className="text-[#A6A29A]">
+                      ({compareFrameA.width}×{compareFrameA.height})
+                    </span>
+                  </div>
+
+                  <div className="absolute top-2.5 right-2.5 z-20 pointer-events-none flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#141311]/90 border border-sky-400 text-[11px] font-mono text-[#ECEAE4] shadow">
+                    <span className="text-sky-400 font-bold">B</span>
+                    <span>
+                      #{String(idxB + 1).padStart(2, '0')} · TC {compareFrameB.formattedTime}
+                    </span>
+                    <span className="text-[#A6A29A]">
+                      ({compareFrameB.width}×{compareFrameB.height})
+                    </span>
+                  </div>
+
+                  {/* Draggable Vertical Diff Divider Line & Handle */}
+                  <div
+                    data-testid="filmstrip-diff-divider-handle"
+                    style={{ left: `${clipGeo.dividerLeftPercent}%` }}
+                    className="absolute inset-y-0 z-25 -translate-x-1/2 flex flex-col items-center justify-center pointer-events-none"
+                  >
+                    <div className="w-0.5 h-full bg-[#D97757] shadow-[0_0_10px_rgba(217,119,87,0.9)]" />
+                    <div className="absolute top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-[#141311] border-2 border-[#D97757] shadow-xl flex items-center justify-center text-[#ECEAE4]">
+                      <ArrowLeftRight className="w-3.5 h-3.5 text-[#D97757]" />
+                    </div>
+                    <div className="absolute bottom-2.5 px-2 py-0.5 rounded bg-[#141311]/95 border border-[#D97757]/70 text-[10px] font-mono font-semibold text-[#D97757] whitespace-nowrap shadow">
+                      {Math.round(clipGeo.sliderPercent)}% / {Math.round(100 - clipGeo.sliderPercent)}%
+                    </div>
+                  </div>
+                </div>
+
+                {/* Range Slider Control & Forensic Delta Telemetry Bar */}
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <div className="flex items-center gap-2.5 flex-1 min-w-[220px]">
+                    <label
+                      htmlFor="filmstrip-diff-slider-input"
+                      className="text-[11px] font-mono text-[#A6A29A] whitespace-nowrap"
+                    >
+                      DIFF WIPE ({Math.round(clipGeo.sliderPercent)}%):
+                    </label>
+                    <input
+                      id="filmstrip-diff-slider-input"
+                      data-testid="filmstrip-diff-slider-input"
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={diffSliderPercent}
+                      onChange={(e) => setDiffSliderPercent(Number(e.target.value))}
+                      aria-label="Draggable keyframe comparison diff slider percentage"
+                      className="flex-1 accent-[#D97757] cursor-pointer"
+                    />
+                    <div className="flex items-center gap-1">
+                      {[25, 50, 75].map((pct) => (
+                        <button
+                          key={pct}
+                          type="button"
+                          onClick={() => setDiffSliderPercent(pct)}
+                          className={`px-2 py-0.5 rounded text-[10px] font-mono border transition-colors cursor-pointer ${
+                            Math.round(diffSliderPercent) === pct
+                              ? 'bg-[#D97757] border-[#D97757] text-[#141311] font-semibold'
+                              : 'bg-[#1A1917] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
+                          }`}
+                        >
+                          {pct}%
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-[#A6A29A]">
+                    <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
+                      ΔTime: <strong className="text-[#ECEAE4]">{timeDeltaSec}s</strong>
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
+                      ΔSharpness: <strong className="text-[#ECEAE4]">{sharpnessDelta}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setIsCompareModalOpen(true)}
+                      data-testid="launch-fullscreen-compare-modal-btn"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#22211E] hover:bg-[#2C2A26] border border-[#D97757]/60 text-[#ECEAE4] font-sans font-medium transition-colors cursor-pointer"
+                    >
+                      <Maximize2 className="w-3 h-3 text-[#D97757]" />
+                      <span>Full Pixel-Diff Lab</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
 
@@ -1167,7 +1474,7 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
           </button>
         </div>
       ) : (
-        <div className="p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="p-3.5 sm:p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
           {visibleFrames.map((frame) => {
             const index = frames.findIndex((f) => f.id === frame.id);
             const kbSize = (frame.sizeBytes / 1024).toFixed(1);
@@ -1188,20 +1495,44 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
               computeFrameSimilarityScore({ frame, lensMatches, geminiReport });
             const simScore = simAssessment.similarityScore;
             const isBelowThreshold = simScore < similarityThreshold;
+            const selectionAnim = computeFilmstripSelectionAnimation({
+              selected: frame.selected,
+              isHighlightedByScrubber,
+              isPickedForCompare,
+            });
+            const frameAnnotations = Array.isArray(frame.annotations) ? frame.annotations : [];
+            const frameZoomSnapshots: ForensicZoomSnapshot[] = Array.isArray(frame.zoomSnapshots)
+              ? frame.zoomSnapshots
+              : [];
+            const isSourceCompareToggled = sourceCompareToggleIds.includes(frame.id);
 
             return (
-              <div
+              <motion.div
                 key={frame.id}
                 data-testid={`filmstrip-card-${index}`}
+                data-selected={frame.selected ? 'true' : 'false'}
                 data-highlighted={isHighlightedByScrubber ? 'true' : 'false'}
-                className={`group relative flex flex-col justify-between rounded-md border transition-all duration-150 ${
+                initial={false}
+                animate={{
+                  scale: selectionAnim.scale,
+                  borderColor: selectionAnim.borderColor,
+                  boxShadow: selectionAnim.boxShadow,
+                  opacity: selectionAnim.opacity,
+                }}
+                transition={{
+                  type: 'spring',
+                  stiffness: 420,
+                  damping: 30,
+                  mass: 0.75,
+                }}
+                className={`group relative flex flex-col justify-between rounded-md border ${
                   isHighlightedByScrubber
-                    ? 'bg-[#25231F] border-[#D97757] ring-2 ring-[#D97757] shadow-lg shadow-[#D97757]/15'
+                    ? 'bg-[#25231F] border-[#D97757]'
                     : isPickedForCompare
-                      ? 'bg-[#1A1917] border-[#D97757] ring-1 ring-[#D97757]/60'
+                      ? 'bg-[#1A1917] border-[#D97757]'
                       : frame.selected
-                        ? 'bg-[#1A1917] border-[#3E3B36]'
-                        : 'bg-[#1A1917]/60 border-[#2A2824] opacity-65'
+                        ? 'bg-[#1A1917] border-[#D97757]/55'
+                        : 'bg-[#1A1917]/60 border-[#2A2824]'
                 }`}
               >
                 {/* Frame Preview Container */}
@@ -1219,6 +1550,58 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                     }}
                     className="w-full h-full object-cover cursor-pointer"
                   />
+
+                  {/* Live Forensic Bounding Box & Highlight Region Overlay on Keyframe Thumbnail */}
+                  {frameAnnotations.length > 0 && (
+                    <div
+                      data-testid={`frame-thumbnail-annotations-overlay-${index}`}
+                      className="absolute inset-0 pointer-events-none z-10"
+                    >
+                      {frameAnnotations.map((ann) => (
+                        <div
+                          key={ann.id}
+                          style={{
+                            left: `${ann.x * 100}%`,
+                            top: `${ann.y * 100}%`,
+                            width: `${ann.width * 100}%`,
+                            height: `${ann.height * 100}%`,
+                            borderColor: ann.color,
+                            backgroundColor:
+                              ann.tool === 'highlight' ? `${ann.color}42` : `${ann.color}18`,
+                          }}
+                          className={`absolute border-2 ${
+                            ann.tool === 'highlight' ? 'border-dashed' : 'border-solid'
+                          }`}
+                        >
+                          <span
+                            style={{ backgroundColor: ann.color }}
+                            className="inline-block px-1 py-0.2 text-[9px] font-mono font-bold text-[#141311] leading-tight truncate max-w-full"
+                          >
+                            {ann.label}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Floating 'Inspect' Badge when the Keyframe's 'Compare' Toggle is Selected */}
+                  {isSourceCompareToggled && (
+                    <div className="absolute inset-0 z-15 flex items-center justify-center bg-black/35 pointer-events-none">
+                      <button
+                        type="button"
+                        data-testid={`frame-floating-inspect-badge-${index}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setInspectingSourceFrameId(frame.id);
+                        }}
+                        aria-label={`Inspect keyframe ${index + 1} side-by-side against original source frame`}
+                        className="pointer-events-auto inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#D97757] hover:bg-[#E28769] text-[#141311] text-xs font-mono font-bold shadow-[0_0_20px_rgba(217,119,87,0.8)] border border-white/30 transition-transform hover:scale-105 cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5 stroke-[2.5]" />
+                        <span>Inspect vs. Source</span>
+                      </button>
+                    </div>
+                  )}
 
                   {/* Measured gradient scrim for bottom telemetry */}
                   <div className="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/90 via-black/45 to-transparent pointer-events-none" />
@@ -1277,6 +1660,14 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                           {Math.max(1, simAssessment.totalSourcesCount)} sources)
                         </span>
                       </div>
+                      {frameZoomSnapshots.length > 0 && (
+                        <div className="flex items-center justify-between gap-2 whitespace-nowrap">
+                          <span className="text-[#A6A29A]">Saved Zoom Snapshots:</span>
+                          <span className="text-[#D97757] font-semibold">
+                            {frameZoomSnapshots.length} Loupe Crop{frameZoomSnapshots.length === 1 ? '' : 's'}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -1302,8 +1693,16 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                         <span>{compareSlotLabel || 'Pick to Compare'}</span>
                       </button>
                     ) : (
-                      <button
+                      <motion.button
                         type="button"
+                        whileTap={{ scale: 0.93 }}
+                        animate={{
+                          scale: frame.selected ? 1 : 0.97,
+                          boxShadow: frame.selected
+                            ? '0 0 12px rgba(217, 119, 87, 0.35)'
+                            : '0 0 0px rgba(217, 119, 87, 0)',
+                        }}
+                        transition={{ duration: 0.16, ease: 'easeOut' }}
                         onClick={() => onToggleSelect(frame.id)}
                         aria-label={
                           frame.selected
@@ -1312,12 +1711,12 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                         }
                         className={`inline-flex items-center gap-1.5 px-2 py-1 rounded text-xs font-medium border transition-colors ${
                           frame.selected
-                            ? 'bg-[#141311]/90 border-[#D97757]/80 text-[#ECEAE4]'
+                            ? 'bg-[#141311]/92 border-[#D97757] text-[#ECEAE4]'
                             : 'bg-[#141311]/80 border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
                         }`}
                       >
                         <span
-                          className={`w-3.5 h-3.5 rounded-xs flex items-center justify-center border ${
+                          className={`w-3.5 h-3.5 rounded-xs flex items-center justify-center border transition-colors ${
                             frame.selected
                               ? 'bg-[#D97757] border-[#D97757] text-[#141311]'
                               : 'border-[#6E6A63] bg-transparent'
@@ -1326,7 +1725,7 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                           {frame.selected && <Check className="w-2.5 h-2.5 stroke-[3]" />}
                         </span>
                         <span>{frame.selected ? 'Selected' : 'Excluded'}</span>
-                      </button>
+                      </motion.button>
                     )}
 
                     {/* Small 'Info' Badge showing Dimensions and Timestamp + Hover Trigger for Granular Metadata Popover */}
@@ -1339,11 +1738,51 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                           PLAYHEAD
                         </span>
                       )}
+                      {frameAnnotations.length > 0 && (
+                        <span
+                          data-testid={`frame-annotations-count-badge-${index}`}
+                          className="px-1.5 py-0.5 rounded bg-[#141311]/90 border border-[#D97757] text-[#D97757] text-[10px] font-mono font-semibold"
+                        >
+                          {frameAnnotations.length} ROI
+                        </span>
+                      )}
+                      {frameZoomSnapshots.length > 0 && (
+                        <span
+                          data-testid={`frame-zoom-snapshots-count-badge-${index}`}
+                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#141311]/90 border border-sky-400/70 text-sky-300 text-[10px] font-mono font-semibold"
+                        >
+                          <ZoomIn className="w-2.5 h-2.5" />
+                          <span>{frameZoomSnapshots.length} Zoom</span>
+                        </span>
+                      )}
                       {frame.isCropped && (
                         <span className="px-1.5 py-0.5 rounded bg-[#141311]/90 border border-[#D97757]/60 text-[#D97757] text-[10px] font-mono">
                           Cropped
                         </span>
                       )}
+                      {/* Per-Keyframe 'Compare' Toggle (reveals floating 'Inspect' badge on thumbnail) */}
+                      <button
+                        type="button"
+                        data-testid={`frame-compare-toggle-btn-${index}`}
+                        aria-pressed={isSourceCompareToggled}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSourceCompareToggleIds((prev) =>
+                            prev.includes(frame.id)
+                              ? prev.filter((id) => id !== frame.id)
+                              : [...prev, frame.id]
+                          );
+                        }}
+                        title="Toggle Compare on this keyframe to display the floating Inspect badge for side-by-side verification with the original source frame"
+                        className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-mono transition-colors cursor-pointer whitespace-nowrap ${
+                          isSourceCompareToggled
+                            ? 'bg-[#D97757] border-[#D97757] text-[#141311] font-bold shadow'
+                            : 'bg-[#141311]/90 hover:bg-[#141311] border-[#3E3B36] hover:border-[#D97757] text-[#ECEAE4]'
+                        }`}
+                      >
+                        <Columns2 className="w-3 h-3 shrink-0" />
+                        <span>Compare</span>
+                      </button>
                       <button
                         type="button"
                         data-testid={`frame-info-badge-${index}`}
@@ -1419,9 +1858,77 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                     />
                   </div>
 
-                  {/* Individual Keyframe Action Menu: Crop, Rename, Download Frame (Original Resolution), Export to Markdown, Delete */}
+                  {/* Persistent Saved Magnifier Zoom Snapshots Gallery on Keyframe Card */}
+                  {frameZoomSnapshots.length > 0 && (
+                    <div
+                      data-testid={`frame-zoom-snapshots-gallery-${index}`}
+                      className="p-2 rounded bg-[#141311] border border-sky-500/35 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between text-[10px] font-mono text-sky-300">
+                        <span className="inline-flex items-center gap-1 font-semibold">
+                          <ZoomIn className="w-3 h-3" />
+                          <span>SAVED LOUPE SNAPSHOTS ({frameZoomSnapshots.length})</span>
+                        </span>
+                        <span className="text-[#A6A29A]">2.5× Crop</span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {frameZoomSnapshots.map((snap, sIdx) => (
+                          <div
+                            key={snap.id}
+                            data-testid={`frame-zoom-snapshot-item-${index}-${sIdx}`}
+                            className="relative group/snap rounded border border-[#312F2B] bg-black overflow-hidden"
+                          >
+                            <div className="aspect-video w-full bg-black overflow-hidden">
+                              <img
+                                src={snap.dataUrl}
+                                alt={snap.label}
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover"
+                              />
+                            </div>
+                            <div className="p-1 bg-[#1A1917] flex items-center justify-between gap-1 text-[9px] font-mono text-[#ECEAE4]">
+                              <span className="truncate" title={snap.label}>
+                                {Math.round(snap.normX * 100)}%,{Math.round(snap.normY * 100)}% ·{' '}
+                                {snap.width}×{snap.height}
+                              </span>
+                              {onDeleteZoomSnapshot && (
+                                <button
+                                  type="button"
+                                  data-testid={`delete-zoom-snapshot-btn-${index}-${sIdx}`}
+                                  onClick={() => onDeleteZoomSnapshot(frame.id, snap.id)}
+                                  aria-label={`Delete zoom snapshot ${snap.label}`}
+                                  className="text-[#A6A29A] hover:text-rose-400 shrink-0 cursor-pointer"
+                                >
+                                  <X className="w-2.5 h-2.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Individual Keyframe Action Menu: Annotate (Canvas ROI), Crop, Rename, Download Frame (Original Resolution), Export to Markdown, Delete */}
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-1.5">
+                      <button
+                        type="button"
+                        data-testid={`annotate-frame-btn-${index}`}
+                        onClick={() => setAnnotatingFrameId(frame.id)}
+                        aria-label={`Annotate bounding boxes or highlight regions on frame at ${frame.formattedTime}`}
+                        className={`flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 text-xs font-medium rounded border transition-colors whitespace-nowrap cursor-pointer ${
+                          frameAnnotations.length > 0
+                            ? 'bg-[#2C2A26] border-[#D97757] text-[#ECEAE4] font-semibold'
+                            : 'bg-[#22211E] hover:bg-[#2C2A26] border-[#312F2B] hover:border-[#D97757]/60 text-[#ECEAE4]'
+                        }`}
+                      >
+                        <Square className="w-3.5 h-3.5 text-[#D97757]" />
+                        <span>
+                          Annotate{frameAnnotations.length > 0 ? ` (${frameAnnotations.length})` : ''}
+                        </span>
+                      </button>
+
                       <button
                         type="button"
                         onClick={() => onOpenCrop(frame)}
@@ -1492,11 +1999,55 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                     </div>
                   </div>
                 </div>
-              </div>
+              </motion.div>
             );
           })}
         </div>
       )}
+
+      {/* Canvas-Based Forensic Annotation Modal */}
+      {annotatingFrameId && (() => {
+        const targetFrame = frames.find((f) => f.id === annotatingFrameId);
+        const targetIdx = frames.findIndex((f) => f.id === annotatingFrameId);
+        if (!targetFrame) return null;
+        return (
+          <FrameAnnotationModal
+            frame={targetFrame}
+            frameIndex={targetIdx >= 0 ? targetIdx : 0}
+            onClose={() => setAnnotatingFrameId(null)}
+            onSaveAnnotations={(frameId, nextAnnotations) => {
+              onUpdateFrameAnnotations?.(frameId, nextAnnotations);
+            }}
+          />
+        );
+      })()}
+
+      {/* Side-by-Side Original Source vs. Processed Keyframe Inspection Modal (Opened via Floating 'Inspect' Badge) */}
+      {inspectingSourceFrameId && (() => {
+        const targetFrame = frames.find((f) => f.id === inspectingSourceFrameId);
+        if (!targetFrame) return null;
+        const { inspectedFrame, originalSourceFrame } = buildSourceComparisonPairForFrame(targetFrame);
+        const pair = [originalSourceFrame, inspectedFrame];
+        return (
+          <div data-testid="source-inspect-comparison-modal">
+            <CompareModal
+              frames={pair}
+              frameA={originalSourceFrame}
+              frameB={inspectedFrame}
+              allFrames={[originalSourceFrame, ...frames]}
+              onSelectFrameA={() => {}}
+              onSelectFrameB={(newId) => {
+                if (frames.some((f) => f.id === newId)) {
+                  setInspectingSourceFrameId(newId);
+                }
+              }}
+              onUpdateCompareFrames={() => {}}
+              onClose={() => setInspectingSourceFrameId(null)}
+              onSwapFrames={() => {}}
+            />
+          </div>
+        );
+      })()}
 
       {/* Full-Screen Side-by-Side Compare Modal */}
       {isCompareModalOpen && comparedFrames.length >= 2 && (

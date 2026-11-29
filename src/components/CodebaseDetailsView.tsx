@@ -209,6 +209,27 @@ const FILE_CATALOG_METADATA: Record<string, StaticFileCatalogEntry> = {
       'Configures extraction mode (DeepSearch, Scene Cut, Adaptive, Fixed Interval), Hamming distance sensitivity, image format (PNG/JPEG/WebP), and max frame caps.',
     tags: ['Engine Calibration', 'DeepSearch Config', 'dHash Threshold'],
   },
+  'src/components/StartupSplashScreen.tsx': {
+    subsystem: 'forensic-ui',
+    role: 'Brand Sunburst Emblem & Forensic Engine Startup Splash Screen',
+    description:
+      'Renders the custom 12-spoke optical shutter emblem and obsidian startup splash screen tailored for FrameTrace Forensics Engine with continuous spin animation.',
+    tags: ['Startup Splash', 'Brand Emblem', 'Framer Motion'],
+  },
+  'src/components/ReverseImageSearchPanel.tsx': {
+    subsystem: 'forensic-ui',
+    role: 'Standalone Reverse Image Search & Still Frame Forensics Studio',
+    description:
+      'Provides standalone image file upload, clipboard paste, remote URL ingestion, 2.5x optical loupe, aspect-ratio ROI cropping, and dual-engine Gemini Multimodal Detective + Google Lens visual matching.',
+    tags: ['Reverse Image Search', 'Clipboard Paste', 'Optical Loupe', 'Google Lens'],
+  },
+  'src/components/GeminiQuotaStatusCard.tsx': {
+    subsystem: 'forensic-ui',
+    role: 'Real-Time Gemini API Quota Monitor & FIFO Search Task Queue Deck',
+    description:
+      'Displays live Gemini API RPM rate limit remaining indicator, rolling 60s window timer, daily RPD usage visual progress bar, 3-attempt exponential backoff status, and pending search task queue controls.',
+    tags: ['Quota Monitor', 'Rate Limit Bar', 'Exponential Backoff', 'Task Queue'],
+  },
   'src/utils/frameMath.ts': {
     subsystem: 'keyframe-engine',
     role: 'Core Perceptual Hash, Similarity Confidence & Batch Crop Math',

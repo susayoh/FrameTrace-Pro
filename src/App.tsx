@@ -23,25 +23,43 @@ import {
   X,
   Code2,
   Scissors,
+  Clock,
+  Image as ImageIcon,
+  Download,
+  HelpCircle,
+  FileSpreadsheet,
 } from 'lucide-react';
 import {
   AggregatedLensMatch,
+  ExponentialBackoffRetryState,
   ExtractedFrame,
+  ForensicZoomSnapshot,
   FrameCountOption,
   FrameMatchPayload,
+  FrameRegionAnnotation,
   GeminiDetectiveReport,
   HistoryRetentionPolicy,
+  MetadataExportFormat,
   SearchHistoryItem,
   SearchMode,
+  SearchTaskQueueItem,
   VideoBookmark,
 } from './types/frametrace';
 import {
   aggregateAndRankLensMatches,
+  buildForensicMetadataCsv,
+  buildForensicMetadataJson,
   buildMarkdownReport,
   buildSessionExportJson,
+  computeExponentialBackoffDelayMs,
+  computeGeminiQuotaTelemetry,
   computeMagnifierLensTransform,
+  computeMagnifierSnapshotCropRect,
+  createForensicZoomSnapshot,
   decodeShareableTracePayload,
+  deserializeAutoSavedSessionSnapshot,
   enforceHistoryRetentionPolicy,
+  enqueueSearchTask,
   filterAndClipFramesForTrimRange,
   findNearestKeyframeForScrubber,
   formatSourceMonitorResolutionDisplay,
@@ -49,17 +67,21 @@ import {
   formatVideoMetadataSummary,
   getHighContrastVideoFilter,
   inferVideoMimeType,
+  isGeminiRateLimitResponse,
   LoadedVideoMetadata,
   normalizeVideoTrimRange,
   resolveBookmarkTooltipPreview,
+  serializeAutoSavedSessionSnapshot,
   sliceVideoBase64ForTrimRange,
   SourceMonitorResolutionMode,
   suggestFrameAutoLabels,
+  synthesizeVisualMatchesFromGeminiReport,
 } from './utils/frameMath';
 import { exportInvestigationToPdf } from './utils/pdfExporter';
 import {
   autoExtractSmartKeyframes,
   captureFrameFromVideoElement,
+  cropFrameDataUrl,
   generateForensicSampleKeyframes,
 } from './utils/videoExtractor';
 import { Filmstrip } from './components/Filmstrip';
@@ -69,12 +91,20 @@ import { SettingsDrawer } from './components/SettingsDrawer';
 import { HistorySidebar } from './components/HistorySidebar';
 import { D3ScrubberHeatmap } from './components/D3ScrubberHeatmap';
 import { CodebaseDetailsView, computeLiveCodebaseTelemetry } from './components/CodebaseDetailsView';
+import { BrandLogoMark, StartupSplashScreen } from './components/StartupSplashScreen';
+import { ReverseImageSearchPanel } from './components/ReverseImageSearchPanel';
+import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal';
 
 const LOCAL_STORAGE_HISTORY_KEY = 'frametrace_history_v4';
 const LOCAL_STORAGE_SERPAPI_KEY = 'frametrace_serpapi_key_v1';
 const LOCAL_STORAGE_RETENTION_KEY = 'frametrace_history_retention_v1';
 const LOCAL_STORAGE_FRAME_LABELS_KEY = 'frametrace_frame_labels_v1';
 const LOCAL_STORAGE_BOOKMARKS_KEY = 'frametrace_bookmarks_v1';
+const LOCAL_STORAGE_GEMINI_QUOTA_KEY = 'frametrace_gemini_quota_v1';
+const LOCAL_STORAGE_AUTOSAVE_SESSION_KEY = 'frametrace_autosave_session_v1';
+const LOCAL_STORAGE_AUTOSAVE_ENABLED_KEY = 'frametrace_autosave_enabled_v1';
+const AUTOSAVE_INTERVAL_MS = 15_000;
+const MAX_GEMINI_BACKOFF_RETRIES = 3;
 
 const DEFAULT_SAMPLE_VIDEO_URL = '/sample/marvel_doomsday_trailer.mp4';
 const DEFAULT_SAMPLE_FILENAME = 'marvel_doomsday_trailer.mp4';
@@ -205,7 +235,7 @@ const INITIAL_SAMPLE_LENS_MATCHES: AggregatedLensMatch[] = [
     title: 'Marvel Studios\' Avengers: Doomsday — Official Trailer (December 2026)',
     domain: 'youtube.com',
     platform: 'YouTube',
-    thumbnail: '',
+    thumbnail: '/sample/frames/doomsday_1.jpg',
     hits: 6,
     totalFrames: 6,
     matchedTimestamps: ['00:28.0', '00:48.0', '01:05.0', '01:26.0', '01:50.0', '02:18.0'],
@@ -220,7 +250,7 @@ const INITIAL_SAMPLE_LENS_MATCHES: AggregatedLensMatch[] = [
     title: 'Avengers: Doomsday | Trailer #5 [4K ProRes 7.1 Atmos Master] — Internet Archive',
     domain: 'archive.org',
     platform: 'News & Web',
-    thumbnail: '',
+    thumbnail: '/sample/frames/doomsday_5.jpg',
     hits: 6,
     totalFrames: 6,
     matchedTimestamps: ['00:28.0', '00:48.0', '01:05.0', '01:26.0', '01:50.0', '02:18.0'],
@@ -235,7 +265,7 @@ const INITIAL_SAMPLE_LENS_MATCHES: AggregatedLensMatch[] = [
     title: 'Avengers: Doomsday Trailer Frame-by-Frame Easter Eggs & Doctor Doom Breakdown — r/MarvelStudios',
     domain: 'reddit.com',
     platform: 'Reddit',
-    thumbnail: '',
+    thumbnail: '/sample/frames/doomsday_3.jpg',
     hits: 4,
     totalFrames: 6,
     matchedTimestamps: ['00:28.0', '01:05.0', '01:26.0', '01:50.0'],
@@ -250,7 +280,7 @@ const INITIAL_SAMPLE_LENS_MATCHES: AggregatedLensMatch[] = [
     title: 'Avengers: Doomsday (December 2026) — Cast, Russo Brothers Direction & Official Stills | Marvel.com',
     domain: 'marvel.com',
     platform: 'News & Web',
-    thumbnail: '',
+    thumbnail: '/sample/frames/doomsday_6.jpg',
     hits: 3,
     totalFrames: 6,
     matchedTimestamps: ['00:28.0', '01:05.0', '02:18.0'],
@@ -290,12 +320,41 @@ export default function App() {
 
   // Search Engine Toggles
   const [enableGeminiEngine, setEnableGeminiEngine] = useState<boolean>(true);
-  const [enableLensEngine, setEnableLensEngine] = useState<boolean>(false);
+  const [enableLensEngine, setEnableLensEngine] = useState<boolean>(true);
   const [analyzeFullVideoAudio, setAnalyzeFullVideoAudio] = useState<boolean>(true);
 
-  // Search Execution & Results State
+  // Search Execution, Task Queue, Exponential Backoff Retry & Real-Time Quota Telemetry State
   const [isSearching, setIsSearching] = useState<boolean>(false);
   const [searchStepText, setSearchStepText] = useState<string>('');
+  const [searchTaskQueue, setSearchTaskQueue] = useState<SearchTaskQueueItem[]>([]);
+  const [retryState, setRetryState] = useState<ExponentialBackoffRetryState>({
+    isRetrying: false,
+    attempt: 0,
+    maxRetries: MAX_GEMINI_BACKOFF_RETRIES,
+    delayMs: 0,
+    nextRetryTimestampMs: null,
+    lastErrorStatus: null,
+    reason: null,
+  });
+  const [recentGeminiRequestTimestamps, setRecentGeminiRequestTimestamps] = useState<number[]>([]);
+  const [dailyGeminiRequestsUsed, setDailyGeminiRequestsUsed] = useState<number>(() => {
+    try {
+      const raw = localStorage.getItem(LOCAL_STORAGE_GEMINI_QUOTA_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const todayKey = new Date().toISOString().slice(0, 10);
+        if (parsed && parsed.date === todayKey && typeof parsed.dailyUsed === 'number') {
+          return Math.max(1, parsed.dailyUsed);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 1;
+  });
+  const [rateLimitHits429, setRateLimitHits429] = useState<number>(0);
+  const [totalRetriesExecuted, setTotalRetriesExecuted] = useState<number>(0);
+  const [quotaClockNowMs, setQuotaClockNowMs] = useState<number>(() => Date.now());
   const [geminiReport, setGeminiReport] = useState<GeminiDetectiveReport | null>(
     INITIAL_SAMPLE_REPORT
   );
@@ -308,7 +367,9 @@ export default function App() {
   const [sessionSaved, setSessionSaved] = useState<boolean>(false);
   const [isVideoPlaying, setIsVideoPlaying] = useState<boolean>(false);
 
-  // Settings, Codebase Telemetry, DevTools & History
+  // Settings, Codebase Telemetry, DevTools, Startup Screen, Workstation Mode & History
+  const [showStartupScreen, setShowStartupScreen] = useState<boolean>(true);
+  const [studioWorkstationMode, setStudioWorkstationMode] = useState<'dual' | 'video' | 'image'>('dual');
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [isCodebaseViewOpen, setIsCodebaseViewOpen] = useState<boolean>(false);
   const liveCodebaseTelemetry = computeLiveCodebaseTelemetry();
@@ -341,6 +402,10 @@ export default function App() {
   const [trimStartTime, setTrimStartTime] = useState<number>(20.0);
   const [trimEndTime, setTrimEndTime] = useState<number>(115.0);
   const [trimFeedbackNotice, setTrimFeedbackNotice] = useState<string | null>(null);
+  const [isShortcutsModalOpen, setIsShortcutsModalOpen] = useState<boolean>(false);
+  const [metadataExportFormat, setMetadataExportFormat] = useState<MetadataExportFormat>('csv');
+  const [metadataExportNotice, setMetadataExportNotice] = useState<string | null>(null);
+  const [magnifierSnapshotNotice, setMagnifierSnapshotNotice] = useState<string | null>(null);
   const [magnifierPointer, setMagnifierPointer] = useState<{
     normX: number;
     normY: number;
@@ -359,6 +424,86 @@ export default function App() {
   const mainWorkspaceRef = useRef<HTMLElement | null>(null);
   const dragDepthRef = useRef<number>(0);
   const shortcutTimeoutRef = useRef<number | null>(null);
+  const isSearchingRef = useRef<boolean>(false);
+  const searchTaskQueueRef = useRef<SearchTaskQueueItem[]>([]);
+  const hasHydratedSessionRef = useRef<boolean>(false);
+  const [isAutoSaveEnabled, setIsAutoSaveEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(LOCAL_STORAGE_AUTOSAVE_ENABLED_KEY);
+      if (saved === 'false') return false;
+    } catch {
+      // ignore
+    }
+    return true;
+  });
+  const [lastAutoSavedAt, setLastAutoSavedAt] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isSearching && recentGeminiRequestTimestamps.length === 0) return;
+    const intervalId = window.setInterval(() => {
+      const now = Date.now();
+      setQuotaClockNowMs(now);
+      setRecentGeminiRequestTimestamps((prev) =>
+        prev.filter((ts) => now - ts < 60_000)
+      );
+    }, 1000);
+    return () => window.clearInterval(intervalId);
+  }, [isSearching, recentGeminiRequestTimestamps.length]);
+
+  const recordGeminiApiAttempt = () => {
+    const now = Date.now();
+    setQuotaClockNowMs(now);
+    setRecentGeminiRequestTimestamps((prev) => [
+      ...prev.filter((ts) => now - ts < 60_000),
+      now,
+    ]);
+    setDailyGeminiRequestsUsed((prev) => {
+      const next = prev + 1;
+      try {
+        localStorage.setItem(
+          LOCAL_STORAGE_GEMINI_QUOTA_KEY,
+          JSON.stringify({
+            date: new Date(now).toISOString().slice(0, 10),
+            dailyUsed: next,
+          })
+        );
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const handleResetQuotaCounters = () => {
+    const now = Date.now();
+    setRecentGeminiRequestTimestamps([]);
+    setDailyGeminiRequestsUsed(0);
+    setRateLimitHits429(0);
+    setTotalRetriesExecuted(0);
+    setQuotaClockNowMs(now);
+    try {
+      localStorage.removeItem(LOCAL_STORAGE_GEMINI_QUOTA_KEY);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleRemoveQueuedTask = (taskId: string) => {
+    searchTaskQueueRef.current = searchTaskQueueRef.current.filter((t) => t.id !== taskId);
+    setSearchTaskQueue([...searchTaskQueueRef.current]);
+  };
+
+  const handleClearSearchQueue = () => {
+    searchTaskQueueRef.current = [];
+    setSearchTaskQueue([]);
+  };
+
+  useEffect(() => {
+    const splashTimer = window.setTimeout(() => {
+      setShowStartupScreen(false);
+    }, 1500);
+    return () => window.clearTimeout(splashTimer);
+  }, []);
 
   useEffect(() => {
     // Check if the page was opened via a Share Trace read-only URL (?trace=...)
@@ -392,7 +537,92 @@ export default function App() {
       // ignore URL parsing errors
     }
 
-    if (!hydratedFromShareUrl) {
+    let loadedPolicy: HistoryRetentionPolicy = 'keep_all';
+    try {
+      const savedPolicy = localStorage.getItem(LOCAL_STORAGE_RETENTION_KEY);
+      if (
+        savedPolicy === 'keep_all' ||
+        savedPolicy === 'keep_last_10' ||
+        savedPolicy === 'clear_on_close'
+      ) {
+        loadedPolicy = savedPolicy;
+        setRetentionPolicy(savedPolicy);
+      }
+    } catch {
+      // ignore storage errors
+    }
+
+    let restoredAutoSaveFrames = false;
+    if (!hydratedFromShareUrl && loadedPolicy !== 'clear_on_close') {
+      try {
+        const rawAutoSaved = localStorage.getItem(LOCAL_STORAGE_AUTOSAVE_SESSION_KEY);
+        if (rawAutoSaved) {
+          const restored = deserializeAutoSavedSessionSnapshot(rawAutoSaved);
+          if (restored) {
+            setLastAutoSavedAt(restored.savedAt);
+            setVideoFilename(restored.videoFilename || DEFAULT_SAMPLE_FILENAME);
+            if (restored.videoSizeBytes > 0) {
+              setVideoSizeBytes(restored.videoSizeBytes);
+            }
+            if (restored.videoDuration > 0) {
+              setVideoDuration(restored.videoDuration);
+            }
+            if (Array.isArray(restored.bookmarks) && restored.bookmarks.length > 0) {
+              setBookmarks(restored.bookmarks);
+            }
+            if (restored.settings) {
+              setSearchMode(restored.settings.searchMode);
+              setFrameCountOption(restored.settings.frameCountOption);
+              setAutoLabelOnDeepSearch(restored.settings.autoLabelOnDeepSearch);
+              setEnableGeminiEngine(restored.settings.enableGeminiEngine);
+              setEnableLensEngine(restored.settings.enableLensEngine);
+              setAnalyzeFullVideoAudio(restored.settings.analyzeFullVideoAudio);
+              setIsHighContrast(restored.settings.isHighContrast);
+              setShowDevTelemetry(restored.settings.showDevTelemetry);
+              setIsCompareMode(restored.settings.isCompareMode);
+              setResolutionDisplayMode(restored.settings.resolutionDisplayMode);
+              setIsSnapToNearestKeyframe(restored.settings.isSnapToNearestKeyframe);
+              setStudioWorkstationMode(restored.settings.studioWorkstationMode);
+              setIsTrimEnabled(restored.settings.isTrimEnabled);
+              setTrimStartTime(restored.settings.trimStartTime);
+              setTrimEndTime(restored.settings.trimEndTime);
+              if (restored.settings.currentPlayerTime >= 0) {
+                setCurrentPlayerTime(restored.settings.currentPlayerTime);
+              }
+            }
+            if (restored.geminiReport) {
+              setGeminiReport(restored.geminiReport);
+            }
+            if (Array.isArray(restored.lensMatches) && restored.lensMatches.length > 0) {
+              const isNonSampleReport =
+                restored.geminiReport &&
+                !restored.geminiReport.likelyTitle.toLowerCase().includes('doomsday');
+              const hasStaleSampleLensMatches = restored.lensMatches.some((m) =>
+                m.normalizedUrl.includes('avengers-doomsday')
+              );
+              if (isNonSampleReport && hasStaleSampleLensMatches) {
+                setLensMatches(
+                  synthesizeVisualMatchesFromGeminiReport(
+                    restored.geminiReport,
+                    restored.frames || []
+                  )
+                );
+              } else {
+                setLensMatches(restored.lensMatches);
+              }
+            }
+            if (Array.isArray(restored.frames) && restored.frames.length > 0) {
+              setFrames(restored.frames);
+              restoredAutoSaveFrames = true;
+            }
+          }
+        }
+      } catch {
+        // ignore auto-save hydration errors
+      }
+    }
+
+    if (!hydratedFromShareUrl && !restoredAutoSaveFrames) {
       try {
         const savedBookmarks = localStorage.getItem(LOCAL_STORAGE_BOOKMARKS_KEY);
         if (savedBookmarks) {
@@ -406,21 +636,12 @@ export default function App() {
       }
     }
 
-    // Extract real keyframes across the full Marvel Doomsday trailer on initial load
-    runSmartAutoExtraction(DEFAULT_SAMPLE_VIDEO_URL, 6, !hydratedFromShareUrl);
+    // Extract real keyframes across the full Marvel Doomsday trailer on initial load unless restored from auto-save
+    if (!restoredAutoSaveFrames) {
+      runSmartAutoExtraction(DEFAULT_SAMPLE_VIDEO_URL, 6, !hydratedFromShareUrl);
+    }
 
-    let loadedPolicy: HistoryRetentionPolicy = 'keep_all';
     try {
-      const savedPolicy = localStorage.getItem(LOCAL_STORAGE_RETENTION_KEY);
-      if (
-        savedPolicy === 'keep_all' ||
-        savedPolicy === 'keep_last_10' ||
-        savedPolicy === 'clear_on_close'
-      ) {
-        loadedPolicy = savedPolicy;
-        setRetentionPolicy(savedPolicy);
-      }
-
       const savedKey = localStorage.getItem(LOCAL_STORAGE_SERPAPI_KEY);
       if (savedKey) {
         setSerpApiKey(savedKey);
@@ -429,6 +650,7 @@ export default function App() {
 
       if (loadedPolicy === 'clear_on_close') {
         localStorage.removeItem(LOCAL_STORAGE_HISTORY_KEY);
+        localStorage.removeItem(LOCAL_STORAGE_AUTOSAVE_SESSION_KEY);
         seedDefaultHistory();
       } else {
         const savedHistory = localStorage.getItem(LOCAL_STORAGE_HISTORY_KEY);
@@ -459,6 +681,8 @@ export default function App() {
       seedDefaultHistory();
     }
 
+    hasHydratedSessionRef.current = true;
+
     fetch('/api/config/status')
       .then((r) => r.json())
       .then((data) => {
@@ -471,12 +695,154 @@ export default function App() {
       .catch(() => {});
   }, []);
 
-  // Automatically clear localStorage history on page unload if policy is 'clear_on_close'
+  const persistCurrentSessionSnapshot = (): boolean => {
+    if (
+      !hasHydratedSessionRef.current ||
+      !isAutoSaveEnabled ||
+      retentionPolicy === 'clear_on_close' ||
+      isReadOnlySharedView ||
+      frames.length === 0
+    ) {
+      return false;
+    }
+    try {
+      const nowIso = new Date().toISOString();
+      const serialized = serializeAutoSavedSessionSnapshot({
+        savedAt: nowIso,
+        videoFilename,
+        videoSizeBytes,
+        videoDuration,
+        frames,
+        bookmarks,
+        settings: {
+          searchMode,
+          frameCountOption,
+          autoLabelOnDeepSearch,
+          enableGeminiEngine,
+          enableLensEngine,
+          analyzeFullVideoAudio,
+          isHighContrast,
+          showDevTelemetry,
+          isCompareMode,
+          resolutionDisplayMode,
+          isSnapToNearestKeyframe,
+          studioWorkstationMode,
+          retentionPolicy,
+          isTrimEnabled,
+          trimStartTime,
+          trimEndTime,
+          currentPlayerTime,
+        },
+        geminiReport,
+        lensMatches,
+      });
+      localStorage.setItem(LOCAL_STORAGE_AUTOSAVE_SESSION_KEY, serialized);
+      localStorage.setItem(LOCAL_STORAGE_BOOKMARKS_KEY, JSON.stringify(bookmarks));
+      setLastAutoSavedAt(nowIso);
+      return true;
+    } catch {
+      // ignore quota or storage errors
+      return false;
+    }
+  };
+
+  const persistSessionRef = useRef(persistCurrentSessionSnapshot);
+  persistSessionRef.current = persistCurrentSessionSnapshot;
+
+  // Periodic auto-save interval (every 15 seconds) + beforeunload safeguard
+  useEffect(() => {
+    if (!isAutoSaveEnabled || retentionPolicy === 'clear_on_close' || isReadOnlySharedView) {
+      return;
+    }
+    const intervalId = window.setInterval(() => {
+      persistSessionRef.current();
+    }, AUTOSAVE_INTERVAL_MS);
+
+    const handleBeforeUnload = () => {
+      persistSessionRef.current();
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, [isAutoSaveEnabled, retentionPolicy, isReadOnlySharedView]);
+
+  // Debounced auto-save whenever frames, bookmarks, or workspace settings change
+  useEffect(() => {
+    if (
+      !hasHydratedSessionRef.current ||
+      !isAutoSaveEnabled ||
+      retentionPolicy === 'clear_on_close' ||
+      isReadOnlySharedView ||
+      frames.length === 0
+    ) {
+      return;
+    }
+    const timerId = window.setTimeout(() => {
+      persistSessionRef.current();
+    }, 1200);
+    return () => window.clearTimeout(timerId);
+  }, [
+    isAutoSaveEnabled,
+    retentionPolicy,
+    isReadOnlySharedView,
+    videoFilename,
+    videoSizeBytes,
+    videoDuration,
+    frames,
+    bookmarks,
+    searchMode,
+    frameCountOption,
+    autoLabelOnDeepSearch,
+    enableGeminiEngine,
+    enableLensEngine,
+    analyzeFullVideoAudio,
+    isHighContrast,
+    showDevTelemetry,
+    isCompareMode,
+    resolutionDisplayMode,
+    isSnapToNearestKeyframe,
+    studioWorkstationMode,
+    isTrimEnabled,
+    trimStartTime,
+    trimEndTime,
+    geminiReport,
+    lensMatches,
+  ]);
+
+  const handleToggleAutoSave = () => {
+    setIsAutoSaveEnabled((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(LOCAL_STORAGE_AUTOSAVE_ENABLED_KEY, String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const handleManualAutoSaveNow = () => {
+    persistCurrentSessionSnapshot();
+  };
+
+  const handleClearAutoSavedSession = () => {
+    try {
+      localStorage.removeItem(LOCAL_STORAGE_AUTOSAVE_SESSION_KEY);
+      setLastAutoSavedAt(null);
+    } catch {
+      // ignore
+    }
+  };
+
+  // Automatically clear localStorage history and auto-saved session on page unload if policy is 'clear_on_close'
   useEffect(() => {
     if (retentionPolicy !== 'clear_on_close') return;
     const handleUnload = () => {
       try {
         localStorage.removeItem(LOCAL_STORAGE_HISTORY_KEY);
+        localStorage.removeItem(LOCAL_STORAGE_AUTOSAVE_SESSION_KEY);
       } catch {
         // ignore
       }
@@ -636,6 +1002,8 @@ export default function App() {
     }));
     setGeminiError(null);
     setLensError(null);
+    setGeminiReport(null);
+    setLensMatches([]);
 
     if (file.size > 15 * 1024 * 1024) {
       setAnalyzeFullVideoAudio(false);
@@ -916,6 +1284,137 @@ export default function App() {
     });
   };
 
+  const handleUpdateFrameAnnotations = (
+    frameId: string,
+    annotations: FrameRegionAnnotation[]
+  ) => {
+    setFrames((prev) =>
+      prev.map((f) =>
+        f.id === frameId
+          ? {
+              ...f,
+              annotations: Array.isArray(annotations) ? annotations : [],
+            }
+          : f
+      )
+    );
+  };
+
+  const handleDeleteZoomSnapshot = (frameId: string, snapshotId: string) => {
+    setFrames((prev) =>
+      prev.map((f) =>
+        f.id === frameId
+          ? {
+              ...f,
+              zoomSnapshots: (f.zoomSnapshots || []).filter((s) => s.id !== snapshotId),
+            }
+          : f
+      )
+    );
+  };
+
+  const handleCaptureMagnifierZoomSnapshot = (customNormX?: number, customNormY?: number) => {
+    const snapTarget =
+      findNearestKeyframeForScrubber({
+        targetTimestamp: currentPlayerTime,
+        frames,
+        snapEnabled: true,
+      }).nearestFrame || frames[0];
+
+    if (!snapTarget) return;
+
+    const normX =
+      typeof customNormX === 'number' && Number.isFinite(customNormX)
+        ? Math.max(0, Math.min(1, customNormX))
+        : magnifierPointer.normX;
+    const normY =
+      typeof customNormY === 'number' && Number.isFinite(customNormY)
+        ? Math.max(0, Math.min(1, customNormY))
+        : magnifierPointer.normY;
+    const zoomFactor = 2.5;
+    const cropRect = computeMagnifierSnapshotCropRect({
+      normX,
+      normY,
+      zoomFactor,
+    });
+
+    const origW = snapTarget.originalWidth || snapTarget.width || 1146;
+    const origH = snapTarget.originalHeight || snapTarget.height || 480;
+    const estWidth = Math.max(64, Math.round(origW * cropRect.width));
+    const estHeight = Math.max(64, Math.round(origH * cropRect.height));
+
+    let initialDataUrl = snapTarget.originalDataUrl || snapTarget.dataUrl;
+    try {
+      const canvas = magnifierCanvasRef.current;
+      if (canvas && canvas.width > 0 && canvas.height > 0) {
+        const canvasData = canvas.toDataURL('image/jpeg', 0.92);
+        if (canvasData && canvasData.startsWith('data:image/')) {
+          initialDataUrl = canvasData;
+        }
+      }
+    } catch {
+      // Fallback to frame dataUrl
+    }
+
+    const newSnapshot: ForensicZoomSnapshot = createForensicZoomSnapshot({
+      frame: snapTarget,
+      normX,
+      normY,
+      zoomFactor,
+      dataUrl: initialDataUrl,
+      width: estWidth,
+      height: estHeight,
+    });
+
+    setFrames((prev) =>
+      prev.map((f) =>
+        f.id === snapTarget.id
+          ? {
+              ...f,
+              zoomSnapshots: [...(f.zoomSnapshots || []), newSnapshot],
+            }
+          : f
+      )
+    );
+    setHighlightedKeyframeId(snapTarget.id);
+    setMagnifierSnapshotNotice(
+      `Saved ${zoomFactor}× Zoom Snapshot @ TC ${snapTarget.formattedTime} (X:${Math.round(normX * 100)}% Y:${Math.round(normY * 100)}%)`
+    );
+    window.setTimeout(() => {
+      setMagnifierSnapshotNotice(null);
+    }, 2800);
+
+    // Asynchronously upgrade snapshot with full high-resolution cropped region from original frame source
+    const sourceUrl = snapTarget.originalDataUrl || snapTarget.dataUrl;
+    cropFrameDataUrl(sourceUrl, cropRect)
+      .then((cropped) => {
+        if (cropped && cropped.dataUrl) {
+          setFrames((prev) =>
+            prev.map((f) =>
+              f.id === snapTarget.id
+                ? {
+                    ...f,
+                    zoomSnapshots: (f.zoomSnapshots || []).map((s) =>
+                      s.id === newSnapshot.id
+                        ? {
+                            ...s,
+                            dataUrl: cropped.dataUrl,
+                            width: cropped.width,
+                            height: cropped.height,
+                          }
+                        : s
+                    ),
+                  }
+                : f
+            )
+          );
+        }
+      })
+      .catch(() => {
+        // Keep initial snapshot dataUrl in headless/test environments
+      });
+  };
+
   const handleBookmarkCurrentTimestamp = () => {
     const rawTime = videoRef.current ? videoRef.current.currentTime || currentPlayerTime : currentPlayerTime;
     const ts = Number(Math.max(0, rawTime).toFixed(2));
@@ -1088,6 +1587,26 @@ export default function App() {
     });
   };
 
+  const createSearchTaskSnapshot = (selectedFrames: ExtractedFrame[]): SearchTaskQueueItem => ({
+    id: `task_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    createdAt: new Date().toISOString(),
+    videoFilename,
+    searchMode,
+    selectedFramesCount: selectedFrames.length,
+    selectedFrames,
+    enableGeminiEngine,
+    enableLensEngine,
+    analyzeFullVideoAudio,
+    isTrimEnabled,
+    trimStartTime,
+    trimEndTime,
+    videoDuration,
+    autoLabelOnDeepSearch,
+    status: 'queued',
+    retryAttempt: 0,
+    maxRetries: MAX_GEMINI_BACKOFF_RETRIES,
+  });
+
   const handleRunSearchPipeline = async () => {
     const selectedFrames = frames.filter((f) => f.selected);
     if (selectedFrames.length === 0) {
@@ -1099,121 +1618,253 @@ export default function App() {
       return;
     }
 
+    const incomingTask = createSearchTaskSnapshot(selectedFrames);
+
+    // If a search request is already in progress, add this request to the pending FIFO queue rather than failing
+    if (isSearchingRef.current) {
+      const updatedQueue = enqueueSearchTask(searchTaskQueueRef.current, incomingTask);
+      searchTaskQueueRef.current = updatedQueue;
+      setSearchTaskQueue(updatedQueue);
+      setLastShortcutTriggered(`Queued Trace #${updatedQueue.length} (${incomingTask.selectedFramesCount} frames)`);
+      if (shortcutTimeoutRef.current) {
+        window.clearTimeout(shortcutTimeoutRef.current);
+      }
+      shortcutTimeoutRef.current = window.setTimeout(() => {
+        setLastShortcutTriggered(null);
+      }, 2400);
+      return;
+    }
+
+    isSearchingRef.current = true;
     setIsSearching(true);
-    setGeminiError(null);
-    setLensError(null);
-    setSearchesPerformedCount((prev) => prev + 1);
 
-    const isDeepSearch = searchMode === 'deepsearch';
-    const trimResult = filterAndClipFramesForTrimRange({
-      frames: selectedFrames,
-      trimRange: {
-        enabled: isTrimEnabled,
-        startTime: trimStartTime,
-        endTime: trimEndTime,
-      },
-      duration: videoDuration,
-    });
-    const geminiInputFrames = trimResult.clippedFrames;
-    const activeNormalizedTrim = trimResult.normalizedTrim;
+    let activeTask: SearchTaskQueueItem | undefined = incomingTask;
 
-    let nextGeminiReport: GeminiDetectiveReport | null = geminiReport;
-    let nextLensMatches: AggregatedLensMatch[] = lensMatches;
+    while (activeTask) {
+      const taskFrames = activeTask.selectedFrames;
+      const taskFilename = activeTask.videoFilename;
+      const taskSearchMode = activeTask.searchMode;
+      const isDeepSearch = taskSearchMode === 'deepsearch';
+      const taskEnableGemini = activeTask.enableGeminiEngine;
+      const taskEnableLens = activeTask.enableLensEngine;
+      const taskAnalyzeAudio = activeTask.analyzeFullVideoAudio;
+      const taskDuration = activeTask.videoDuration;
+      const taskAutoLabel = activeTask.autoLabelOnDeepSearch;
 
-    try {
-      if (enableGeminiEngine) {
-        setSearchStepText(
-          activeNormalizedTrim.enabled
-            ? `Engine A · Analyzing trimmed video clip (${activeNormalizedTrim.formattedStart} – ${activeNormalizedTrim.formattedEnd}, ${activeNormalizedTrim.clipDuration}s) & ${geminiInputFrames.length} in-range keyframes with Gemini Detective...`
-            : isDeepSearch
-              ? `DeepSearch · Analyzing full-timeline (1%–99%) keyframes & video stream (${Math.max(selectedFrames.length * 5, Math.round(videoDuration * 24)).toLocaleString()} frames covered)...`
-              : `Engine A · Analyzing ${selectedFrames.length} keyframes with Gemini Multimodal Detective & Google Search Grounding...`
-        );
+      setGeminiError(null);
+      setLensError(null);
+      setSearchesPerformedCount((prev) => prev + 1);
 
-        let videoBase64: string | null = null;
-        let videoMimeType: string | null = null;
+      const trimResult = filterAndClipFramesForTrimRange({
+        frames: taskFrames,
+        trimRange: {
+          enabled: activeTask.isTrimEnabled,
+          startTime: activeTask.trimStartTime,
+          endTime: activeTask.trimEndTime,
+        },
+        duration: taskDuration,
+      });
+      const geminiInputFrames = trimResult.clippedFrames;
+      const activeNormalizedTrim = trimResult.normalizedTrim;
 
-        if (
-          (analyzeFullVideoAudio || isDeepSearch || activeNormalizedTrim.enabled) &&
-          videoFile &&
-          videoFile.size <= 15 * 1024 * 1024
-        ) {
+      let nextGeminiReport: GeminiDetectiveReport | null = null;
+      let nextLensMatches: AggregatedLensMatch[] = [];
+
+      try {
+        if (taskEnableGemini) {
+          const queuePrefix =
+            searchTaskQueueRef.current.length > 0
+              ? `[Queue: ${searchTaskQueueRef.current.length} pending] `
+              : '';
           setSearchStepText(
             activeNormalizedTrim.enabled
-              ? `Clipping video + audio stream to trimmed window (${activeNormalizedTrim.formattedStart} – ${activeNormalizedTrim.formattedEnd}) for Gemini Multimodal Detective...`
-              : `DeepSearch · Encoding full video + audio stream (${(videoFile.size / (1024 * 1024)).toFixed(1)} MB) for dialogue, text/logo & authenticity verification...`
+              ? `${queuePrefix}Engine A · Analyzing trimmed video clip (${activeNormalizedTrim.formattedStart} – ${activeNormalizedTrim.formattedEnd}, ${activeNormalizedTrim.clipDuration}s) & ${geminiInputFrames.length} in-range keyframes with Gemini Detective...`
+              : isDeepSearch
+                ? `${queuePrefix}DeepSearch · Analyzing full-timeline (1%–99%) keyframes & video stream (${Math.max(taskFrames.length * 5, Math.round(taskDuration * 24)).toLocaleString()} frames covered)...`
+                : `${queuePrefix}Engine A · Analyzing ${taskFrames.length} keyframes with Gemini Multimodal Detective & Google Search Grounding...`
           );
-          const rawVideoB64 = await fileToBase64(videoFile);
-          videoBase64 = activeNormalizedTrim.enabled
-            ? sliceVideoBase64ForTrimRange({
-                videoBase64: rawVideoB64,
-                startTime: activeNormalizedTrim.startTime,
-                endTime: activeNormalizedTrim.endTime,
-                totalDuration: videoDuration,
-              }).clippedBase64
-            : rawVideoB64;
-          videoMimeType = videoFile.type || 'video/mp4';
-        }
 
-        const resp = await fetch('/api/search/gemini', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            frames: geminiInputFrames.map((f) => ({
-              id: f.id,
-              timestamp: f.timestamp,
-              formattedTime: f.formattedTime,
-              dataUrl: f.dataUrl,
-            })),
-            videoBase64,
-            videoMimeType,
-            videoFilename,
-            searchMode,
-            videoDurationSeconds: videoDuration,
-            trimRange: activeNormalizedTrim.enabled
-              ? {
-                  enabled: true,
+          let videoBase64: string | null = null;
+          let videoMimeType: string | null = null;
+
+          if (
+            (taskAnalyzeAudio || isDeepSearch || activeNormalizedTrim.enabled) &&
+            videoFile &&
+            videoFile.size <= 15 * 1024 * 1024
+          ) {
+            setSearchStepText(
+              activeNormalizedTrim.enabled
+                ? `Clipping video + audio stream to trimmed window (${activeNormalizedTrim.formattedStart} – ${activeNormalizedTrim.formattedEnd}) for Gemini Multimodal Detective...`
+                : `DeepSearch · Encoding full video + audio stream (${(videoFile.size / (1024 * 1024)).toFixed(1)} MB) for dialogue, text/logo & authenticity verification...`
+            );
+            const rawVideoB64 = await fileToBase64(videoFile);
+            videoBase64 = activeNormalizedTrim.enabled
+              ? sliceVideoBase64ForTrimRange({
+                  videoBase64: rawVideoB64,
                   startTime: activeNormalizedTrim.startTime,
                   endTime: activeNormalizedTrim.endTime,
-                }
-              : null,
-          }),
-        });
+                  totalDuration: taskDuration,
+                }).clippedBase64
+              : rawVideoB64;
+            videoMimeType = videoFile.type || 'video/mp4';
+          }
 
-        const data = await resp.json();
-        if (!resp.ok || data.error) {
-          setGeminiError(data.error || `Gemini analysis returned HTTP ${resp.status}`);
-        } else if (data.report) {
-          nextGeminiReport = data.report;
-          setGeminiReport(data.report);
+          // Exponential backoff retry mechanism: automatically waits and retries the Gemini API request
+          // if a 429 status code (or GEMINI_QUOTA_EXCEEDED) is received, up to 3 times.
+          let resp: Response | null = null;
+          let data: { report?: GeminiDetectiveReport; error?: string; code?: string; status?: number } = {};
 
-          // In DeepSearch mode, automatically label frames using detected visibleTextAndLogos & scene descriptions
-          if (isDeepSearch && autoLabelOnDeepSearch) {
-            const suggestions = suggestFrameAutoLabels({
-              frames,
-              geminiReport: data.report,
+          for (let retryAttempt = 0; retryAttempt <= MAX_GEMINI_BACKOFF_RETRIES; retryAttempt++) {
+            recordGeminiApiAttempt();
+            resp = await fetch('/api/search/gemini', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                frames: geminiInputFrames.map((f) => ({
+                  id: f.id,
+                  timestamp: f.timestamp,
+                  formattedTime: f.formattedTime,
+                  dataUrl: f.dataUrl,
+                })),
+                videoBase64,
+                videoMimeType,
+                videoFilename: taskFilename,
+                searchMode: taskSearchMode,
+                videoDurationSeconds: taskDuration,
+                trimRange: activeNormalizedTrim.enabled
+                  ? {
+                      enabled: true,
+                      startTime: activeNormalizedTrim.startTime,
+                      endTime: activeNormalizedTrim.endTime,
+                    }
+                  : null,
+              }),
             });
-            const labelUpdates: Record<string, string> = {};
-            for (const sug of suggestions) {
-              labelUpdates[sug.frameId] = sug.suggestedLabel;
+
+            data = await resp.json().catch(() => ({}));
+            const hit429 = isGeminiRateLimitResponse(resp.status, data);
+
+            if (hit429) {
+              setRateLimitHits429((prev) => prev + 1);
+              if (retryAttempt < MAX_GEMINI_BACKOFF_RETRIES) {
+                const backoffDelayMs = computeExponentialBackoffDelayMs(retryAttempt, 1500, 12000);
+                const attemptNumber = retryAttempt + 1;
+                setTotalRetriesExecuted((prev) => prev + 1);
+                setRetryState({
+                  isRetrying: true,
+                  attempt: attemptNumber,
+                  maxRetries: MAX_GEMINI_BACKOFF_RETRIES,
+                  delayMs: backoffDelayMs,
+                  nextRetryTimestampMs: Date.now() + backoffDelayMs,
+                  lastErrorStatus: 429,
+                  reason: 'HTTP 429 rate limit received from Gemini API',
+                });
+                setSearchStepText(
+                  `Engine A · HTTP 429 rate limit received · Exponential backoff retry ${attemptNumber}/${MAX_GEMINI_BACKOFF_RETRIES} in ${(backoffDelayMs / 1000).toFixed(1)}s...`
+                );
+                await new Promise((resolve) => window.setTimeout(resolve, backoffDelayMs));
+                continue;
+              }
             }
-            handleBulkUpdateFrameLabels(labelUpdates);
+
+            // Succeeded or non-429 response (or max retries reached)
+            break;
+          }
+
+          setRetryState({
+            isRetrying: false,
+            attempt: 0,
+            maxRetries: MAX_GEMINI_BACKOFF_RETRIES,
+            delayMs: 0,
+            nextRetryTimestampMs: null,
+            lastErrorStatus: null,
+            reason: null,
+          });
+
+          if (!resp || !resp.ok || data.error) {
+            setGeminiError(data.error || `Gemini analysis returned HTTP ${resp?.status ?? 500}`);
+          } else if (data.report) {
+            nextGeminiReport = data.report;
+            setGeminiReport(data.report);
+
+            // Synthesize visual matches immediately from the new report and active keyframes so visual matches never stay stuck on the sample video
+            const synthesizedMatches = synthesizeVisualMatchesFromGeminiReport(
+              data.report,
+              taskFrames
+            );
+            nextLensMatches = synthesizedMatches;
+            setLensMatches(synthesizedMatches);
+
+            // In DeepSearch mode, automatically label frames using detected visibleTextAndLogos & scene descriptions
+            if (isDeepSearch && taskAutoLabel) {
+              const suggestions = suggestFrameAutoLabels({
+                frames,
+                geminiReport: data.report,
+              });
+              const labelUpdates: Record<string, string> = {};
+              for (const sug of suggestions) {
+                labelUpdates[sug.frameId] = sug.suggestedLabel;
+              }
+              handleBulkUpdateFrameLabels(labelUpdates);
+            }
           }
         }
-      }
 
-      if (enableLensEngine) {
-        const framePayloads: FrameMatchPayload[] = [];
-        let encounteredKeyError = false;
+        const hasActiveSerpApiKey = serpApiKey.trim() !== '' || hasServerSerpApiKey;
+        if (taskEnableLens && (hasActiveSerpApiKey || nextLensMatches.length === 0)) {
+          const framePayloads: FrameMatchPayload[] = [];
+          let encounteredKeyError = false;
 
-        if (isDeepSearch) {
-          // DeepSearch executes concurrent batch Google Lens visual queries across all selected frames
-          setSearchStepText(
-            `DeepSearch · Executing concurrent batch Google Lens visual queries across all ${selectedFrames.length} keyframes...`
-          );
+          if (isDeepSearch) {
+            setSearchStepText(
+              `DeepSearch · Executing concurrent batch Google Lens visual queries across all ${taskFrames.length} keyframes...`
+            );
 
-          const batchResponses = await Promise.all(
-            selectedFrames.map(async (frame, idx) => {
+            const batchResponses = await Promise.all(
+              taskFrames.map(async (frame, idx) => {
+                const lensResp = await fetch('/api/search/lens-frame', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    frameId: frame.id,
+                    timestamp: frame.timestamp,
+                    formattedTime: frame.formattedTime,
+                    dataUrl: frame.dataUrl,
+                    clientSerpApiKey: serpApiKey,
+                  }),
+                });
+                const lensData = await lensResp.json();
+                return { frame, idx, ok: lensResp.ok, lensData };
+              })
+            );
+
+            for (const item of batchResponses) {
+              if (!item.ok || item.lensData.error) {
+                if (nextLensMatches.length === 0) {
+                  setLensError(
+                    item.lensData.error || `Google Lens failed on frame ${item.idx + 1}`
+                  );
+                }
+                if (item.lensData.code === 'MISSING_SERPAPI_KEY') {
+                  encounteredKeyError = true;
+                  break;
+                }
+              } else if (Array.isArray(item.lensData.matches)) {
+                framePayloads.push({
+                  frameId: item.frame.id,
+                  timestamp: item.frame.timestamp,
+                  formattedTime: item.frame.formattedTime,
+                  matches: item.lensData.matches,
+                });
+              }
+            }
+          } else {
+            for (let i = 0; i < taskFrames.length; i++) {
+              const frame = taskFrames[i];
+              setSearchStepText(
+                `Engine B · Searching frame ${i + 1}/${taskFrames.length} (${frame.formattedTime}) via Google Lens...`
+              );
+
               const lensResp = await fetch('/api/search/lens-frame', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -1225,86 +1876,64 @@ export default function App() {
                   clientSerpApiKey: serpApiKey,
                 }),
               });
+
               const lensData = await lensResp.json();
-              return { frame, idx, ok: lensResp.ok, lensData };
-            })
-          );
-
-          for (const item of batchResponses) {
-            if (!item.ok || item.lensData.error) {
-              setLensError(
-                item.lensData.error || `Google Lens failed on frame ${item.idx + 1}`
-              );
-              if (item.lensData.code === 'MISSING_SERPAPI_KEY') {
-                encounteredKeyError = true;
-                break;
+              if (!lensResp.ok || lensData.error) {
+                if (nextLensMatches.length === 0) {
+                  setLensError(lensData.error || `Google Lens failed on frame ${i + 1}`);
+                }
+                if (lensData.code === 'MISSING_SERPAPI_KEY') {
+                  encounteredKeyError = true;
+                  break;
+                }
+              } else if (Array.isArray(lensData.matches)) {
+                framePayloads.push({
+                  frameId: frame.id,
+                  timestamp: frame.timestamp,
+                  formattedTime: frame.formattedTime,
+                  matches: lensData.matches,
+                });
               }
-            } else if (Array.isArray(item.lensData.matches)) {
-              framePayloads.push({
-                frameId: item.frame.id,
-                timestamp: item.frame.timestamp,
-                formattedTime: item.frame.formattedTime,
-                matches: item.lensData.matches,
-              });
             }
           }
-        } else {
-          for (let i = 0; i < selectedFrames.length; i++) {
-            const frame = selectedFrames[i];
-            setSearchStepText(
-              `Engine B · Searching frame ${i + 1}/${selectedFrames.length} (${frame.formattedTime}) via Google Lens...`
-            );
 
-            const lensResp = await fetch('/api/search/lens-frame', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                frameId: frame.id,
-                timestamp: frame.timestamp,
-                formattedTime: frame.formattedTime,
-                dataUrl: frame.dataUrl,
-                clientSerpApiKey: serpApiKey,
-              }),
-            });
-
-            const lensData = await lensResp.json();
-            if (!lensResp.ok || lensData.error) {
-              setLensError(lensData.error || `Google Lens failed on frame ${i + 1}`);
-              if (lensData.code === 'MISSING_SERPAPI_KEY') {
-                encounteredKeyError = true;
-                break;
-              }
-            } else if (Array.isArray(lensData.matches)) {
-              framePayloads.push({
-                frameId: frame.id,
-                timestamp: frame.timestamp,
-                formattedTime: frame.formattedTime,
-                matches: lensData.matches,
-              });
-            }
+          if (!encounteredKeyError && framePayloads.length > 0) {
+            const aggregated = aggregateAndRankLensMatches(framePayloads, taskFrames.length);
+            nextLensMatches = aggregated;
+            setLensMatches(aggregated);
           }
         }
 
-        if (!encounteredKeyError && framePayloads.length > 0) {
-          const aggregated = aggregateAndRankLensMatches(framePayloads, selectedFrames.length);
-          nextLensMatches = aggregated;
-          setLensMatches(aggregated);
-        }
+        saveInvestigationToHistory(
+          taskFilename,
+          taskFrames.length,
+          nextGeminiReport || geminiReport,
+          nextLensMatches
+        );
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Unexpected network error during search.';
+        setGeminiError(msg);
       }
 
-      saveInvestigationToHistory(
-        videoFilename,
-        selectedFrames.length,
-        nextGeminiReport,
-        nextLensMatches
-      );
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Unexpected network error during search.';
-      setGeminiError(msg);
-    } finally {
-      setIsSearching(false);
-      setSearchStepText('');
+      // Pop the next pending request from the FIFO search task queue if any were added while running
+      const [nextQueuedTask, ...remainingQueue] = searchTaskQueueRef.current;
+      searchTaskQueueRef.current = remainingQueue;
+      setSearchTaskQueue(remainingQueue);
+      activeTask = nextQueuedTask;
     }
+
+    isSearchingRef.current = false;
+    setIsSearching(false);
+    setSearchStepText('');
+    setRetryState({
+      isRetrying: false,
+      attempt: 0,
+      maxRetries: MAX_GEMINI_BACKOFF_RETRIES,
+      delayMs: 0,
+      nextRetryTimestampMs: null,
+      lastErrorStatus: null,
+      reason: null,
+    });
   };
 
   const handleCopyMarkdownReport = async () => {
@@ -1395,23 +2024,66 @@ export default function App() {
   const selectedFramesCount = frames.filter((f) => f.selected).length;
   const isClipUnder15MB = videoSizeBytes <= 15 * 1024 * 1024;
 
+  const handleExportVideoMetadata = (format: MetadataExportFormat = metadataExportFormat) => {
+    setMetadataExportFormat(format);
+    const payloadParams = {
+      videoFilename,
+      videoSizeBytes,
+      videoDurationSeconds: videoDuration,
+      loadedVideoMetadata,
+      frames,
+      bookmarks,
+    };
+    const content =
+      format === 'csv'
+        ? buildForensicMetadataCsv(payloadParams)
+        : buildForensicMetadataJson(payloadParams);
+    const mimeType =
+      format === 'csv' ? 'text/csv;charset=utf-8;' : 'application/json;charset=utf-8;';
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const baseSlug =
+      videoFilename
+        .replace(/\.[^/.]+$/, '')
+        .replace(/[^a-zA-Z0-9_-]/g, '_')
+        .toLowerCase() || 'frametrace';
+
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${baseSlug}_forensic_metadata.${format}`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+
+    setMetadataExportNotice(`Exported ${format.toUpperCase()} (${frames.length} frames)`);
+    window.setTimeout(() => {
+      setMetadataExportNotice(null);
+    }, 2600);
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+  };
+
   // Global Studio Keyboard Shortcuts:
   // - 'Space': Play/Pause the video
   // - 'C': Capture the current frame
+  // - 'M': Toggle Filmstrip Compare Mode (A/B Diff Slider)
+  // - 'B': Bookmark current timestamp
+  // - '?': Toggle Keyboard Shortcuts Help Modal
   // - 'Enter': Execute the Search Pipeline when focus is in the main workspace
   const latestShortcutActionsRef = useRef({
     captureCurrentFrame: handleCaptureCurrentFrame,
+    bookmarkCurrentTimestamp: handleBookmarkCurrentTimestamp,
     runSearchPipeline: handleRunSearchPipeline,
     isSearching,
     selectedFramesCount,
-    isModalOpen: Boolean(croppingFrame) || isSettingsOpen,
+    isModalOpen: Boolean(croppingFrame) || isSettingsOpen || isShortcutsModalOpen,
   });
   latestShortcutActionsRef.current = {
     captureCurrentFrame: handleCaptureCurrentFrame,
+    bookmarkCurrentTimestamp: handleBookmarkCurrentTimestamp,
     runSearchPipeline: handleRunSearchPipeline,
     isSearching,
     selectedFramesCount,
-    isModalOpen: Boolean(croppingFrame) || isSettingsOpen,
+    isModalOpen: Boolean(croppingFrame) || isSettingsOpen || isShortcutsModalOpen,
   };
 
   useEffect(() => {
@@ -1427,9 +2099,6 @@ export default function App() {
 
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
-      if (latestShortcutActionsRef.current.isModalOpen) return;
-      // Ignore if full-screen Compare Modal dialog is open
-      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
 
       const target = e.target as HTMLElement | null;
       const tagName = target?.tagName?.toUpperCase() || '';
@@ -1440,6 +2109,18 @@ export default function App() {
         Boolean(target?.isContentEditable);
 
       if (isTextInput) return;
+
+      // '?' -> Toggle Keyboard Shortcuts Help Modal
+      if (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        setIsShortcutsModalOpen((prev) => !prev);
+        showShortcutFeedback('? · Keyboard Shortcuts Guide');
+        return;
+      }
+
+      if (latestShortcutActionsRef.current.isModalOpen) return;
+      // Ignore if full-screen Compare Modal dialog is open
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
 
       const isInteractiveControl =
         tagName === 'BUTTON' ||
@@ -1491,6 +2172,37 @@ export default function App() {
         return;
       }
 
+      // 'M' -> Toggle Compare Mode (A/B Diff Slider)
+      if (
+        (e.key === 'm' || e.key === 'M') &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey
+      ) {
+        e.preventDefault();
+        setIsCompareMode((prev) => {
+          const next = !prev;
+          showShortcutFeedback(
+            next ? 'M · Compare Mode Enabled' : 'M · Compare Mode Closed'
+          );
+          return next;
+        });
+        return;
+      }
+
+      // 'B' -> Bookmark Current Timestamp
+      if (
+        (e.key === 'b' || e.key === 'B') &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey
+      ) {
+        e.preventDefault();
+        latestShortcutActionsRef.current.bookmarkCurrentTimestamp();
+        showShortcutFeedback('B · Bookmarked Timestamp');
+        return;
+      }
+
       // 'Enter' -> Execute Search Pipeline when focus is in the main workspace
       if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         if (isInteractiveControl) return;
@@ -1504,11 +2216,14 @@ export default function App() {
 
         if (
           isFocusInMainWorkspace &&
-          !latestShortcutActionsRef.current.isSearching &&
           latestShortcutActionsRef.current.selectedFramesCount > 0
         ) {
           e.preventDefault();
-          showShortcutFeedback('Enter · Running Search Pipeline');
+          showShortcutFeedback(
+            latestShortcutActionsRef.current.isSearching
+              ? 'Enter · Queued Search Request'
+              : 'Enter · Running Search Pipeline'
+          );
           latestShortcutActionsRef.current.runSearchPipeline();
         }
       }
@@ -1649,14 +2364,31 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#1A1917] text-[#ECEAE4] flex flex-col">
-      {/* Top Bar Contract: 3 Zones separated by gap-8 */}
-      <header className="h-14 px-6 border-b border-[#2A2824] bg-[#141311] flex items-center justify-between gap-8 shrink-0">
-        {/* Zone 1: Single text element wordmark */}
+      {/* Professional Startup Screen Tailored to FrameTrace Forensics Engine */}
+      <StartupSplashScreen
+        isVisible={showStartupScreen}
+        onDismiss={() => setShowStartupScreen(false)}
+      />
+
+      {/* Top Bar Contract: 3 Zones separated by responsive gap */}
+      <header className="h-14 px-3 sm:px-6 border-b border-[#2A2824] bg-[#141311] flex items-center justify-between gap-2 sm:gap-8 shrink-0">
+        {/* Zone 1: Brand Emblem + Single text element wordmark */}
         <a
           href="#workspace"
-          className="text-lg font-serif-editorial font-semibold tracking-tight text-[#ECEAE4] whitespace-nowrap shrink-0"
+          onClick={(e) => {
+            if (e.shiftKey) {
+              e.preventDefault();
+              setShowStartupScreen(true);
+            }
+          }}
+          title="FrameTrace — Reverse Video Search & Keyframe Forensics"
+          className="inline-flex items-center gap-2 text-base sm:text-lg font-serif-editorial font-semibold tracking-tight text-[#ECEAE4] whitespace-nowrap shrink-0 group"
         >
-          FrameTrace
+          <BrandLogoMark
+            size={20}
+            className="transition-transform duration-500 group-hover:rotate-90"
+          />
+          <span>FrameTrace</span>
         </a>
 
         {/* Zone 2: 4 concise single-line text navigation links */}
@@ -1675,6 +2407,17 @@ export default function App() {
             className="hover:text-[#ECEAE4] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
           >
             Keyframes ({frames.length})
+          </a>
+          <a
+            href="#reverse-image-search"
+            onClick={() => {
+              if (studioWorkstationMode === 'video') {
+                setStudioWorkstationMode('dual');
+              }
+            }}
+            className="hover:text-[#ECEAE4] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+          >
+            Image Search
           </a>
           <a
             href="#results-dashboard"
@@ -1704,19 +2447,29 @@ export default function App() {
           </button>
         </nav>
 
-        {/* Zone 3: Code Telemetry, Save Session JSON, Settings/DevTools Trigger & Primary Trace Action */}
-        <div className="flex items-center gap-2 shrink-0">
+        {/* Zone 3: Mobile History Trigger, Code Telemetry, Save Session JSON, Settings/DevTools Trigger & Primary Trace Action */}
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setIsSidebarCollapsed((prev) => !prev)}
+            data-testid="topbar-mobile-history-btn"
+            aria-label="Toggle Past Traces History Drawer"
+            className="md:hidden inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-[#A6A29A] hover:text-[#ECEAE4] bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap shrink-0"
+          >
+            <Clock className="w-3.5 h-3.5 text-[#D97757]" />
+            <span className="text-[11px] font-mono">{history.length}</span>
+          </button>
+
           <button
             type="button"
             onClick={() => setIsCodebaseViewOpen(true)}
             data-testid="topbar-code-btn"
             aria-label="Open Codebase Metrics and Details"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Code2 className="w-3.5 h-3.5 text-[#D4A853]" />
-            <span>Code</span>
+            <span className="hidden xs:inline sm:inline">Code</span>
             <span className="hidden lg:inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-emerald-500/10 border border-emerald-500/30 text-[10px] font-mono text-emerald-300">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
               {liveCodebaseTelemetry.totalLines.toLocaleString()}
             </span>
           </button>
@@ -1729,7 +2482,7 @@ export default function App() {
             }}
             data-testid="topbar-devtools-btn"
             aria-label="Open Settings and DevTools"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#A6A29A] hover:text-[#ECEAE4] bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 text-xs font-medium text-[#A6A29A] hover:text-[#ECEAE4] bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap shrink-0"
           >
             <Wrench className="w-3.5 h-3.5 text-[#D97757]" />
             <span className="hidden sm:inline">DevTools</span>
@@ -1740,31 +2493,97 @@ export default function App() {
             onClick={handleDownloadSessionJson}
             data-testid="topbar-save-session-btn"
             aria-label="Save Session and export forensic analysis as JSON"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-2 sm:px-3 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap shrink-0"
           >
             {sessionSaved ? (
               <>
                 <Check className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Session Saved</span>
+                <span className="hidden sm:inline">Session Saved</span>
               </>
             ) : (
               <>
                 <FileJson className="w-3.5 h-3.5 text-[#D97757]" />
-                <span>Save Session</span>
+                <span className="hidden sm:inline">Save Session</span>
               </>
             )}
           </button>
 
           <button
             type="button"
-            disabled={isSearching || selectedFramesCount === 0}
+            data-testid="topbar-trace-btn"
+            disabled={selectedFramesCount === 0}
             onClick={handleRunSearchPipeline}
-            className="px-3.5 py-1.5 text-xs font-semibold text-[#141311] bg-[#D97757] hover:bg-[#E28769] disabled:opacity-40 rounded-md transition-colors whitespace-nowrap shrink-0"
+            className="px-2.5 sm:px-3.5 py-1.5 text-xs font-semibold text-[#141311] bg-[#D97757] hover:bg-[#E28769] disabled:opacity-40 rounded-md transition-colors whitespace-nowrap shrink-0"
           >
-            {isSearching ? 'Tracing...' : `Trace ${selectedFramesCount} Keyframes`}
+            {isSearching ? (
+              <>
+                <span className="sm:hidden">
+                  Trace +Queue{searchTaskQueue.length > 0 ? ` (${searchTaskQueue.length})` : ''}
+                </span>
+                <span className="hidden sm:inline">
+                  Trace · Queue Request
+                  {searchTaskQueue.length > 0 ? ` (${searchTaskQueue.length} Pending)` : ''}
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="sm:hidden">Trace ({selectedFramesCount})</span>
+                <span className="hidden sm:inline">Trace {selectedFramesCount} Keyframes</span>
+              </>
+            )}
           </button>
         </div>
       </header>
+
+      {/* Mobile Quick-Jump Workspace Navigation Bar */}
+      <nav
+        aria-label="Mobile Section Quick Jump"
+        className="md:hidden px-3 py-2 bg-[#141311] border-b border-[#2A2824] flex items-center justify-between gap-2 overflow-x-auto text-xs font-medium text-[#A6A29A] shrink-0"
+      >
+        <div className="flex items-center gap-3">
+          <a
+            href="#workspace"
+            className="hover:text-[#ECEAE4] whitespace-nowrap shrink-0"
+          >
+            Monitor
+          </a>
+          <span aria-hidden="true" className="text-[#3E3B36]">·</span>
+          <a
+            href="#filmstrip"
+            className="hover:text-[#ECEAE4] whitespace-nowrap shrink-0"
+          >
+            Keyframes ({frames.length})
+          </a>
+          <span aria-hidden="true" className="text-[#3E3B36]">·</span>
+          <a
+            href="#reverse-image-search"
+            onClick={() => {
+              if (studioWorkstationMode === 'video') {
+                setStudioWorkstationMode('dual');
+              }
+            }}
+            className="hover:text-[#ECEAE4] whitespace-nowrap shrink-0"
+          >
+            Image Search
+          </a>
+          <span aria-hidden="true" className="text-[#3E3B36]">·</span>
+          <a
+            href="#results-dashboard"
+            className="hover:text-[#ECEAE4] whitespace-nowrap shrink-0"
+          >
+            Report
+          </a>
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowStartupScreen(true)}
+          data-testid="mobile-show-splash-btn"
+          className="inline-flex items-center gap-1 text-[11px] font-mono text-[#D97757] hover:text-[#E28769] whitespace-nowrap shrink-0"
+        >
+          <BrandLogoMark size={13} />
+          <span>Engine Info</span>
+        </button>
+      </nav>
 
       {/* Main Claude-Style AI Workspace with Left History Rail */}
       <div className="flex-1 flex min-h-0">
@@ -1845,66 +2664,191 @@ export default function App() {
             </div>
           )}
 
-          {/* Editorial Workspace Header (Clean & User-Friendly) */}
-          <div className="flex flex-wrap items-end justify-between gap-4 pb-2 border-b border-[#2A2824]">
-            <div className="space-y-1">
-              <p className="text-xs font-mono text-[#D97757]">
-                MULTIMODAL REVERSE VIDEO INTELLIGENCE
-              </p>
-              <h1 className="text-2xl sm:text-3xl font-serif-editorial font-semibold text-[#ECEAE4] tracking-tight">
-                Keyframe Forensic Studio &amp; Source Attribution
-              </h1>
-            </div>
-            <div className="flex flex-col items-end gap-1.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <p className="text-xs font-mono text-[#A6A29A]">
-                  Active Video: <span className="text-[#ECEAE4]">{videoFilename}</span> ·{' '}
-                  {(videoSizeBytes / (1024 * 1024)).toFixed(1)} MB
-                </p>
-                {lastShortcutTriggered && (
-                  <span
-                    data-testid="shortcut-feedback-badge"
-                    className="px-2 py-0.5 rounded bg-[#D97757]/15 border border-[#D97757]/40 text-[11px] font-mono text-[#D97757] font-semibold"
+           {/* Editorial Workspace Header & Dual Modality Switcher (Reverse Video Search + Standalone Reverse Image Search) */}
+          <div className="space-y-3 pb-3 border-b border-[#2A2824]">
+            <div className="flex flex-wrap items-end justify-between gap-3 sm:gap-4">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <BrandLogoMark size={15} />
+                  <p className="text-[11px] sm:text-xs font-mono text-[#D97757]">
+                    MULTIMODAL REVERSE VIDEO &amp; IMAGE INTELLIGENCE
+                  </p>
+                </div>
+                <h1 className="text-xl sm:text-3xl font-serif-editorial font-semibold text-[#ECEAE4] tracking-tight">
+                  Keyframe Forensic Studio &amp; Source Attribution
+                </h1>
+              </div>
+              <div className="flex flex-col items-start sm:items-end gap-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="text-xs font-mono text-[#A6A29A] break-all sm:break-normal">
+                    Active Video: <span className="text-[#ECEAE4]">{videoFilename}</span> ·{' '}
+                    {(videoSizeBytes / (1024 * 1024)).toFixed(1)} MB
+                  </p>
+                  <button
+                    type="button"
+                    data-testid="autosave-status-indicator"
+                    onClick={() => {
+                      setSettingsInitialTab('general');
+                      setIsSettingsOpen(true);
+                    }}
+                    title="Click to configure periodic session auto-save in Studio Settings"
+                    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#141311] hover:bg-[#22211E] border border-[#2A2824] text-[10px] font-mono text-[#A6A29A] transition-colors"
                   >
-                    {lastShortcutTriggered}
-                  </span>
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        isAutoSaveEnabled && retentionPolicy !== 'clear_on_close'
+                          ? 'bg-emerald-400'
+                          : 'bg-[#7E7A72]'
+                      }`}
+                    />
+                    <span>
+                      {isAutoSaveEnabled && retentionPolicy !== 'clear_on_close'
+                        ? lastAutoSavedAt
+                          ? `Auto-saved ${new Date(lastAutoSavedAt).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              second: '2-digit',
+                            })}`
+                          : 'Auto-save ready (15s)'
+                        : 'Auto-save paused'}
+                    </span>
+                  </button>
+                  {lastShortcutTriggered && (
+                    <span
+                      data-testid="shortcut-feedback-badge"
+                      className="px-2 py-0.5 rounded bg-[#D97757]/15 border border-[#D97757]/40 text-[11px] font-mono text-[#D97757] font-semibold"
+                    >
+                      {lastShortcutTriggered}
+                    </span>
+                  )}
+                </div>
+                {showDevTelemetry && (
+                  <div
+                    data-testid="studio-keyboard-shortcuts"
+                    className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-[#A6A29A]"
+                  >
+                    <span className="inline-flex items-center gap-1">
+                      <kbd className="px-1.5 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-[#ECEAE4]">
+                        Space
+                      </kbd>
+                      <span>Play/Pause</span>
+                    </span>
+                    <span aria-hidden="true" className="text-[#3E3B36]">
+                      ·
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <kbd className="px-1.5 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-[#ECEAE4]">
+                        C
+                      </kbd>
+                      <span>Capture Frame</span>
+                    </span>
+                    <span aria-hidden="true" className="text-[#3E3B36]">
+                      ·
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <kbd className="px-1.5 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-[#ECEAE4]">
+                        Enter
+                      </kbd>
+                      <span>Run Search</span>
+                    </span>
+                  </div>
                 )}
               </div>
-              {showDevTelemetry && (
-                <div
-                  data-testid="studio-keyboard-shortcuts"
-                  className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-[#A6A29A]"
+            </div>
+
+            {/* Workstation Modality Switcher: Reverse Video Search + Standalone Reverse Image Search */}
+            <div
+              data-testid="workstation-modality-switcher"
+              className="flex flex-wrap items-center justify-between gap-2 pt-1"
+            >
+              <div
+                role="tablist"
+                aria-label="Select forensic search workstation mode"
+                className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#141311] border border-[#312F2B] rounded-md"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  data-testid="workstation-mode-dual-btn"
+                  aria-selected={studioWorkstationMode === 'dual'}
+                  onClick={() => setStudioWorkstationMode('dual')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xs transition-colors ${
+                    studioWorkstationMode === 'dual'
+                      ? 'bg-[#D97757] text-[#141311] font-semibold'
+                      : 'text-[#A6A29A] hover:text-[#ECEAE4]'
+                  }`}
                 >
-                  <span className="inline-flex items-center gap-1">
-                    <kbd className="px-1.5 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-[#ECEAE4]">
-                      Space
-                    </kbd>
-                    <span>Play/Pause</span>
-                  </span>
-                  <span aria-hidden="true" className="text-[#3E3B36]">
-                    ·
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <kbd className="px-1.5 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-[#ECEAE4]">
-                      C
-                    </kbd>
-                    <span>Capture Frame</span>
-                  </span>
-                  <span aria-hidden="true" className="text-[#3E3B36]">
-                    ·
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <kbd className="px-1.5 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-[#ECEAE4]">
-                      Enter
-                    </kbd>
-                    <span>Run Search</span>
-                  </span>
-                </div>
-              )}
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>Video + Image Studio (Side-by-Side)</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  data-testid="workstation-mode-video-btn"
+                  aria-selected={studioWorkstationMode === 'video'}
+                  onClick={() => setStudioWorkstationMode('video')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xs transition-colors ${
+                    studioWorkstationMode === 'video'
+                      ? 'bg-[#2C2A26] text-[#ECEAE4] font-semibold'
+                      : 'text-[#A6A29A] hover:text-[#ECEAE4]'
+                  }`}
+                >
+                  <Film className="w-3.5 h-3.5 text-[#D97757]" />
+                  <span>Reverse Video Search</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  data-testid="workstation-mode-image-btn"
+                  aria-selected={studioWorkstationMode === 'image'}
+                  onClick={() => setStudioWorkstationMode('image')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xs transition-colors ${
+                    studioWorkstationMode === 'image'
+                      ? 'bg-[#2C2A26] text-[#ECEAE4] font-semibold'
+                      : 'text-[#A6A29A] hover:text-[#ECEAE4]'
+                  }`}
+                >
+                  <ImageIcon className="w-3.5 h-3.5 text-[#D97757]" />
+                  <span>Standalone Reverse Image Search</span>
+                </button>
+              </div>
+
+              <a
+                href="#reverse-image-search"
+                onClick={() => {
+                  if (studioWorkstationMode === 'video') {
+                    setStudioWorkstationMode('dual');
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 text-xs font-mono text-[#D97757] hover:text-[#E28769] underline underline-offset-4"
+              >
+                <ImageIcon className="w-3.5 h-3.5" />
+                <span>Jump to Standalone Image Search →</span>
+              </a>
             </div>
           </div>
 
+          {/* Standalone Reverse Image Search Panel when 'image' mode is focused at top */}
+          {studioWorkstationMode === 'image' && (
+            <ReverseImageSearchPanel
+              serpApiKey={serpApiKey}
+              videoFrames={frames}
+              onOpenSettings={() => {
+                setSettingsInitialTab('general');
+                setIsSettingsOpen(true);
+              }}
+              onRecordHistoryTrace={(imgName, gReport, lMatches) => {
+                if (gReport) setGeminiReport(gReport);
+                if (Array.isArray(lMatches) && lMatches.length > 0) {
+                  setLensMatches(lMatches);
+                }
+                saveInvestigationToHistory(imgName, 1, gReport, lMatches);
+              }}
+            />
+          )}
+
           {/* Section 1: Unified Studio Monitor & Pipeline Control Deck */}
+          <div className={studioWorkstationMode === 'image' ? 'hidden' : 'space-y-6'}>
           <section
             id="workspace"
             aria-label="Video Upload, Scrubber & Smart Keyframe Extraction"
@@ -1956,7 +2900,7 @@ export default function App() {
                     data-testid="source-monitor-magnifier-toggle-btn"
                     aria-pressed={isMagnifierActive}
                     onClick={() => setIsMagnifierPinned((prev) => !prev)}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-mono border transition-colors whitespace-nowrap ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-mono border transition-colors whitespace-nowrap cursor-pointer ${
                       isMagnifierActive
                         ? 'bg-[#D97757] border-[#D97757] text-[#141311] font-semibold'
                         : 'bg-[#1A1917] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
@@ -1965,6 +2909,29 @@ export default function App() {
                     <ZoomIn className="w-3 h-3 shrink-0" />
                     <span>{isMagnifierActive ? 'Magnifier Active (2.5×)' : 'Magnifier (Hold Z)'}</span>
                   </button>
+
+                  {/* Persistent Magnifier Zoom Snapshot Capture Button */}
+                  <button
+                    type="button"
+                    data-testid="source-monitor-capture-zoom-snapshot-btn"
+                    disabled={frames.length === 0}
+                    onClick={() => handleCaptureMagnifierZoomSnapshot()}
+                    title="Save a persistent high-resolution cropped zoom snapshot of the current magnifier coordinates into the active frame's forensic metadata"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-mono bg-[#1A1917] hover:bg-[#2C2A26] border border-sky-500/50 text-sky-300 hover:text-sky-200 disabled:opacity-40 transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <Camera className="w-3 h-3 text-sky-400 shrink-0" />
+                    <span>Save Zoom Snapshot</span>
+                  </button>
+
+                  {magnifierSnapshotNotice && (
+                    <span
+                      data-testid="magnifier-snapshot-saved-notice"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/15 border border-sky-400/40 text-[11px] font-mono text-sky-300"
+                    >
+                      <Check className="w-3 h-3 text-sky-400 shrink-0" />
+                      <span>{magnifierSnapshotNotice}</span>
+                    </span>
+                  )}
 
                   {/* Trim Video Analysis Range Toggle Button */}
                   <button
@@ -1996,6 +2963,63 @@ export default function App() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  {/* Export Metadata (CSV or JSON) Control Group in Source Monitor Panel */}
+                  <div
+                    data-testid="source-monitor-export-metadata-group"
+                    className="inline-flex items-center rounded-md bg-[#141311] border border-[#312F2B] p-0.5"
+                  >
+                    <button
+                      type="button"
+                      data-testid="source-monitor-export-metadata-btn"
+                      onClick={() => handleExportVideoMetadata(metadataExportFormat)}
+                      title="Export video technical metadata (resolution, frame rate, mime type) and keyframe timestamps"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-[#ECEAE4] hover:text-white hover:bg-[#22211E] rounded-xs transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      {metadataExportNotice ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          <span className="text-emerald-300 font-mono text-[11px]">
+                            {metadataExportNotice}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <Download className="w-3.5 h-3.5 text-[#D97757] shrink-0" />
+                          <span>Export Metadata</span>
+                        </>
+                      )}
+                    </button>
+                    <div className="h-3.5 w-px bg-[#312F2B] mx-0.5" />
+                    <button
+                      type="button"
+                      data-testid="export-metadata-csv-btn"
+                      onClick={() => handleExportVideoMetadata('csv')}
+                      aria-label="Export video technical metadata and keyframe timestamps as CSV"
+                      className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-mono rounded-xs transition-colors cursor-pointer ${
+                        metadataExportFormat === 'csv'
+                          ? 'bg-[#D97757] text-[#141311] font-semibold'
+                          : 'text-[#A6A29A] hover:text-[#ECEAE4]'
+                      }`}
+                    >
+                      <FileSpreadsheet className="w-3 h-3" />
+                      <span>CSV</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="export-metadata-json-btn"
+                      onClick={() => handleExportVideoMetadata('json')}
+                      aria-label="Export video technical metadata and keyframe timestamps as JSON"
+                      className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-mono rounded-xs transition-colors cursor-pointer ${
+                        metadataExportFormat === 'json'
+                          ? 'bg-[#D97757] text-[#141311] font-semibold'
+                          : 'text-[#A6A29A] hover:text-[#ECEAE4]'
+                      }`}
+                    >
+                      <FileJson className="w-3 h-3" />
+                      <span>JSON</span>
+                    </button>
+                  </div>
+
                   {videoObjectUrl !== DEFAULT_SAMPLE_VIDEO_URL && (
                     <button
                       type="button"
@@ -2075,6 +3099,33 @@ export default function App() {
                     });
                   }
                 }}
+                onTouchMove={(e) => {
+                  if (!isMagnifierActive) return;
+                  const touch = e.touches[0];
+                  if (!touch) return;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  if (rect.width > 0 && rect.height > 0) {
+                    const normX = Math.max(0, Math.min(1, (touch.clientX - rect.left) / rect.width));
+                    const normY = Math.max(0, Math.min(1, (touch.clientY - rect.top) / rect.height));
+                    setMagnifierPointer({
+                      normX,
+                      normY,
+                      viewportWidth: rect.width,
+                      viewportHeight: rect.height,
+                    });
+                  }
+                }}
+                onClick={(e) => {
+                  if (!isMagnifierActive) return;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  let clickNormX = magnifierPointer.normX;
+                  let clickNormY = magnifierPointer.normY;
+                  if (rect.width > 0 && rect.height > 0 && (e.clientX !== 0 || e.clientY !== 0)) {
+                    clickNormX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                    clickNormY = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+                  }
+                  handleCaptureMagnifierZoomSnapshot(clickNormX, clickNormY);
+                }}
                 className={`relative bg-black border-2 border-[#1A1917] overflow-hidden ${
                   isMagnifierActive ? 'cursor-crosshair' : ''
                 }`}
@@ -2148,6 +3199,16 @@ export default function App() {
                       <div className="w-8 h-8 rounded-full border border-[#D97757]/75" />
                     </div>
 
+                    {/* Top Loupe Click-to-Snapshot Prompt */}
+                    <div className="absolute top-2 inset-x-0 flex justify-center pointer-events-none">
+                      <span
+                        data-testid="magnifier-click-to-snapshot-hint"
+                        className="px-2 py-0.5 rounded bg-[#141311]/92 border border-sky-400/60 text-[9px] font-mono text-sky-300 font-semibold shadow"
+                      >
+                        Click to Snapshot
+                      </span>
+                    </div>
+
                     {/* Bottom Loupe Telemetry Readout */}
                     <div className="absolute bottom-2 inset-x-0 flex justify-center pointer-events-none">
                       <span
@@ -2196,7 +3257,15 @@ export default function App() {
                   <video
                     key={videoObjectUrl}
                     ref={videoRef}
-                    src={videoObjectUrl}
+                    src={
+                      videoObjectUrl === DEFAULT_SAMPLE_VIDEO_URL &&
+                      typeof document !== 'undefined' &&
+                      document
+                        .createElement('video')
+                        .canPlayType('video/mp4; codecs="avc1.42E01E"') === ''
+                        ? undefined
+                        : videoObjectUrl
+                    }
                     poster={
                       videoObjectUrl === DEFAULT_SAMPLE_VIDEO_URL
                         ? getSamplePosterForTime(currentPlayerTime)
@@ -2204,7 +3273,7 @@ export default function App() {
                     }
                     controls
                     playsInline
-                    preload="auto"
+                    preload="metadata"
                     data-testid="source-monitor-video"
                     style={{
                       filter: getHighContrastVideoFilter(isHighContrast),
@@ -2219,6 +3288,7 @@ export default function App() {
                     onPlay={() => setIsVideoPlaying(true)}
                     onPause={() => setIsVideoPlaying(false)}
                     onEnded={() => setIsVideoPlaying(false)}
+                    onError={() => setIsVideoPlaying(false)}
                     onTimeUpdate={(e) => setCurrentPlayerTime(e.currentTarget.currentTime)}
                     onLoadedMetadata={(e) => {
                       const el = e.currentTarget;
@@ -2287,6 +3357,77 @@ export default function App() {
                   </div>
                 )}
               </motion.div>
+
+              {/* Persistent Saved Forensic Zoom Snapshots Strip below Source Monitor Viewport */}
+              {frames.some((f) => Array.isArray(f.zoomSnapshots) && f.zoomSnapshots.length > 0) && (
+                <div
+                  data-testid="source-monitor-zoom-snapshots-strip"
+                  className="px-5 py-2.5 bg-[#141311] border-t border-sky-500/35 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+                    <span className="inline-flex items-center gap-1.5 text-sky-300 font-semibold">
+                      <ZoomIn className="w-3.5 h-3.5 text-sky-400" />
+                      <span>
+                        SAVED FORENSIC ZOOM SNAPSHOTS (
+                        {frames.reduce((acc, f) => acc + (f.zoomSnapshots?.length || 0), 0)})
+                      </span>
+                    </span>
+                    <span className="text-[#A6A29A] text-[10px]">
+                      Stored in keyframe session metadata · Click any snapshot to jump to frame
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2.5 overflow-x-auto pb-1">
+                    {frames.flatMap((f, fIdx) =>
+                      (f.zoomSnapshots || []).map((snap) => (
+                        <div
+                          key={snap.id}
+                          data-testid={`source-monitor-zoom-snapshot-card-${snap.id}`}
+                          className="shrink-0 w-44 rounded bg-[#1A1917] border border-[#312F2B] hover:border-sky-400/60 overflow-hidden flex items-center gap-2 p-1.5 transition-colors"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCurrentPlayerTime(f.timestamp);
+                              if (videoRef.current) {
+                                videoRef.current.currentTime = f.timestamp;
+                              }
+                              setHighlightedKeyframeId(f.id);
+                            }}
+                            className="w-14 h-10 rounded bg-black border border-[#2A2824] overflow-hidden shrink-0 cursor-pointer"
+                          >
+                            <img
+                              src={snap.dataUrl}
+                              alt={snap.label}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                          </button>
+                          <div className="min-w-0 flex-1 space-y-0.5 text-[10px] font-mono">
+                            <p className="text-sky-300 font-semibold truncate">
+                              Frame #{String(fIdx + 1).padStart(2, '0')} · {f.formattedTime}
+                            </p>
+                            <p className="text-[#ECEAE4] truncate">
+                              {snap.zoomFactor}× @ X:{Math.round(snap.normX * 100)}% Y:
+                              {Math.round(snap.normY * 100)}%
+                            </p>
+                            <p className="text-[#A6A29A] text-[9px]">
+                              {snap.width}×{snap.height} px
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteZoomSnapshot(f.id, snap.id)}
+                            aria-label={`Remove saved zoom snapshot ${snap.label}`}
+                            className="p-1 text-[#A6A29A] hover:text-rose-400 self-start cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* Scrubber Timeline Slider + Visual Bookmark Indicators + Bookmark & Capture Buttons */}
               <div className="px-5 py-3.5 border-t border-[#312F2B] flex flex-col gap-2.5 bg-[#1A1917]">
@@ -3205,22 +4346,22 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Execute Pipeline Button */}
+              {/* Execute Pipeline Button (Supports queueing while a request is in progress) */}
               <div className="p-5 bg-[#1A1917]">
                 <button
                   type="button"
                   data-testid="run-search-pipeline-btn"
-                  disabled={isSearching || selectedFramesCount === 0}
+                  disabled={selectedFramesCount === 0}
                   onClick={handleRunSearchPipeline}
                   className="w-full py-2.5 px-4 rounded-md bg-[#D97757] hover:bg-[#E28769] disabled:opacity-40 text-xs font-semibold text-[#141311] transition-colors whitespace-nowrap flex items-center justify-center gap-2"
                 >
                   {searchMode === 'deepsearch' && <Zap className="w-3.5 h-3.5 shrink-0" />}
                   <span>
                     {isSearching
-                      ? searchStepText || 'Running Reverse Video Search...'
+                      ? `Queue Trace Request (${searchTaskQueue.length} Pending in Queue)`
                       : searchMode === 'deepsearch'
-                      ? `Run Reverse Video Search: DeepSearch (${selectedFramesCount} Frames)`
-                      : `Run Reverse Video Search (${selectedFramesCount} Selected Frames)`}
+                        ? `Run Reverse Video Search: DeepSearch (${selectedFramesCount} Frames)`
+                        : `Run Reverse Video Search (${selectedFramesCount} Selected Frames)`}
                   </span>
                 </button>
               </div>
@@ -3240,6 +4381,8 @@ export default function App() {
             onBulkDeleteSelected={handleBulkDeleteSelectedFrames}
             onUpdateFrameLabel={handleUpdateFrameLabel}
             onBulkUpdateFrameLabels={handleBulkUpdateFrameLabels}
+            onUpdateFrameAnnotations={handleUpdateFrameAnnotations}
+            onDeleteZoomSnapshot={handleDeleteZoomSnapshot}
             onBatchApplyCrop={handleBatchApplyCrop}
             isCompareMode={isCompareMode}
             onToggleCompareMode={() => setIsCompareMode((prev) => !prev)}
@@ -3292,9 +4435,91 @@ export default function App() {
                 videoRef.current.currentTime = ts;
               }
             }}
+            quotaTelemetry={computeGeminiQuotaTelemetry({
+              recentRequestTimestampsMs: recentGeminiRequestTimestamps,
+              dailyRequestsUsed: dailyGeminiRequestsUsed,
+              rpmLimit: 15,
+              dailyLimit: 250,
+              nowMs: quotaClockNowMs,
+              activeModel: 'gemini-4-hydrogen',
+              rateLimitHits429,
+              totalRetriesExecuted,
+            })}
+            taskQueue={searchTaskQueue}
+            retryState={retryState}
+            onRemoveQueuedTask={handleRemoveQueuedTask}
+            onClearQueue={handleClearSearchQueue}
+            onEnqueueCurrentSelection={handleRunSearchPipeline}
+            onResetQuotaCounters={handleResetQuotaCounters}
           />
+          </div>
+
+          {/* Standalone Reverse Image Search Panel alongside Reverse Video Search in Dual Mode */}
+          {studioWorkstationMode === 'dual' && (
+            <ReverseImageSearchPanel
+              serpApiKey={serpApiKey}
+              videoFrames={frames}
+              onOpenSettings={() => {
+                setSettingsInitialTab('general');
+                setIsSettingsOpen(true);
+              }}
+              onRecordHistoryTrace={(imgName, gReport, lMatches) => {
+                if (gReport) setGeminiReport(gReport);
+                if (Array.isArray(lMatches) && lMatches.length > 0) {
+                  setLensMatches(lMatches);
+                }
+                saveInvestigationToHistory(imgName, 1, gReport, lMatches);
+              }}
+            />
+          )}
         </main>
       </div>
+
+      {/* Persistent Studio Footer with '?' Keyboard Shortcuts Help Icon */}
+      <footer
+        data-testid="studio-footer"
+        className="px-4 sm:px-6 py-2.5 bg-[#141311] border-t border-[#2A2824] flex flex-wrap items-center justify-between gap-3 text-xs text-[#A6A29A] shrink-0"
+      >
+        <div className="flex flex-wrap items-center gap-2.5">
+          <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[#ECEAE4]">
+            <BrandLogoMark size={13} />
+            <span>FrameTrace Forensic Studio</span>
+          </span>
+          <span aria-hidden="true" className="text-[#3E3B36]">
+            ·
+          </span>
+          <span className="font-mono text-[11px]">
+            {loadedVideoMetadata.width}×{loadedVideoMetadata.height} px · {loadedVideoMetadata.frameRate} fps ·{' '}
+            {loadedVideoMetadata.mimeType}
+          </span>
+          <span aria-hidden="true" className="hidden sm:inline text-[#3E3B36]">
+            ·
+          </span>
+          <span className="hidden sm:inline font-mono text-[11px]">
+            {frames.length} Keyframes ({selectedFramesCount} Selected)
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2.5">
+          <span className="hidden md:inline text-[11px] font-mono text-[#A6A29A]">
+            Press <kbd className="px-1.5 py-0.5 rounded bg-[#1A1917] border border-[#312F2B] text-[#ECEAE4]">?</kbd> for hotkeys
+          </span>
+          <button
+            type="button"
+            data-testid="footer-shortcuts-help-btn"
+            onClick={() => setIsShortcutsModalOpen(true)}
+            aria-label="Open Studio Keyboard Shortcuts Help (?)"
+            title="Keyboard Shortcuts Reference (?)"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#22211E] hover:bg-[#2C2A26] border border-[#D97757]/60 text-[#ECEAE4] hover:text-white text-xs font-mono transition-colors cursor-pointer shadow-sm"
+          >
+            <span className="w-4 h-4 rounded-full bg-[#D97757] text-[#141311] font-bold text-[11px] inline-flex items-center justify-center">
+              ?
+            </span>
+            <HelpCircle className="w-3.5 h-3.5 text-[#D97757] hidden sm:inline" />
+            <span>Keyboard Shortcuts</span>
+          </button>
+        </div>
+      </footer>
 
       {/* Interactive Crop Modal */}
       {croppingFrame && (
@@ -3305,6 +4530,12 @@ export default function App() {
           onResetOriginal={handleResetCrop}
         />
       )}
+
+      {/* Studio Keyboard Shortcuts Reference Modal */}
+      <KeyboardShortcutsModal
+        isOpen={isShortcutsModalOpen}
+        onClose={() => setIsShortcutsModalOpen(false)}
+      />
 
       {/* Settings Drawer for SerpApi Key, Data Hygiene & DevTools */}
       <SettingsDrawer
@@ -3331,6 +4562,11 @@ export default function App() {
         onDownloadSessionJson={handleDownloadSessionJson}
         onBulkDeleteSelected={handleBulkDeleteSelectedFrames}
         onLoadSampleVideo={handleLoadBundledSampleVideo}
+        isAutoSaveEnabled={isAutoSaveEnabled}
+        onToggleAutoSave={handleToggleAutoSave}
+        lastAutoSavedAt={lastAutoSavedAt}
+        onManualAutoSaveNow={handleManualAutoSaveNow}
+        onClearAutoSavedSession={handleClearAutoSavedSession}
       />
 
       {/* Live Codebase Metrics & 7-Section Executive Architectural Dossier Modal */}

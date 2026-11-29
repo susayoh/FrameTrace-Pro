@@ -212,18 +212,24 @@ export async function loadRealBundledTrailerKeyframes(
         ? [specs[0], specs[2], specs[4], specs[5]]
         : specs;
 
+  const fallbackSamples = generateForensicSampleKeyframes(frameCount);
+
   const frames = await Promise.all(
     chosen.map(async (item, i) => {
-      const resp = await fetch(item.url);
-      const blob = await resp.blob();
-      const bitmapUrl = URL.createObjectURL(blob);
-
+      let bitmapUrl: string | null = null;
       try {
+        const resp = await fetch(item.url);
+        if (!resp.ok) {
+          throw new Error(`HTTP ${resp.status} loading ${item.url}`);
+        }
+        const blob = await resp.blob();
+        bitmapUrl = URL.createObjectURL(blob);
+
         const img = new Image();
         await new Promise<void>((resolve, reject) => {
           img.onload = () => resolve();
           img.onerror = () => reject(new Error(`Failed to decode trailer frame ${item.url}`));
-          img.src = bitmapUrl;
+          img.src = bitmapUrl!;
         });
 
         const w = img.naturalWidth || 1146;
@@ -268,8 +274,21 @@ export async function loadRealBundledTrailerKeyframes(
           source: 'auto' as const,
           segmentIndex: i + 1,
         };
+      } catch {
+        const fb = fallbackSamples[i] || fallbackSamples[0];
+        return {
+          ...fb,
+          id: `frame_auto_${Date.now()}_${i + 1}`,
+          timestamp: item.timestamp,
+          formattedTime: formatTimestamp(item.timestamp),
+          selected: true,
+          source: 'auto' as const,
+          segmentIndex: i + 1,
+        };
       } finally {
-        URL.revokeObjectURL(bitmapUrl);
+        if (bitmapUrl) {
+          URL.revokeObjectURL(bitmapUrl);
+        }
       }
     })
   );

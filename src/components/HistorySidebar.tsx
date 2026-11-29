@@ -43,65 +43,76 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
   const filteredHistory = filterHistoryItems(history, searchQuery);
 
   return (
-    <aside
-      aria-label="Recent Video Searches"
-      className={`border-r border-[#2A2824] bg-[#141311] transition-all duration-150 flex flex-col shrink-0 ${
-        isCollapsed ? 'w-12' : 'w-72'
-      }`}
-    >
-      {/* Sidebar Header */}
-      <div className="h-12 px-3.5 border-b border-[#2A2824] flex items-center justify-between">
-        {!isCollapsed && (
-          <div className="flex items-center gap-2 text-xs font-mono">
-            <span className="font-medium text-[#ECEAE4]">
-              PAST TRACES ({history.length})
-            </span>
-            <span aria-hidden="true" className="text-[#6E6A63]">
-              ·
-            </span>
-            <span className="text-[#A6A29A]">{POLICY_BADGE_TEXT[retentionPolicy]}</span>
-          </div>
-        )}
-        <button
-          type="button"
+    <>
+      {/* Mobile Backdrop Overlay when History Sidebar is open on small screens */}
+      {!isCollapsed && (
+        <div
+          aria-hidden="true"
           onClick={onToggleCollapse}
-          aria-label={isCollapsed ? 'Expand history sidebar' : 'Collapse history sidebar'}
-          className="p-1.5 text-[#A6A29A] hover:text-[#ECEAE4] hover:bg-[#22211E] rounded transition-colors mx-auto sm:mx-0"
-        >
-          {isCollapsed ? (
-            <ChevronRight className="w-4 h-4" />
-          ) : (
-            <ChevronLeft className="w-4 h-4" />
+          className="fixed inset-0 z-30 bg-black/65 backdrop-blur-xs md:hidden"
+        />
+      )}
+      <aside
+        aria-label="Recent Video Searches"
+        className={`border-r border-[#2A2824] bg-[#141311] transition-all duration-150 flex flex-col shrink-0 ${
+          isCollapsed
+            ? 'hidden md:flex md:w-12'
+            : 'fixed inset-y-14 left-0 z-40 w-72 max-w-[85vw] shadow-2xl md:static md:inset-auto md:z-auto md:w-72 md:shadow-none'
+        }`}
+      >
+        {/* Sidebar Header */}
+        <div className="h-12 px-3.5 border-b border-[#2A2824] flex items-center justify-between">
+          {!isCollapsed && (
+            <div className="flex items-center gap-2 text-xs font-mono">
+              <span className="font-medium text-[#ECEAE4]">
+                PAST TRACES ({history.length})
+              </span>
+              <span aria-hidden="true" className="text-[#6E6A63]">
+                ·
+              </span>
+              <span className="text-[#A6A29A]">{POLICY_BADGE_TEXT[retentionPolicy]}</span>
+            </div>
           )}
-        </button>
-      </div>
-
-      {isCollapsed ? (
-        <div className="flex-1 py-4 flex flex-col items-center justify-between">
-          <div className="flex flex-col items-center gap-3">
-            <button
-              type="button"
-              onClick={onToggleCollapse}
-              title={`View ${history.length} saved investigations`}
-              aria-label={`View ${history.length} saved investigations`}
-              className="p-2 text-[#A6A29A] hover:text-[#ECEAE4] hover:bg-[#22211E] rounded transition-colors"
-            >
-              <Clock className="w-4 h-4" />
-            </button>
-            <span className="text-xs font-mono text-[#A6A29A]">{history.length}</span>
-          </div>
-
           <button
             type="button"
-            onClick={onDownloadSessionJson}
-            title="Download Session as JSON"
-            aria-label="Download Session as JSON"
-            className="p-2 text-[#A6A29A] hover:text-[#D97757] hover:bg-[#22211E] rounded transition-colors"
+            onClick={onToggleCollapse}
+            aria-label={isCollapsed ? 'Expand history sidebar' : 'Collapse history sidebar'}
+            className="p-1.5 text-[#A6A29A] hover:text-[#ECEAE4] hover:bg-[#22211E] rounded transition-colors mx-auto sm:mx-0"
           >
-            <FileJson className="w-4 h-4" />
+            {isCollapsed ? (
+              <ChevronRight className="w-4 h-4" />
+            ) : (
+              <ChevronLeft className="w-4 h-4" />
+            )}
           </button>
         </div>
-      ) : (
+
+        {isCollapsed ? (
+          <div className="flex-1 py-4 flex flex-col items-center justify-between">
+            <div className="flex flex-col items-center gap-3">
+              <button
+                type="button"
+                onClick={onToggleCollapse}
+                title={`View ${history.length} saved investigations`}
+                aria-label={`View ${history.length} saved investigations`}
+                className="p-2 text-[#A6A29A] hover:text-[#ECEAE4] hover:bg-[#22211E] rounded transition-colors"
+              >
+                <Clock className="w-4 h-4" />
+              </button>
+              <span className="text-xs font-mono text-[#A6A29A]">{history.length}</span>
+            </div>
+
+            <button
+              type="button"
+              onClick={onDownloadSessionJson}
+              title="Download Session as JSON"
+              aria-label="Download Session as JSON"
+              className="p-2 text-[#A6A29A] hover:text-[#D97757] hover:bg-[#22211E] rounded transition-colors"
+            >
+              <FileJson className="w-4 h-4" />
+            </button>
+          </div>
+        ) : (
         <>
           {/* Search Bar to Filter History by Filename or Likely Title */}
           <div className="p-3 border-b border-[#2A2824]">
@@ -228,6 +239,7 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
           </div>
         </>
       )}
-    </aside>
+      </aside>
+    </>
   );
 };

@@ -16,6 +16,14 @@
   </head>
   <body class="bg-[#1A1917] text-[#ECEAE4] antialiased selection:bg-[#D97757]/25 selection:text-[#F4E3DC]">
     <div id="root"></div>
+    <script>
+      window.addEventListener('unhandledrejection', function (event) {
+        var msg = event && event.reason && (event.reason.message || String(event.reason));
+        if (typeof msg === 'string' && msg.indexOf('WebSocket closed without opened') !== -1) {
+          event.preventDefault();
+        }
+      });
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
