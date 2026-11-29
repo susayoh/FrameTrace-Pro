@@ -2,7 +2,12 @@ export type FrameCountOption = 3 | 4 | 6;
 
 export type SearchMode = 'standard' | 'deepsearch';
 
-export type FilmstripFilterMode = 'all' | 'selected' | 'labeled' | 'below_threshold';
+export type FilmstripFilterMode =
+  | 'all'
+  | 'selected'
+  | 'labeled'
+  | 'below_threshold'
+  | 'flagged_anomalies';
 
 export type FilmstripSortMode = 'timestamp_asc' | 'timestamp_desc' | 'label_asc';
 
@@ -170,6 +175,20 @@ export interface AggregatedLensMatch {
   similarityScore?: number;
 }
 
+export interface StandaloneImageHistorySnapshot {
+  filename: string;
+  dataUrl: string;
+  originalDataUrl: string;
+  width: number;
+  height: number;
+  originalWidth: number;
+  originalHeight: number;
+  sizeBytes: number;
+  sharpnessScore: number;
+  isCropped: boolean;
+  activeRatio?: string;
+}
+
 export interface SearchHistoryItem {
   id: string;
   videoFilename: string;
@@ -178,6 +197,9 @@ export interface SearchHistoryItem {
   summary: string;
   likelyTitle: string;
   searchMode?: SearchMode;
+  mediaType?: 'video' | 'image';
+  videoObjectUrl?: string;
+  previewImageUrl?: string;
   topLinks: {
     title: string;
     url: string;
@@ -186,6 +208,9 @@ export interface SearchHistoryItem {
   }[];
   geminiReport: GeminiDetectiveReport | null;
   lensMatches: AggregatedLensMatch[];
+  framesSnapshot?: ExtractedFrame[];
+  videoDuration?: number;
+  standaloneImageSnapshot?: StandaloneImageHistorySnapshot;
 }
 
 export interface CropRect {
@@ -471,6 +496,7 @@ export interface SyntheticAnomalyScanResult {
   totalFramesScanned: number;
   flaggedFramesCount: number;
   flaggedFrameIds: string[];
+  confidenceThreshold: number;
   overallSequenceRisk: 'High Manipulation Risk' | 'Moderate Artifact Warning' | 'Low / Authentic Variance';
   assessmentsByFrameId: Record<string, SyntheticAnomalyFrameAssessment>;
   assessments: SyntheticAnomalyFrameAssessment[];
@@ -529,6 +555,19 @@ export interface ContactSheetFrameCell {
   consistencyScore: number;
 }
 
+export interface AiAnomalyBackgroundJobState {
+  enabled: boolean;
+  status: 'idle' | 'scanning' | 'completed';
+  scannedFramesCount: number;
+  totalFramesCount: number;
+  progressPercent: number;
+  activeScanningFrameTime: string | null;
+  flaggedFramesCount: number;
+  flaggedFrameIds: string[];
+  confidenceThreshold: number;
+  lastCompletedAt: string | null;
+}
+
 export interface MultiFrameContactSheetAnalysis {
   comparedFramesCount: number;
   multiShotConsistencyScore: number;
@@ -538,8 +577,176 @@ export interface MultiFrameContactSheetAnalysis {
   summaryHeadline: string;
 }
 
+export type AnomalyHeatmapMetricLayer =
+  | 'combined'
+  | 'edge_artifacts'
+  | 'color_noise'
+  | 'interpolation';
 
+export interface AnomalyTimelineHeatmapBin {
+  binIndex: number;
+  startTime: number;
+  endTime: number;
+  centerTime: number;
+  formattedRange: string;
+  anomalyIntensityScore: number;
+  edgeArtifactIntensity: number;
+  colorNoiseIntensity: number;
+  interpolationIntensity: number;
+  isHotspot: boolean;
+  severity: 'critical_hotspot' | 'elevated_warning' | 'nominal_authentic';
+  dominantCategory: SyntheticAnomalyCategory;
+  nearestFlaggedFrameId: string | null;
+  nearestFlaggedFrameIndex: number | null;
+  nearestFlaggedFormattedTime: string | null;
+  tooltipSummary: string;
+}
 
+export interface AnomalyTimelineHotspotPeak {
+  id: string;
+  binIndex: number;
+  timestamp: number;
+  formattedTime: string;
+  formattedWindow: string;
+  peakIntensityScore: number;
+  edgeArtifactScore: number;
+  colorNoiseScore: number;
+  interpolationScore: number;
+  anomalyCategory: SyntheticAnomalyCategory;
+  frameId: string | null;
+  frameIndex: number | null;
+  summaryReason: string;
+}
 
+export interface FullVideoAnomalyTimelineHeatmap {
+  totalDurationSeconds: number;
+  formattedDuration: string;
+  binCount: number;
+  bins: AnomalyTimelineHeatmapBin[];
+  hotspots: AnomalyTimelineHotspotPeak[];
+  peakHotspot: AnomalyTimelineHotspotPeak | null;
+  maxIntensityScore: number;
+  hotspotBinsCount: number;
+  hotspotCoveragePercent: number;
+  flaggedFramesCount: number;
+  summaryHeadline: string;
+}
 
+export interface AiSimilarityTimelinePoint {
+  frameId: string;
+  frameIndex: number;
+  frameNumber: number;
+  timestamp: number;
+  formattedTime: string;
+  frameLabel: string;
+  isReferenceFrame: boolean;
+  aiSimilarityScore: number; // 0..100 pixel-difference visual similarity to Reference frame
+  aiAuthenticityConfidence: number; // 0..100 confidence of AI authenticity at this keyframe
+  pixelDiffPercentage: number;
+  edgeStructureSimilarity: number;
+  lumaChromaConsistency: number;
+  anomalyRiskScore: number;
+  isFlaggedAnomaly: boolean;
+  anomalyCategory: SyntheticAnomalyCategory;
+  modificationStatus: PixelModificationStatus;
+}
+
+export interface AiSimilarityTrendCurveSample {
+  sampleIndex: number;
+  timestamp: number;
+  formattedTime: string;
+  interpolatedSimilarityScore: number;
+  authenticityTrendConfidence: number;
+  anomalyRiskIntensity: number;
+  isHotspotSegment: boolean;
+}
+
+export interface AiSimilarityTimelineTrendSeries {
+  totalDurationSeconds: number;
+  formattedDuration: string;
+  referenceFrameId: string;
+  referenceFrameNumber: number;
+  referenceFormattedTime: string;
+  points: AiSimilarityTimelinePoint[];
+  trendCurve: AiSimilarityTrendCurveSample[];
+  averageSimilarityScore: number;
+  averageAuthenticityConfidence: number;
+  minAuthenticityPoint: AiSimilarityTimelinePoint | null;
+  maxSimilarityPoint: AiSimilarityTimelinePoint | null;
+  trendSlopePerMinute: number;
+  trendStatusLabel: 'Stable Authenticity' | 'Localized Manipulation Dip' | 'Progressive Synthetic Drift';
+  summaryHeadline: string;
+}
+
+export interface VideoPlayerAnomalySpatialZone {
+  id: string;
+  label: string;
+  category: SyntheticAnomalyCategory;
+  xPercent: number;
+  yPercent: number;
+  widthPercent: number;
+  heightPercent: number;
+  intensityScore: number;
+}
+
+export interface VideoPlayerAnomalyPointOfConcern {
+  id: string;
+  frameId: string;
+  frameIndex: number;
+  frameNumber: number;
+  timestamp: number;
+  formattedTime: string;
+  windowStart: number;
+  windowEnd: number;
+  leftPercent: number;
+  widthPercent: number;
+  combinedAnomalyRiskScore: number;
+  aiAuthenticityConfidence: number;
+  highFreqEdgeArtifactScore: number;
+  colorNoiseChromaScore: number;
+  interpolationRiskScore: number;
+  anomalyCategory: SyntheticAnomalyCategory;
+  severity: 'high' | 'moderate' | 'clean';
+  summaryNote: string;
+  spatialZones: VideoPlayerAnomalySpatialZone[];
+}
+
+export interface VideoPlayerAnomalyOverlayState {
+  totalDurationSeconds: number;
+  currentPlayerTime: number;
+  formattedCurrentTime: string;
+  confidenceThreshold: number;
+  pointsOfConcern: VideoPlayerAnomalyPointOfConcern[];
+  activePointOfConcern: VideoPlayerAnomalyPointOfConcern | null;
+  nearestPointOfConcern: VideoPlayerAnomalyPointOfConcern | null;
+  isPlayheadInsideAnomalyZone: boolean;
+  liveAnomalyIntensityAtPlayhead: number;
+  liveAuthenticityConfidenceAtPlayhead: number;
+  previousPointOfConcern: VideoPlayerAnomalyPointOfConcern | null;
+  nextPointOfConcern: VideoPlayerAnomalyPointOfConcern | null;
+  statusBannerText: string;
+}
+
+export interface LensMatchDistributionSlice {
+  matchType: MatchClassification;
+  shortLabel: 'Complete' | 'Partial' | 'Edited';
+  count: number;
+  percentage: number;
+  color: string;
+  averageSimilarityScore: number;
+  topDomain: string | null;
+}
+
+export interface LensMatchDistributionSummary {
+  totalMatches: number;
+  slices: LensMatchDistributionSlice[];
+  completeCount: number;
+  partialCount: number;
+  editedCount: number;
+  completePercent: number;
+  partialPercent: number;
+  editedPercent: number;
+  dominantType: MatchClassification;
+  summaryHeadline: string;
+}
 

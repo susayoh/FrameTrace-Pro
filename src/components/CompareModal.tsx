@@ -11,15 +11,21 @@ import {
   Layers,
   Sliders,
   Sparkles,
+  LayoutGrid,
+  Plus,
 } from 'lucide-react';
-import { DiffBlendMode, ExtractedFrame } from '../types/frametrace';
-import { computePixelDiffBuffer } from '../utils/frameMath';
+import { DiffBlendMode, ExtractedFrame, GeminiDetectiveReport } from '../types/frametrace';
+import {
+  computeMultiFrameContactSheetAnalysis,
+  computePixelDiffBuffer,
+} from '../utils/frameMath';
 
 interface CompareModalProps {
   frames?: ExtractedFrame[];
   frameA?: ExtractedFrame;
   frameB?: ExtractedFrame;
   allFrames?: ExtractedFrame[];
+  geminiReport?: GeminiDetectiveReport | null;
   onSelectFrameA?: (frameId: string) => void;
   onSelectFrameB?: (frameId: string) => void;
   onUpdateCompareFrames?: (frameIds: string[]) => void;
@@ -109,6 +115,7 @@ export const CompareModal: React.FC<CompareModalProps> = ({
   frameA,
   frameB,
   allFrames = [],
+  geminiReport = null,
   onSelectFrameA,
   onSelectFrameB,
   onUpdateCompareFrames,
@@ -128,6 +135,8 @@ export const CompareModal: React.FC<CompareModalProps> = ({
   const [zoomLevel, setZoomLevel] = useState<1 | 2 | 4>(1);
   const [focusCoords, setFocusCoords] = useState<{ x: number; y: number }>({ x: 50, y: 50 });
   const [showGridOverlay, setShowGridOverlay] = useState<boolean>(true);
+  const [showSharedElementsOverlay, setShowSharedElementsOverlay] = useState<boolean>(true);
+  const [activeSharedElementId, setActiveSharedElementId] = useState<string | null>(null);
   const [isDiffViewActive, setIsDiffViewActive] = useState<boolean>(false);
   const [diffBlendMode, setDiffBlendMode] = useState<DiffBlendMode>('subtraction');
   const [diffGain, setDiffGain] = useState<1 | 2 | 4>(2);
@@ -137,6 +146,16 @@ export const CompareModal: React.FC<CompareModalProps> = ({
   const [referenceIndex, setReferenceIndex] = useState<number>(0);
   const [pixelSamples, setPixelSamples] = useState<Record<string, PixelSample>>({});
   const [diffMetricsById, setDiffMetricsById] = useState<Record<string, FrameDiffMetrics>>({});
+
+  const contactSheetAnalysis = useMemo(
+    () =>
+      computeMultiFrameContactSheetAnalysis({
+        selectedFrames: activeFrames,
+        allFrames: allFrames.length > 0 ? allFrames : activeFrames,
+        geminiReport,
+      }),
+    [activeFrames, allFrames, geminiReport]
+  );
 
   const canvasesRef = useRef<Record<string, HTMLCanvasElement>>({});
 
@@ -475,6 +494,41 @@ export const CompareModal: React.FC<CompareModalProps> = ({
 
           <button
             type="button"
+            data-testid="compare-shared-elements-toggle-btn"
+            aria-pressed={showSharedElementsOverlay}
+            onClick={() => setShowSharedElementsOverlay((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border transition-colors whitespace-nowrap cursor-pointer ${
+              showSharedElementsOverlay
+                ? 'bg-[#2C2A26] border-[#D97757] text-[#ECEAE4] font-semibold'
+                : 'bg-[#1A1917] border-[#312F2B] text-[#A6A29A]'
+            }`}
+          >
+            <LayoutGrid className="w-3.5 h-3.5 text-[#D97757]" />
+            <span>
+              Contact Sheet Shared Elements ({contactSheetAnalysis.sharedElements.length})
+            </span>
+          </button>
+
+          {allFrames.length > activeFrames.length && onUpdateCompareFrames && (
+            <button
+              type="button"
+              data-testid="compare-add-frame-slot-btn"
+              onClick={() => {
+                const usedIds = new Set(activeFrames.map((f) => f.id));
+                const nextCandidate = allFrames.find((f) => !usedIds.has(f.id));
+                if (nextCandidate) {
+                  onUpdateCompareFrames([...activeFrames.map((f) => f.id), nextCandidate.id]);
+                }
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-mono text-[#D97757] bg-[#141311] hover:bg-[#2C2A26] border border-[#D97757]/60 rounded transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add Frame to Contact Sheet</span>
+            </button>
+          )}
+
+          <button
+            type="button"
             onClick={() => setShowGridOverlay((prev) => !prev)}
             className={`px-3 py-1.5 text-xs font-medium rounded border transition-colors whitespace-nowrap ${
               showGridOverlay
@@ -509,6 +563,62 @@ export const CompareModal: React.FC<CompareModalProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Contact Sheet Shared Visual Elements Bar */}
+      {showSharedElementsOverlay && contactSheetAnalysis.sharedElements.length > 0 && (
+        <div
+          data-testid="compare-modal-shared-elements-bar"
+          className="mt-3 bg-[#1A1917] border border-[#312F2B] rounded-md px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5 shrink-0"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-mono font-bold text-[#D97757]">
+              <LayoutGrid className="w-3.5 h-3.5" />
+              <span>CONTACT SHEET SHARED VISUAL ELEMENTS:</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setActiveSharedElementId(null)}
+              className={`px-2 py-0.5 rounded text-[11px] font-mono border transition-colors cursor-pointer ${
+                activeSharedElementId === null
+                  ? 'bg-[#ECEAE4] border-[#ECEAE4] text-[#141311] font-semibold'
+                  : 'bg-[#141311] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
+              }`}
+            >
+              All ({contactSheetAnalysis.sharedElements.length})
+            </button>
+            {contactSheetAnalysis.sharedElements.map((el, eIdx) => {
+              const isFocused = activeSharedElementId === el.id;
+              return (
+                <button
+                  key={el.id}
+                  type="button"
+                  data-testid={`compare-modal-shared-chip-${eIdx}`}
+                  onClick={() =>
+                    setActiveSharedElementId((prev) => (prev === el.id ? null : el.id))
+                  }
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded text-[11px] font-mono border transition-colors cursor-pointer ${
+                    isFocused
+                      ? 'bg-[#2C2A26] border-[#D97757] text-[#ECEAE4] font-semibold'
+                      : 'bg-[#141311] hover:bg-[#22211E] border-[#312F2B] text-[#ECEAE4]'
+                  }`}
+                >
+                  <span
+                    style={{ backgroundColor: el.highlightBox.color }}
+                    className="w-2 h-2 rounded-full shrink-0"
+                  />
+                  <span className="truncate max-w-[190px]">{el.label}</span>
+                  <span className="text-[#D97757] text-[10px]">
+                    ({el.occurrenceCount}/{el.totalComparedFrames})
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[11px] font-mono font-semibold">
+            Consistency Score: {contactSheetAnalysis.multiShotConsistencyScore}%
+          </span>
+        </div>
+      )}
 
       {/* Diff View Pixel Subtraction & Blending Controls Deck (Visible when Diff View is ON) */}
       {isDiffViewActive && (
@@ -647,6 +757,11 @@ export const CompareModal: React.FC<CompareModalProps> = ({
             isDiffViewActive && !isReference && diffInfo?.diffDataUrl
               ? diffInfo.diffDataUrl
               : frame.dataUrl;
+          const paneSharedElements = contactSheetAnalysis.sharedElements.filter(
+            (el) =>
+              el.matchedFrameIds.includes(frame.id) &&
+              (activeSharedElementId === null || el.id === activeSharedElementId)
+          );
 
           return (
             <div
@@ -749,6 +864,30 @@ export const CompareModal: React.FC<CompareModalProps> = ({
                         className={`absolute inset-0 w-full h-full object-contain ${cssMixBlendClass}`}
                       />
                     )}
+
+                  {/* Shared Visual Elements Contact Sheet Highlight Overlays */}
+                  {showSharedElementsOverlay &&
+                    paneSharedElements.map((el) => (
+                      <div
+                        key={el.id}
+                        style={{
+                          left: `${el.highlightBox.x * 100}%`,
+                          top: `${el.highlightBox.y * 100}%`,
+                          width: `${el.highlightBox.width * 100}%`,
+                          height: `${el.highlightBox.height * 100}%`,
+                          borderColor: el.highlightBox.color,
+                          backgroundColor: `${el.highlightBox.color}18`,
+                        }}
+                        className="absolute border border-dashed pointer-events-none flex items-start justify-start p-0.5"
+                      >
+                        <span
+                          style={{ backgroundColor: el.highlightBox.color }}
+                          className="px-1 py-0.2 rounded-xs text-[8px] font-mono font-bold text-[#141311] truncate max-w-full"
+                        >
+                          {el.category}
+                        </span>
+                      </div>
+                    ))}
                 </div>
 
                 {/* Floating Diff Mode Formula Pill inside Target Panes when Diff View is active */}

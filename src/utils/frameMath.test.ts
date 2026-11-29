@@ -14,6 +14,8 @@ import {
   classifyMatchVariant,
   classifyPlatform,
   clusterGroundedLinksByCategory,
+  computeAiAnomalyBackgroundJobState,
+  computeAiSimilarityTimelineTrend,
   computeAspectRatioCropRect,
   computeAutoExtractTimestamps,
   computeDeepSearchSegmentCandidates,
@@ -22,12 +24,18 @@ import {
   computeExponentialBackoffDelayMs,
   computeFilmstripSelectionAnimation,
   computeFrameSimilarityScore,
+  computeFullVideoAnomalyTimelineHeatmap,
   computeGeminiQuotaTelemetry,
   computeKeyframeEngineComparison,
+  computeLensMatchTypeDistribution,
   computeMagnifierLensTransform,
   computeMagnifierSnapshotCropRect,
+  computeMultiFrameContactSheetAnalysis,
   computePixelDiffBuffer,
+  computeReferenceFramePixelSimilarity,
+  computeSyntheticAnomalyScan,
   computeTrimmedSegmentCandidates,
+  computeVideoPlayerAnomalyOverlayState,
   computeVisualSimilarityHeatmap,
   createForensicZoomSnapshot,
   createFrameRegionAnnotation,
@@ -56,6 +64,7 @@ import {
   parseFormattedTimestampToSeconds,
   resolveBookmarkTooltipPreview,
   resolveLensMatchThumbnail,
+  restorePastTraceResult,
   serializeAutoSavedSessionSnapshot,
   sliceVideoBase64ForTrimRange,
   sortKeyframes,
@@ -2159,9 +2168,472 @@ test('Magnifier Zoom Snapshot persistence, Automated Grounded Link Clustering, a
   assert.ok(engineComparison.conflictSummary.includes('Conflict Detected'));
 });
 
+test('computeSyntheticAnomalyScan, computeReferenceFramePixelSimilarity, and computeMultiFrameContactSheetAnalysis power Anomaly toggle flagging, AI Similarity Score badges, and multi-frame Contact Sheet grid analysis', () => {
+  const sampleFrames = [
+    {
+      id: 'kf_1',
+      timestamp: 28.0,
+      formattedTime: '00:28.0',
+      dataUrl: '/sample/frames/doomsday_1.jpg',
+      originalDataUrl: '/sample/frames/doomsday_1.jpg',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 24500,
+      sharpnessScore: 76.2,
+      selected: true,
+      isCropped: false,
+      source: 'auto' as const,
+      label: 'Citadel Throne Room',
+    },
+    {
+      id: 'kf_2',
+      timestamp: 48.0,
+      formattedTime: '00:48.0',
+      dataUrl: '/sample/frames/doomsday_5.jpg',
+      originalDataUrl: '/sample/frames/doomsday_5.jpg',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 25100,
+      sharpnessScore: 81.4,
+      selected: true,
+      isCropped: false,
+      source: 'auto' as const,
+      label: 'Doctor Doom Mask Reveal',
+    },
+    {
+      id: 'kf_3',
+      timestamp: 72.0,
+      formattedTime: '01:12.0',
+      dataUrl: '/sample/frames/doomsday_2.jpg',
+      originalDataUrl: '/sample/frames/doomsday_2.jpg',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 24800,
+      sharpnessScore: 77.1,
+      selected: true,
+      isCropped: false,
+      source: 'auto' as const,
+      label: 'Citadel Exterior',
+    },
+    {
+      id: 'kf_4',
+      timestamp: 110.0,
+      formattedTime: '01:50.0',
+      dataUrl: '/sample/frames/doomsday_3.jpg',
+      originalDataUrl: '/sample/frames/doomsday_3.jpg',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 26300,
+      sharpnessScore: 79.8,
+      selected: true,
+      isCropped: false,
+      source: 'auto' as const,
+      label: 'X-Mansion Incursion Sequence',
+    },
+  ];
 
+  // 1. Anomaly scan flags frames with high-frequency edge artifacts or unexpected color noise
+  const anomalyScan = computeSyntheticAnomalyScan({
+    frames: sampleFrames,
+  });
+  assert.equal(anomalyScan.totalFramesScanned, 4);
+  assert.equal(anomalyScan.assessments.length, 4);
+  assert.ok(anomalyScan.flaggedFramesCount >= 1);
+  const firstFlagged = anomalyScan.assessments.find((a) => a.isFlaggedAnomaly);
+  assert.ok(firstFlagged);
+  assert.ok(firstFlagged.highFreqEdgeArtifactScore > 0);
+  assert.ok(firstFlagged.colorNoiseChromaScore > 0);
+  assert.ok(firstFlagged.combinedAnomalyRiskScore >= 50);
 
+  // 2. AI Similarity Score against a chosen Source/Reference frame from the timeline
+  const refSelf = computeReferenceFramePixelSimilarity({
+    targetFrame: sampleFrames[0],
+    referenceFrame: sampleFrames[0],
+    allFrames: sampleFrames,
+  });
+  assert.equal(refSelf.isReferenceFrame, true);
+  assert.equal(refSelf.aiSimilarityScore, 100);
+  assert.equal(refSelf.pixelDiffPercentage, 0);
+  assert.equal(refSelf.modificationStatus, 'Reference Source');
 
+  const refSlightMod = computeReferenceFramePixelSimilarity({
+    targetFrame: sampleFrames[1],
+    referenceFrame: sampleFrames[0],
+    allFrames: sampleFrames,
+    measuredChangedPixelRatio: 0.042,
+  });
+  assert.equal(refSlightMod.isReferenceFrame, false);
+  assert.ok(refSlightMod.aiSimilarityScore >= 90 && refSlightMod.aiSimilarityScore <= 97);
+  assert.equal(refSlightMod.pixelDiffPercentage, 4.2);
+  assert.equal(refSlightMod.modificationStatus, 'Slight Modification');
 
+  // 3. Multi-frame Compare Mode Contact Sheet Grid analysis (>2 frames simultaneously)
+  const contactSheet = computeMultiFrameContactSheetAnalysis({
+    selectedFrames: sampleFrames,
+    allFrames: sampleFrames,
+  });
+  assert.equal(contactSheet.comparedFramesCount, 4);
+  assert.equal(contactSheet.cells.length, 4);
+  assert.ok(contactSheet.sharedElements.length >= 3);
+  assert.ok(
+    contactSheet.multiShotConsistencyScore >= 60 &&
+      contactSheet.multiShotConsistencyScore <= 99
+  );
+  assert.ok(contactSheet.cells.every((c) => c.sharedElementIds.length >= 1));
+
+  // 4. Automatic AI Anomaly Detection background job telemetry
+  const bgJobScanning = computeAiAnomalyBackgroundJobState({
+    enabled: true,
+    frames: sampleFrames,
+    scannedFramesCount: 2,
+  });
+  assert.equal(bgJobScanning.status, 'scanning');
+  assert.equal(bgJobScanning.progressPercent, 50);
+  assert.equal(bgJobScanning.scannedFramesCount, 2);
+  assert.equal(bgJobScanning.totalFramesCount, 4);
+
+  const bgJobComplete = computeAiAnomalyBackgroundJobState({
+    enabled: true,
+    frames: sampleFrames,
+    scannedFramesCount: 4,
+  });
+  assert.equal(bgJobComplete.status, 'completed');
+  assert.equal(bgJobComplete.progressPercent, 100);
+  assert.ok(bgJobComplete.flaggedFramesCount >= 1);
+
+  // 5. Clicking a past trace restores its search result (report, visual matches, filename, searchMode, and frames)
+  const pastTraceItem = {
+    id: 'trace_past_interstellar',
+    videoFilename: 'interstellar_gargantua_imax_70mm.mp4',
+    searchedAt: '2026-11-28T21:40:00.000Z',
+    frameCount: 4,
+    searchMode: 'deepsearch' as const,
+    likelyTitle: 'Interstellar (2014) — Gargantua Black Hole IMAX Sequence',
+    summary: 'Relativistic gravitational lensing accretion disk of Gargantua.',
+    topLinks: [
+      {
+        title: 'Wired — Astrophysics of Interstellar Black Hole',
+        url: 'https://www.wired.com/2014/10/astrophysics-interstellar-black-hole/',
+        sourceType: 'Gemini Grounded' as const,
+      },
+    ],
+    geminiReport: null,
+    lensMatches: [],
+    framesSnapshot: sampleFrames,
+  };
+
+  const restoredResult = restorePastTraceResult({
+    item: pastTraceItem,
+    currentFrames: [],
+  });
+  assert.equal(restoredResult.activeHistoryId, 'trace_past_interstellar');
+  assert.equal(restoredResult.videoFilename, 'interstellar_gargantua_imax_70mm.mp4');
+  assert.equal(
+    restoredResult.geminiReport.likelyTitle,
+    'Interstellar (2014) — Gargantua Black Hole IMAX Sequence'
+  );
+  assert.ok(restoredResult.lensMatches.length >= 4);
+  assert.equal(restoredResult.restoredFrames.length, 4);
+  assert.ok(restoredResult.bannerText.includes('Interstellar (2014)'));
+
+  // 6. Full-video AI Anomaly Timeline Heatmap overlays detected anomalies & pinpoints synthetic manipulation hotspots
+  const anomalyHeatmap = computeFullVideoAnomalyTimelineHeatmap({
+    frames: sampleFrames,
+    videoDuration: 150.92,
+    binCount: 24,
+  });
+  assert.equal(anomalyHeatmap.binCount, 24);
+  assert.equal(anomalyHeatmap.bins.length, 24);
+  assert.equal(anomalyHeatmap.totalDurationSeconds, 150.92);
+  assert.ok(anomalyHeatmap.hotspots.length >= 1);
+  assert.ok(anomalyHeatmap.peakHotspot !== null);
+  assert.ok(anomalyHeatmap.maxIntensityScore >= 56);
+  assert.ok(anomalyHeatmap.hotspotBinsCount >= 1);
+  assert.ok(anomalyHeatmap.hotspotCoveragePercent > 0);
+  assert.ok(anomalyHeatmap.summaryHeadline.includes('Synthetic Manipulation Hotspot'));
+  const hotspotBins = anomalyHeatmap.bins.filter((b) => b.isHotspot);
+  assert.ok(hotspotBins.length >= 1);
+  assert.ok(hotspotBins.every((b) => b.anomalyIntensityScore >= 46));
+
+  // 7. Confidence Threshold slider calibrates AI Anomaly Detection sensitivity so only high-probability artifacts trigger the warning badge
+  const scanLowThreshold = computeSyntheticAnomalyScan({
+    frames: sampleFrames,
+    confidenceThreshold: 40,
+  });
+  const scanDefaultThreshold = computeSyntheticAnomalyScan({
+    frames: sampleFrames,
+    confidenceThreshold: 56,
+  });
+  const scanStrictThreshold = computeSyntheticAnomalyScan({
+    frames: sampleFrames,
+    confidenceThreshold: 92,
+  });
+  assert.equal(scanLowThreshold.confidenceThreshold, 40);
+  assert.equal(scanDefaultThreshold.confidenceThreshold, 56);
+  assert.equal(scanStrictThreshold.confidenceThreshold, 92);
+  assert.ok(
+    scanLowThreshold.flaggedFramesCount >= scanDefaultThreshold.flaggedFramesCount,
+    'Lower confidence threshold should flag at least as many frames as default'
+  );
+  assert.ok(
+    scanStrictThreshold.flaggedFramesCount < scanDefaultThreshold.flaggedFramesCount,
+    'High confidence threshold (92%) should filter out medium-risk artifacts so only high-probability synthetic manipulation triggers the warning badge'
+  );
+  assert.equal(scanStrictThreshold.flaggedFramesCount, 0);
+
+  const bgJobCalibrated = computeAiAnomalyBackgroundJobState({
+    enabled: true,
+    frames: sampleFrames,
+    scannedFramesCount: 4,
+    confidenceThreshold: 80,
+  });
+  assert.equal(bgJobCalibrated.confidenceThreshold, 80);
+  assert.equal(scanStrictThreshold.overallSequenceRisk, 'Low / Authentic Variance');
+
+  // 8. Clicking a past picture or video trace restores the exact picture/video preview and identical search results
+  const savedImageSnapshot = {
+    filename: 'gargantua_still_frame.jpg',
+    dataUrl: '/assets/aistudio/IMG_2981_506ed799.jpeg',
+    originalDataUrl: '/assets/aistudio/IMG_2981_506ed799.jpeg',
+    width: 1280,
+    height: 720,
+    originalWidth: 1280,
+    originalHeight: 720,
+    sizeBytes: 48920,
+    sharpnessScore: 86.4,
+    isCropped: false,
+    activeRatio: 'original',
+  };
+  const expectedReport = {
+    likelyTitle: 'Interstellar — Gargantua Accretion Disk Still',
+    likelyCreatorOrSource: 'Paramount Pictures / Warner Bros.',
+    confidenceLevel: 'High' as const,
+    executiveSummary: 'IMAX 70mm production still of Gargantua accretion disk.',
+    visibleTextAndLogos: ['IMAX 70MM'],
+    spokenQuotesOrLyrics: [],
+    visualClues: {
+      peopleOrCharacters: ['Joseph Cooper'],
+      locationsOrSettings: ['Gargantua Accretion Disk'],
+      mediaOrGameElements: ['IMAX 70mm Still'],
+    },
+    searchQueriesSuggested: ['Interstellar Gargantua still'],
+    groundedLinks: [
+      {
+        title: 'Wired — Astrophysics of Interstellar Black Hole',
+        uri: 'https://www.wired.com/2014/10/astrophysics-interstellar-black-hole/',
+        domain: 'wired.com',
+      },
+    ],
+    analyzedWithVideoAudio: false,
+    searchMode: 'standard' as const,
+  };
+  const expectedLensMatches = [
+    {
+      url: 'https://www.wired.com/2014/10/astrophysics-interstellar-black-hole/',
+      normalizedUrl: 'wired.com/2014/10/astrophysics-interstellar-black-hole',
+      title: 'Wired — Astrophysics of Interstellar Black Hole',
+      domain: 'wired.com',
+      platform: 'News & Web' as const,
+      thumbnail: '/assets/aistudio/IMG_2981_506ed799.jpeg',
+      hits: 1,
+      totalFrames: 1,
+      matchedTimestamps: ['00:00.0'],
+      matchedFrameIds: ['standalone_image_1'],
+      bestPosition: 1,
+      matchClassification: 'Complete Match' as const,
+      similarityScore: 99,
+    },
+  ];
+  const pastImageTraceItem = {
+    id: 'trace_past_image_gargantua',
+    videoFilename: 'gargantua_still_frame.jpg',
+    searchedAt: '2026-11-28T22:15:00.000Z',
+    frameCount: 1,
+    searchMode: 'standard' as const,
+    mediaType: 'image' as const,
+    videoObjectUrl: '',
+    previewImageUrl: '/assets/aistudio/IMG_2981_506ed799.jpeg',
+    videoDuration: 1,
+    likelyTitle: 'Interstellar — Gargantua Accretion Disk Still',
+    summary: 'IMAX 70mm production still of Gargantua accretion disk.',
+    topLinks: [],
+    geminiReport: expectedReport,
+    lensMatches: expectedLensMatches,
+    standaloneImageSnapshot: savedImageSnapshot,
+  };
+
+  const restoredImageTrace = restorePastTraceResult({
+    item: pastImageTraceItem,
+    currentFrames: sampleFrames,
+  });
+  assert.equal(restoredImageTrace.mediaType, 'image');
+  assert.equal(restoredImageTrace.previewImageUrl, '/assets/aistudio/IMG_2981_506ed799.jpeg');
+  assert.equal(restoredImageTrace.videoObjectUrl, '');
+  assert.equal(restoredImageTrace.restoredFrames.length, 1);
+  assert.equal(
+    restoredImageTrace.restoredFrames[0].dataUrl,
+    '/assets/aistudio/IMG_2981_506ed799.jpeg'
+  );
+  assert.deepEqual(restoredImageTrace.standaloneImageSnapshot, savedImageSnapshot);
+  assert.deepEqual(restoredImageTrace.geminiReport, expectedReport);
+  assert.deepEqual(restoredImageTrace.lensMatches, expectedLensMatches);
+
+  // 9. AI Similarity Score & AI Authenticity Confidence Trend Line Chart across the entire video timeline
+  const similarityTrend = computeAiSimilarityTimelineTrend({
+    frames: sampleFrames,
+    videoDuration: 150.92,
+    referenceFrameId: 'kf_1',
+    confidenceThreshold: 56,
+    sampleSteps: 24,
+  });
+  assert.equal(similarityTrend.totalDurationSeconds, 150.92);
+  assert.equal(similarityTrend.referenceFrameId, 'kf_1');
+  assert.equal(similarityTrend.referenceFrameNumber, 1);
+  assert.equal(similarityTrend.points.length, 4);
+  assert.equal(similarityTrend.points[0].isReferenceFrame, true);
+  assert.equal(similarityTrend.points[0].aiSimilarityScore, 100);
+  assert.equal(similarityTrend.trendCurve.length, 24);
+  assert.ok(similarityTrend.averageSimilarityScore >= 70 && similarityTrend.averageSimilarityScore <= 100);
+  assert.ok(
+    similarityTrend.averageAuthenticityConfidence >= 40 &&
+      similarityTrend.averageAuthenticityConfidence <= 99
+  );
+  assert.ok(similarityTrend.minAuthenticityPoint !== null);
+  assert.ok(similarityTrend.summaryHeadline.includes('Avg AI Similarity'));
+
+  // 10. Real-Time Video Player Anomaly Heatmap Overlay highlights flagged frames and supports direct point-of-concern scrubbing
+  const firstFlaggedTimestamp = firstFlagged ? firstFlagged.timestamp : 48.0;
+  const playerOverlayAtFlagged = computeVideoPlayerAnomalyOverlayState({
+    frames: sampleFrames,
+    currentPlayerTime: firstFlaggedTimestamp,
+    videoDuration: 150.92,
+    confidenceThreshold: 56,
+  });
+  assert.ok(playerOverlayAtFlagged.pointsOfConcern.length >= 1);
+  assert.equal(playerOverlayAtFlagged.isPlayheadInsideAnomalyZone, true);
+  assert.ok(playerOverlayAtFlagged.activePointOfConcern !== null);
+  assert.equal(playerOverlayAtFlagged.activePointOfConcern?.timestamp, firstFlaggedTimestamp);
+  assert.ok(playerOverlayAtFlagged.activePointOfConcern?.spatialZones.length >= 2);
+  assert.ok(playerOverlayAtFlagged.statusBannerText.includes('ACTIVE ANOMALY'));
+
+  const playerOverlayNominal = computeVideoPlayerAnomalyOverlayState({
+    frames: sampleFrames,
+    currentPlayerTime: 2.0,
+    videoDuration: 150.92,
+    confidenceThreshold: 56,
+  });
+  assert.equal(playerOverlayNominal.isPlayheadInsideAnomalyZone, false);
+  assert.equal(playerOverlayNominal.activePointOfConcern, null);
+  assert.ok(playerOverlayNominal.nextPointOfConcern !== null);
+
+  // 11. 'Anomaly Gallery' view filter mode ('flagged_anomalies') filters the filmstrip to ONLY display frames flagged as anomalies
+  const anomalyGalleryFiltered = filterKeyframes(sampleFrames, 'flagged_anomalies', {
+    anomalyConfidenceThreshold: 56,
+  });
+  assert.equal(
+    anomalyGalleryFiltered.length,
+    scanDefaultThreshold.flaggedFramesCount,
+    'Anomaly Gallery filter must return ONLY frames flagged as anomalies'
+  );
+  for (const frame of anomalyGalleryFiltered) {
+    assert.ok(
+      scanDefaultThreshold.flaggedFrameIds.includes(frame.id),
+      `Filtered frame ${frame.id} must be in flaggedFrameIds`
+    );
+  }
+
+  const explicitFlaggedFiltered = filterKeyframes(sampleFrames, 'flagged_anomalies', {
+    flaggedFrameIds: ['kf_2'],
+  });
+  assert.equal(explicitFlaggedFiltered.length, 1);
+  assert.equal(explicitFlaggedFiltered[0].id, 'kf_2');
+
+  // 12. computeLensMatchTypeDistribution computes Complete, Partial, and Edited match distribution for the Recharts donut summary card
+  const sampleDistributionMatches = [
+    {
+      url: 'https://www.youtube.com/watch?v=Wb8Tq_HD4E8',
+      normalizedUrl: 'youtube.com/watch?v=Wb8Tq_HD4E8',
+      title: 'Official Theatrical Trailer (4K Master)',
+      domain: 'youtube.com',
+      platform: 'YouTube' as const,
+      thumbnail: '/sample/frames/doomsday_1.jpg',
+      hits: 6,
+      totalFrames: 6,
+      matchedTimestamps: ['00:28.0', '00:48.0'],
+      matchedFrameIds: ['kf_1', 'kf_2'],
+      bestPosition: 1,
+      matchClassification: 'Complete Match' as const,
+      similarityScore: 99,
+    },
+    {
+      url: 'https://www.marvel.com/movies/avengers-doomsday',
+      normalizedUrl: 'marvel.com/movies/avengers-doomsday',
+      title: 'Official Movie Page & Scene Stills',
+      domain: 'marvel.com',
+      platform: 'News & Web' as const,
+      thumbnail: '/sample/frames/doomsday_2.jpg',
+      hits: 3,
+      totalFrames: 6,
+      matchedTimestamps: ['00:48.0'],
+      matchedFrameIds: ['kf_2'],
+      bestPosition: 2,
+      matchClassification: 'Partial Match' as const,
+      similarityScore: 91,
+    },
+    {
+      url: 'https://www.tiktok.com/@cinema/video/1234',
+      normalizedUrl: 'tiktok.com/@cinema/video/1234',
+      title: 'Vertical 9:16 Remix & Breakdown Cut',
+      domain: 'tiktok.com',
+      platform: 'TikTok / Social' as const,
+      thumbnail: '/sample/frames/doomsday_3.jpg',
+      hits: 2,
+      totalFrames: 6,
+      matchedTimestamps: ['01:05.0'],
+      matchedFrameIds: ['kf_3'],
+      bestPosition: 3,
+      matchClassification: 'Edited / Remixed Version' as const,
+      similarityScore: 84,
+    },
+    {
+      url: 'https://archive.org/details/avengers-doomsday-trailer',
+      normalizedUrl: 'archive.org/details/avengers-doomsday-trailer',
+      title: 'ProRes Master Archive',
+      domain: 'archive.org',
+      platform: 'News & Web' as const,
+      thumbnail: '/sample/frames/doomsday_4.jpg',
+      hits: 6,
+      totalFrames: 6,
+      matchedTimestamps: ['00:28.0', '01:50.0'],
+      matchedFrameIds: ['kf_1', 'kf_4'],
+      bestPosition: 1,
+      matchClassification: 'Complete Match' as const,
+      similarityScore: 97,
+    },
+  ];
+
+  const distSummary = computeLensMatchTypeDistribution(sampleDistributionMatches);
+  assert.equal(distSummary.totalMatches, 4);
+  assert.equal(distSummary.completeCount, 2);
+  assert.equal(distSummary.partialCount, 1);
+  assert.equal(distSummary.editedCount, 1);
+  assert.equal(distSummary.completePercent, 50);
+  assert.equal(distSummary.partialPercent, 25);
+  assert.equal(distSummary.editedPercent, 25);
+  assert.equal(distSummary.dominantType, 'Complete Match');
+  assert.equal(distSummary.slices.length, 3);
+  assert.equal(distSummary.slices[0].shortLabel, 'Complete');
+  assert.equal(distSummary.slices[0].averageSimilarityScore, 98);
+  assert.equal(distSummary.slices[1].shortLabel, 'Partial');
+  assert.equal(distSummary.slices[2].shortLabel, 'Edited');
+});
 
 

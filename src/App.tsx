@@ -28,11 +28,16 @@ import {
   Download,
   HelpCircle,
   FileSpreadsheet,
+  Activity,
+  AlertTriangle,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import {
   AggregatedLensMatch,
   ExponentialBackoffRetryState,
   ExtractedFrame,
+  FilmstripFilterMode,
   ForensicZoomSnapshot,
   FrameCountOption,
   FrameMatchPayload,
@@ -43,6 +48,7 @@ import {
   SearchHistoryItem,
   SearchMode,
   SearchTaskQueueItem,
+  StandaloneImageHistorySnapshot,
   VideoBookmark,
 } from './types/frametrace';
 import {
@@ -55,6 +61,7 @@ import {
   computeGeminiQuotaTelemetry,
   computeMagnifierLensTransform,
   computeMagnifierSnapshotCropRect,
+  computeVideoPlayerAnomalyOverlayState,
   createForensicZoomSnapshot,
   decodeShareableTracePayload,
   deserializeAutoSavedSessionSnapshot,
@@ -71,6 +78,7 @@ import {
   LoadedVideoMetadata,
   normalizeVideoTrimRange,
   resolveBookmarkTooltipPreview,
+  restorePastTraceResult,
   serializeAutoSavedSessionSnapshot,
   sliceVideoBase64ForTrimRange,
   SourceMonitorResolutionMode,
@@ -103,6 +111,8 @@ const LOCAL_STORAGE_BOOKMARKS_KEY = 'frametrace_bookmarks_v1';
 const LOCAL_STORAGE_GEMINI_QUOTA_KEY = 'frametrace_gemini_quota_v1';
 const LOCAL_STORAGE_AUTOSAVE_SESSION_KEY = 'frametrace_autosave_session_v1';
 const LOCAL_STORAGE_AUTOSAVE_ENABLED_KEY = 'frametrace_autosave_enabled_v1';
+const LOCAL_STORAGE_AI_ANOMALY_DETECTION_KEY = 'frametrace_ai_anomaly_detection_v1';
+const LOCAL_STORAGE_AI_ANOMALY_THRESHOLD_KEY = 'frametrace_ai_anomaly_threshold_v1';
 const AUTOSAVE_INTERVAL_MS = 15_000;
 const MAX_GEMINI_BACKOFF_RETRIES = 3;
 
@@ -376,6 +386,34 @@ export default function App() {
   const [settingsInitialTab, setSettingsInitialTab] = useState<'general' | 'devtools'>('general');
   const [showDevTelemetry, setShowDevTelemetry] = useState<boolean>(false);
   const [isCompareMode, setIsCompareMode] = useState<boolean>(false);
+  const [isAnomalyFlaggingEnabled, setIsAnomalyFlaggingEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(LOCAL_STORAGE_AI_ANOMALY_DETECTION_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [anomalyConfidenceThreshold, setAnomalyConfidenceThreshold] = useState<number>(() => {
+    try {
+      const raw = localStorage.getItem(LOCAL_STORAGE_AI_ANOMALY_THRESHOLD_KEY);
+      if (raw !== null) {
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed) && parsed >= 30 && parsed <= 95) {
+          return Math.round(parsed);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 56;
+  });
+  const [isVideoPlayerHeatmapOverlayEnabled, setIsVideoPlayerHeatmapOverlayEnabled] =
+    useState<boolean>(true);
+  const [filmstripFilterMode, setFilmstripFilterMode] = useState<FilmstripFilterMode>('all');
+  const [activeTracePreviewImageUrl, setActiveTracePreviewImageUrl] = useState<string>(
+    '/sample/frames/doomsday_1.jpg'
+  );
+  const [activeTraceMediaType, setActiveTraceMediaType] = useState<'video' | 'image'>('video');
   const [serpApiKey, setSerpApiKey] = useState<string>('');
   const [hasServerSerpApiKey, setHasServerSerpApiKey] = useState<boolean>(false);
   const [hasGeminiKey, setHasGeminiKey] = useState<boolean>(true);
@@ -385,6 +423,15 @@ export default function App() {
     typeof window !== 'undefined' ? window.innerWidth < 1024 : false
   );
   const [activeHistoryId, setActiveHistoryId] = useState<string | null>(null);
+  const [restoredHistoryNotice, setRestoredHistoryNotice] = useState<string | null>(null);
+  const [restoredHistoryTrace, setRestoredHistoryTrace] = useState<{
+    id: string;
+    filename: string;
+    report: GeminiDetectiveReport | null;
+    matches: AggregatedLensMatch[];
+    imageAsset?: StandaloneImageHistorySnapshot;
+    previewImageUrl?: string;
+  } | null>(null);
   const [lastShortcutTriggered, setLastShortcutTriggered] = useState<string | null>(null);
   const [isReadOnlySharedView, setIsReadOnlySharedView] = useState<boolean>(false);
   const [sharedTraceTimestamp, setSharedTraceTimestamp] = useState<string | null>(null);
@@ -667,8 +714,55 @@ export default function App() {
               )
             : [];
           if (validItems.length > 0) {
-            const pruned = enforceHistoryRetentionPolicy(validItems, loadedPolicy);
+            const defaultSampleItem = buildDefaultSampleHistoryItem();
+            const defaultArchivedItem = buildArchivedSecondaryTrace();
+            const hasSecondArchive = validItems.some(
+              (it) => it.id !== 'sample_trace_marvel_doomsday'
+            );
+            const rawItems = hasSecondArchive
+              ? validItems
+              : [...validItems, defaultArchivedItem];
+            const enrichedItems: SearchHistoryItem[] = rawItems.map((it: SearchHistoryItem): SearchHistoryItem => {
+              if (it.id === 'sample_trace_marvel_doomsday') {
+                return {
+                  ...defaultSampleItem,
+                  ...it,
+                  mediaType: it.mediaType || 'video',
+                  videoObjectUrl: it.videoObjectUrl ?? DEFAULT_SAMPLE_VIDEO_URL,
+                  previewImageUrl: it.previewImageUrl || '/sample/frames/doomsday_1.jpg',
+                  videoDuration: it.videoDuration || 150.92,
+                  framesSnapshot:
+                    Array.isArray(it.framesSnapshot) && it.framesSnapshot.length > 0
+                      ? it.framesSnapshot
+                      : defaultSampleItem.framesSnapshot,
+                };
+              }
+              if (it.id === 'sample_trace_interstellar_gargantua_imax') {
+                return {
+                  ...defaultArchivedItem,
+                  ...it,
+                  mediaType: 'image',
+                  videoObjectUrl: '',
+                  previewImageUrl:
+                    it.previewImageUrl || '/assets/aistudio/IMG_2981_506ed799.jpeg',
+                  videoDuration: 1,
+                  standaloneImageSnapshot:
+                    it.standaloneImageSnapshot || defaultArchivedItem.standaloneImageSnapshot,
+                  framesSnapshot:
+                    Array.isArray(it.framesSnapshot) && it.framesSnapshot.length > 0
+                      ? it.framesSnapshot
+                      : defaultArchivedItem.framesSnapshot,
+                  lensMatches:
+                    Array.isArray(it.lensMatches) && it.lensMatches.length > 0
+                      ? it.lensMatches
+                      : defaultArchivedItem.lensMatches,
+                };
+              }
+              return it;
+            });
+            const pruned = enforceHistoryRetentionPolicy(enrichedItems, loadedPolicy);
             setHistory(pruned);
+            setActiveHistoryId(pruned[0]?.id || null);
             localStorage.setItem(LOCAL_STORAGE_HISTORY_KEY, JSON.stringify(pruned));
           } else {
             seedDefaultHistory();
@@ -874,32 +968,351 @@ export default function App() {
     });
   };
 
-  const seedDefaultHistory = () => {
-    const initialItem: SearchHistoryItem = {
-      id: 'sample_trace_marvel_doomsday',
-      videoFilename: DEFAULT_SAMPLE_FILENAME,
-      searchedAt: new Date().toISOString(),
-      frameCount: 4,
-      likelyTitle: INITIAL_SAMPLE_REPORT.likelyTitle,
-      summary: INITIAL_SAMPLE_REPORT.executiveSummary,
+  const handleToggleGlobalAnomalyDetection = (nextVal?: boolean) => {
+    setIsAnomalyFlaggingEnabled((prev) => {
+      const resolved = typeof nextVal === 'boolean' ? nextVal : !prev;
+      try {
+        localStorage.setItem(LOCAL_STORAGE_AI_ANOMALY_DETECTION_KEY, String(resolved));
+      } catch {
+        // ignore storage errors
+      }
+      return resolved;
+    });
+  };
+
+  const handleChangeAnomalyConfidenceThreshold = (nextThreshold: number) => {
+    const clamped = Math.max(30, Math.min(95, Math.round(nextThreshold)));
+    setAnomalyConfidenceThreshold(clamped);
+    try {
+      localStorage.setItem(LOCAL_STORAGE_AI_ANOMALY_THRESHOLD_KEY, String(clamped));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const buildDefaultSampleFramesSnapshot = (): ExtractedFrame[] => [
+    {
+      id: 'frame_sample_1',
+      timestamp: 28.0,
+      formattedTime: '00:28.0',
+      dataUrl: '/sample/frames/doomsday_1.jpg',
+      originalDataUrl: '/sample/frames/doomsday_1.jpg',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 38420,
+      sharpnessScore: 71.4,
+      selected: true,
+      isCropped: false,
+      source: 'auto',
+      label: 'Citadel Approach & Doom Banner',
+    },
+    {
+      id: 'frame_sample_2',
+      timestamp: 48.0,
+      formattedTime: '00:48.0',
+      dataUrl: '/sample/frames/doomsday_5.jpg',
+      originalDataUrl: '/sample/frames/doomsday_5.jpg',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 42150,
+      sharpnessScore: 84.2,
+      selected: true,
+      isCropped: false,
+      source: 'auto',
+      label: 'Doctor Doom Mask Reveal',
+    },
+    {
+      id: 'frame_sample_3',
+      timestamp: 65.0,
+      formattedTime: '01:05.0',
+      dataUrl: '/sample/frames/doomsday_2.jpg',
+      originalDataUrl: '/sample/frames/doomsday_2.jpg',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 39810,
+      sharpnessScore: 76.8,
+      selected: true,
+      isCropped: false,
+      source: 'auto',
+      label: 'Multiverse Rift Over New York',
+    },
+    {
+      id: 'frame_sample_4',
+      timestamp: 86.0,
+      formattedTime: '01:26.0',
+      dataUrl: '/sample/frames/doomsday_6.jpg',
+      originalDataUrl: '/sample/frames/doomsday_6.jpg',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 44120,
+      sharpnessScore: 91.5,
+      selected: true,
+      isCropped: false,
+      source: 'auto',
+      label: 'Latverian Monolith Core Surge',
+    },
+    {
+      id: 'frame_sample_5',
+      timestamp: 110.0,
+      formattedTime: '01:50.0',
+      dataUrl: '/sample/frames/doomsday_3.jpg',
+      originalDataUrl: '/sample/frames/doomsday_3.jpg',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 40590,
+      sharpnessScore: 79.1,
+      selected: true,
+      isCropped: false,
+      source: 'auto',
+      label: 'X-Mansion Incursion Sequence',
+    },
+    {
+      id: 'frame_sample_6',
+      timestamp: 138.0,
+      formattedTime: '02:18.0',
+      dataUrl: '/sample/frames/doomsday_4.jpg',
+      originalDataUrl: '/sample/frames/doomsday_4.jpg',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 37200,
+      sharpnessScore: 73.6,
+      selected: true,
+      isCropped: false,
+      source: 'auto',
+      label: 'Avengers: Doomsday Title Card',
+    },
+  ];
+
+  const buildArchivedSecondaryTrace = (): SearchHistoryItem => {
+    const archivedFrames: ExtractedFrame[] = [
+      {
+        id: 'frame_gargantua_1',
+        timestamp: 14.0,
+        formattedTime: '00:14.0',
+        dataUrl: '/assets/aistudio/gargantua_accretion_horizon.jpg',
+        originalDataUrl: '/assets/aistudio/gargantua_accretion_horizon.jpg',
+        width: 1280,
+        height: 720,
+        originalWidth: 1280,
+        originalHeight: 720,
+        sizeBytes: 48920,
+        sharpnessScore: 91.4,
+        selected: true,
+        isCropped: false,
+        source: 'auto',
+        label: 'Gargantua Accretion Disk Horizon',
+      },
+      {
+        id: 'frame_gargantua_2',
+        timestamp: 36.0,
+        formattedTime: '00:36.0',
+        dataUrl: '/assets/aistudio/endurance_photon_slingshot.jpg',
+        originalDataUrl: '/assets/aistudio/endurance_photon_slingshot.jpg',
+        width: 1280,
+        height: 720,
+        originalWidth: 1280,
+        originalHeight: 720,
+        sizeBytes: 51240,
+        sharpnessScore: 89.2,
+        selected: true,
+        isCropped: false,
+        source: 'auto',
+        label: 'Endurance Ranger Gravitational Slingshot',
+      },
+    ];
+
+    const archivedReport: GeminiDetectiveReport = {
+      likelyTitle:
+        'Interstellar (2014) — Gargantua Black Hole Accretion Disk IMAX 70mm Sequence',
+      likelyCreatorOrSource:
+        'Paramount Pictures / Warner Bros. · Directed by Christopher Nolan (VFX by DNEG & Kip Thorne)',
+      confidenceLevel: 'High',
+      executiveSummary:
+        'Forensic keyframe analysis identifies the relativistic gravitational lensing accretion disk of the supermassive black hole Gargantua from Christopher Nolan\'s "Interstellar" (2014), rendered via the Double Negative Gravitational Renderer (DNGR) on 15-perf 65mm IMAX film.',
+      visibleTextAndLogos: ['PARAMOUNT PICTURES', 'IMAX 70MM · ENDURANCE TELEMETRY'],
+      spokenQuotesOrLyrics: [
+        'Do not go gentle into that good night.',
+        'Newton\'s third law — you have to leave something behind.',
+      ],
+      visualClues: {
+        peopleOrCharacters: ['Joseph Cooper (Matthew McConaughey)', 'Amelia Brand (Anne Hathaway)'],
+        locationsOrSettings: ['Gargantua Accretion Disk & Event Horizon Orbit'],
+        mediaOrGameElements: ['IMAX 70mm 1.43:1 / 2.39:1 Anamorphic Theatrical Master'],
+      },
+      searchQueriesSuggested: [
+        'Interstellar Gargantua black hole official IMAX 70mm clip',
+        'Kip Thorne DNEG gravitational lensing Interstellar VFX breakdown',
+      ],
+      groundedLinks: [
+        {
+          title: 'Wired — How Building a Black Hole for Interstellar Led to a Scientific Discovery',
+          uri: 'https://www.wired.com/2014/10/astrophysics-interstellar-black-hole/',
+          domain: 'wired.com',
+        },
+        {
+          title: 'Classical and Quantum Gravity — Gravitational Lensing by Spinning Black Holes in Interstellar',
+          uri: 'https://iopscience.iop.org/article/10.1088/0264-9381/32/6/065001',
+          domain: 'iopscience.iop.org',
+        },
+      ],
+      analyzedWithVideoAudio: true,
+      searchMode: 'deepsearch',
+      authenticityAssessment:
+        'Verified authentic physically simulated DNGR ray-traced IMAX 70mm theatrical master with zero deepfake or synthetic face-swap manipulation.',
+      deepSearchMetrics: {
+        totalFramesScanned: 2880,
+        timelineCoverage: 'Full Timeline (1%–99%)',
+        sceneTransitionsDetected: 5,
+        authenticityScore: 99,
+        processingTimeMs: 580,
+        completeMatchesFound: 2,
+        partialMatchesFound: 1,
+        editedVersionsFound: 1,
+      },
+    };
+
+    const archivedMatches = synthesizeVisualMatchesFromGeminiReport(
+      archivedReport,
+      archivedFrames
+    );
+
+    const standaloneImageSnapshot: StandaloneImageHistorySnapshot = {
+      filename: 'gargantua_accretion_disk_imax_70mm.jpeg',
+      dataUrl: '/assets/aistudio/gargantua_accretion_horizon.jpg',
+      originalDataUrl: '/assets/aistudio/gargantua_accretion_horizon.jpg',
+      width: 1280,
+      height: 720,
+      originalWidth: 1280,
+      originalHeight: 720,
+      sizeBytes: 48920,
+      sharpnessScore: 91.4,
+      isCropped: false,
+      activeRatio: 'original',
+    };
+
+    return {
+      id: 'sample_trace_interstellar_gargantua_imax',
+      videoFilename: 'gargantua_accretion_disk_imax_70mm.jpeg',
+      searchedAt: new Date(Date.now() - 18 * 60 * 1000).toISOString(),
+      frameCount: 1,
+      searchMode: 'standard',
+      mediaType: 'image',
+      videoObjectUrl: '',
+      previewImageUrl: '/assets/aistudio/gargantua_accretion_horizon.jpg',
+      videoDuration: 1,
+      likelyTitle: archivedReport.likelyTitle,
+      summary: archivedReport.executiveSummary,
       topLinks: [
         {
-          title: 'Avengers: Doomsday — Official Marvel Studios Movie Page',
-          url: 'https://www.marvel.com/movies/avengers-doomsday',
+          title: 'Wired — Astrophysics of Interstellar\'s Gargantua Black Hole',
+          url: 'https://www.wired.com/2014/10/astrophysics-interstellar-black-hole/',
           sourceType: 'Gemini Grounded',
         },
         {
-          title: 'Marvel Studios\' Avengers: Doomsday | Official Trailer on YouTube',
-          url: 'https://www.youtube.com/watch?v=Wb8Tq_HD4E8',
+          title: 'IOPscience — Gravitational Lensing in Interstellar (Kip Thorne & DNEG)',
+          url: 'https://iopscience.iop.org/article/10.1088/0264-9381/32/6/065001',
           sourceType: 'Google Lens',
-          matchBadge: '4/4 frames',
+          matchBadge: '1/1 frame',
         },
       ],
-      geminiReport: INITIAL_SAMPLE_REPORT,
-      lensMatches: INITIAL_SAMPLE_LENS_MATCHES,
+      geminiReport: archivedReport,
+      lensMatches: archivedMatches,
+      framesSnapshot: [archivedFrames[0]],
+      standaloneImageSnapshot,
     };
-    setHistory([initialItem]);
+  };
+
+  const buildDefaultSampleHistoryItem = (): SearchHistoryItem => ({
+    id: 'sample_trace_marvel_doomsday',
+    videoFilename: DEFAULT_SAMPLE_FILENAME,
+    searchedAt: new Date().toISOString(),
+    frameCount: 6,
+    searchMode: 'deepsearch',
+    mediaType: 'video',
+    videoObjectUrl: DEFAULT_SAMPLE_VIDEO_URL,
+    previewImageUrl: '/sample/frames/doomsday_1.jpg',
+    videoDuration: 150.92,
+    likelyTitle: INITIAL_SAMPLE_REPORT.likelyTitle,
+    summary: INITIAL_SAMPLE_REPORT.executiveSummary,
+    topLinks: [
+      {
+        title: 'Avengers: Doomsday — Official Marvel Studios Movie Page',
+        url: 'https://www.marvel.com/movies/avengers-doomsday',
+        sourceType: 'Gemini Grounded',
+      },
+      {
+        title: 'Marvel Studios\' Avengers: Doomsday | Official Trailer on YouTube',
+        url: 'https://www.youtube.com/watch?v=Wb8Tq_HD4E8',
+        sourceType: 'Google Lens',
+        matchBadge: '6/6 frames',
+      },
+    ],
+    geminiReport: INITIAL_SAMPLE_REPORT,
+    lensMatches: INITIAL_SAMPLE_LENS_MATCHES,
+    framesSnapshot: buildDefaultSampleFramesSnapshot(),
+  });
+
+  const seedDefaultHistory = () => {
+    const initialItem = buildDefaultSampleHistoryItem();
+    const archivedItem = buildArchivedSecondaryTrace();
+    setHistory([initialItem, archivedItem]);
     setActiveHistoryId(initialItem.id);
+  };
+
+  const handleSelectHistoryItem = (item: SearchHistoryItem) => {
+    const restored = restorePastTraceResult({
+      item,
+      currentFrames: frames,
+    });
+
+    setActiveHistoryId(restored.activeHistoryId);
+    setVideoFilename(restored.videoFilename);
+    setVideoObjectUrl(restored.videoObjectUrl || null);
+    setVideoDuration(restored.videoDuration);
+    setActiveTracePreviewImageUrl(restored.previewImageUrl);
+    setActiveTraceMediaType(restored.mediaType);
+    setSearchMode(restored.searchMode);
+    setGeminiError(null);
+    setLensError(null);
+    setGeminiReport(restored.geminiReport);
+    setLensMatches(restored.lensMatches);
+    if (Array.isArray(restored.restoredFrames) && restored.restoredFrames.length > 0) {
+      setFrames(restored.restoredFrames);
+      setCurrentPlayerTime(restored.restoredFrames[0].timestamp || 0);
+    }
+    setRestoredHistoryTrace({
+      id: `${item.id}_${Date.now()}`,
+      filename: restored.videoFilename,
+      report: restored.geminiReport,
+      matches: restored.lensMatches,
+      imageAsset: restored.standaloneImageSnapshot,
+      previewImageUrl: restored.previewImageUrl,
+    });
+    setRestoredHistoryNotice(restored.bannerText);
+    if (studioWorkstationMode === 'image' && restored.mediaType === 'video') {
+      setStudioWorkstationMode('dual');
+    } else if (studioWorkstationMode === 'video' && restored.mediaType === 'image') {
+      setStudioWorkstationMode('dual');
+    }
+    window.setTimeout(() => {
+      const targetId =
+        restored.mediaType === 'image' ? 'reverse-image-search' : 'results-dashboard';
+      const targetEl =
+        document.getElementById(targetId) || document.getElementById('results-dashboard');
+      targetEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 40);
   };
 
   const handleSaveSerpApiKey = (newKey: string) => {
@@ -920,7 +1333,15 @@ export default function App() {
     filename: string,
     frameCnt: number,
     gReport: GeminiDetectiveReport | null,
-    lMatches: AggregatedLensMatch[]
+    lMatches: AggregatedLensMatch[],
+    snapshotFrames?: ExtractedFrame[],
+    options?: {
+      mediaType?: 'video' | 'image';
+      videoObjectUrl?: string | null;
+      previewImageUrl?: string;
+      videoDuration?: number;
+      standaloneImageSnapshot?: StandaloneImageHistorySnapshot;
+    }
   ) => {
     const topLinks: SearchHistoryItem['topLinks'] = [];
     if (gReport) {
@@ -941,11 +1362,36 @@ export default function App() {
       });
     }
 
+    const effectiveFrames =
+      Array.isArray(snapshotFrames) && snapshotFrames.length > 0
+        ? snapshotFrames
+        : frames;
+    const resolvedMediaType =
+      options?.mediaType ||
+      (options?.standaloneImageSnapshot ? 'image' : 'video');
+    const resolvedPreviewUrl =
+      options?.previewImageUrl ||
+      options?.standaloneImageSnapshot?.dataUrl ||
+      effectiveFrames[0]?.dataUrl ||
+      lMatches[0]?.thumbnail ||
+      '/sample/frames/doomsday_1.jpg';
+    const resolvedVideoObjectUrl =
+      options?.videoObjectUrl !== undefined
+        ? options.videoObjectUrl || ''
+        : resolvedMediaType === 'image'
+        ? ''
+        : videoObjectUrl || '';
+
     const newItem: SearchHistoryItem = {
       id: `trace_${Date.now()}`,
       videoFilename: filename,
       searchedAt: new Date().toISOString(),
       frameCount: frameCnt,
+      searchMode,
+      mediaType: resolvedMediaType,
+      videoObjectUrl: resolvedVideoObjectUrl,
+      previewImageUrl: resolvedPreviewUrl,
+      videoDuration: options?.videoDuration || videoDuration,
       likelyTitle:
         gReport?.likelyTitle ||
         (lMatches[0] ? lMatches[0].title : `Visual Trace (${filename})`),
@@ -955,6 +1401,8 @@ export default function App() {
       topLinks,
       geminiReport: gReport,
       lensMatches: lMatches,
+      framesSnapshot: effectiveFrames,
+      standaloneImageSnapshot: options?.standaloneImageSnapshot,
     };
 
     setHistory((prev) => {
@@ -972,6 +1420,9 @@ export default function App() {
       return updated;
     });
     setActiveHistoryId(newItem.id);
+    setActiveTracePreviewImageUrl(resolvedPreviewUrl);
+    setActiveTraceMediaType(resolvedMediaType);
+    setRestoredHistoryNotice(null);
   };
 
   const handleVideoFileSelected = async (file: File) => {
@@ -1908,7 +2359,14 @@ export default function App() {
           taskFilename,
           taskFrames.length,
           nextGeminiReport || geminiReport,
-          nextLensMatches
+          nextLensMatches,
+          taskFrames,
+          {
+            mediaType: 'video',
+            videoObjectUrl,
+            previewImageUrl: taskFrames[0]?.dataUrl,
+            videoDuration,
+          }
         );
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : 'Unexpected network error during search.';
@@ -2296,6 +2754,35 @@ export default function App() {
   };
 
   const isMagnifierActive = isMagnifierKeyHeld || isMagnifierPinned;
+  const videoPlayerAnomalyOverlay = computeVideoPlayerAnomalyOverlayState({
+    frames,
+    currentPlayerTime,
+    videoDuration,
+    geminiReport,
+    lensMatches,
+    confidenceThreshold: anomalyConfidenceThreshold,
+  });
+
+  const handleJumpToTimestamp = (targetTs: number, frameId?: string) => {
+    const clamped = Math.max(0, Math.min(videoDuration, targetTs));
+    setCurrentPlayerTime(clamped);
+    if (videoRef.current) {
+      videoRef.current.currentTime = clamped;
+    }
+    if (frameId) {
+      setHighlightedKeyframeId(frameId);
+    } else {
+      const snap = findNearestKeyframeForScrubber({
+        targetTimestamp: clamped,
+        frames,
+        snapEnabled: true,
+      });
+      if (snap.nearestFrame) {
+        setHighlightedKeyframeId(snap.nearestFrame.id);
+      }
+    }
+  };
+
   const magnifierTransform = computeMagnifierLensTransform({
     normX: magnifierPointer.normX,
     normY: magnifierPointer.normY,
@@ -2591,15 +3078,11 @@ export default function App() {
           history={history}
           isCollapsed={isSidebarCollapsed}
           onToggleCollapse={() => setIsSidebarCollapsed((prev) => !prev)}
-          onSelectHistoryItem={(item) => {
-            setActiveHistoryId(item.id);
-            setVideoFilename(item.videoFilename);
-            if (item.geminiReport) setGeminiReport(item.geminiReport);
-            if (item.lensMatches) setLensMatches(item.lensMatches);
-          }}
+          onSelectHistoryItem={handleSelectHistoryItem}
           onClearHistory={() => {
             setHistory([]);
             setActiveHistoryId(null);
+            setRestoredHistoryNotice(null);
             try {
               localStorage.removeItem(LOCAL_STORAGE_HISTORY_KEY);
             } catch {
@@ -2833,16 +3316,49 @@ export default function App() {
             <ReverseImageSearchPanel
               serpApiKey={serpApiKey}
               videoFrames={frames}
+              restoredHistoryTrace={restoredHistoryTrace}
               onOpenSettings={() => {
                 setSettingsInitialTab('general');
                 setIsSettingsOpen(true);
               }}
-              onRecordHistoryTrace={(imgName, gReport, lMatches) => {
+              onRecordHistoryTrace={(imgName, gReport, lMatches, imgSnapshot) => {
                 if (gReport) setGeminiReport(gReport);
                 if (Array.isArray(lMatches) && lMatches.length > 0) {
                   setLensMatches(lMatches);
                 }
-                saveInvestigationToHistory(imgName, 1, gReport, lMatches);
+                const singleImageFrames: ExtractedFrame[] = imgSnapshot
+                  ? [
+                      {
+                        id: 'standalone_image_1',
+                        timestamp: 0,
+                        formattedTime: '00:00.0',
+                        dataUrl: imgSnapshot.dataUrl,
+                        originalDataUrl: imgSnapshot.originalDataUrl || imgSnapshot.dataUrl,
+                        width: imgSnapshot.width,
+                        height: imgSnapshot.height,
+                        originalWidth: imgSnapshot.originalWidth,
+                        originalHeight: imgSnapshot.originalHeight,
+                        sizeBytes: imgSnapshot.sizeBytes,
+                        sharpnessScore: imgSnapshot.sharpnessScore,
+                        selected: true,
+                        isCropped: imgSnapshot.isCropped,
+                        source: 'manual',
+                        label: imgName,
+                      },
+                    ]
+                  : frames;
+                setVideoFilename(imgName);
+                setVideoObjectUrl(null);
+                if (imgSnapshot) {
+                  setFrames(singleImageFrames);
+                }
+                saveInvestigationToHistory(imgName, 1, gReport, lMatches, singleImageFrames, {
+                  mediaType: 'image',
+                  videoObjectUrl: '',
+                  previewImageUrl: imgSnapshot?.dataUrl,
+                  videoDuration: 1,
+                  standaloneImageSnapshot: imgSnapshot,
+                });
               }}
             />
           )}
@@ -2958,6 +3474,26 @@ export default function App() {
                       {isTrimEnabled
                         ? `Trim Video (${formatTimestamp(trimStartTime)}–${formatTimestamp(trimEndTime)})`
                         : 'Trim Video'}
+                    </span>
+                  </button>
+
+                  {/* Real-Time Video Player Anomaly Heatmap Overlay Toggle Button */}
+                  <button
+                    type="button"
+                    data-testid="source-monitor-anomaly-heatmap-overlay-toggle"
+                    aria-pressed={isVideoPlayerHeatmapOverlayEnabled}
+                    onClick={() => setIsVideoPlayerHeatmapOverlayEnabled((prev) => !prev)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-mono border transition-colors whitespace-nowrap cursor-pointer ${
+                      isVideoPlayerHeatmapOverlayEnabled
+                        ? 'bg-rose-500/20 border-rose-500/70 text-rose-200 font-semibold shadow-[0_0_12px_rgba(244,63,94,0.22)]'
+                        : 'bg-[#1A1917] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
+                    }`}
+                  >
+                    <Activity className="w-3 h-3 text-rose-400 shrink-0" />
+                    <span>
+                      {isVideoPlayerHeatmapOverlayEnabled
+                        ? `Anomaly Heatmap Overlay (${videoPlayerAnomalyOverlay.pointsOfConcern.length} Flagged)`
+                        : 'Anomaly Heatmap Overlay'}
                     </span>
                   </button>
                 </div>
@@ -3162,6 +3698,94 @@ export default function App() {
                   )}
                 </div>
 
+                {/* Real-Time Video Player Anomaly Heatmap Overlay (Spatial Frame Highlights + Live HUD + Direct Point-of-Concern Scrubbing) */}
+                {isVideoPlayerHeatmapOverlayEnabled && (
+                  <div
+                    data-testid="video-player-anomaly-heatmap-overlay"
+                    data-active-anomaly={
+                      videoPlayerAnomalyOverlay.isPlayheadInsideAnomalyZone ? 'true' : 'false'
+                    }
+                    className="absolute inset-0 z-20 pointer-events-none flex flex-col justify-between"
+                  >
+                    {/* Live Spatial Thermal Heatmap Regions when Playhead is on or near a Flagged Anomaly Keyframe */}
+                    {videoPlayerAnomalyOverlay.activePointOfConcern && (
+                      <div
+                        data-testid="video-player-spatial-anomaly-zones"
+                        className="absolute inset-0 pointer-events-none overflow-hidden"
+                      >
+                        <div className="absolute inset-0 border-2 border-rose-500/75 shadow-[inset_0_0_36px_rgba(244,63,94,0.38)]" />
+                        {videoPlayerAnomalyOverlay.activePointOfConcern.spatialZones.map(
+                          (zone, zIdx) => (
+                            <div
+                              key={zone.id}
+                              data-testid={`video-player-spatial-zone-${zIdx}`}
+                              style={{
+                                left: `${zone.xPercent}%`,
+                                top: `${zone.yPercent}%`,
+                                width: `${zone.widthPercent}%`,
+                                height: `${zone.heightPercent}%`,
+                                background:
+                                  'radial-gradient(circle, rgba(244,63,94,0.38) 0%, rgba(245,158,11,0.22) 52%, rgba(244,63,94,0) 78%)',
+                              }}
+                              className="absolute rounded-lg border border-rose-400/75 flex items-start justify-start p-1.5"
+                            >
+                              <span className="px-1.5 py-0.5 rounded bg-[#141311]/90 border border-rose-400/70 text-[9px] font-mono font-bold text-rose-200 shadow">
+                                {zone.label} · {zone.intensityScore}%
+                              </span>
+                            </div>
+                          )
+                        )}
+                      </div>
+                    )}
+
+                    {/* Top-Right Real-Time Anomaly Telemetry HUD Badge on Video Player */}
+                    <div className="flex justify-end p-3">
+                      <div
+                        data-testid="video-player-active-anomaly-hud"
+                        className={`pointer-events-auto flex items-center gap-2 px-2.5 py-1 rounded border backdrop-blur-xs text-[11px] font-mono shadow-lg transition-colors ${
+                          videoPlayerAnomalyOverlay.activePointOfConcern
+                            ? 'bg-rose-950/90 border-rose-400 text-rose-100'
+                            : 'bg-[#141311]/88 border-[#3E3B36] text-[#ECEAE4]'
+                        }`}
+                      >
+                        {videoPlayerAnomalyOverlay.activePointOfConcern ? (
+                          <>
+                            <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0 animate-pulse" />
+                            <span className="font-bold text-rose-200">
+                              FLAGGED ANOMALY · FRAME #
+                              {String(
+                                videoPlayerAnomalyOverlay.activePointOfConcern.frameNumber
+                              ).padStart(2, '0')}
+                            </span>
+                            <span className="text-rose-300/70">·</span>
+                            <span>
+                              {videoPlayerAnomalyOverlay.activePointOfConcern.anomalyCategory} (
+                              {
+                                videoPlayerAnomalyOverlay.activePointOfConcern
+                                  .combinedAnomalyRiskScore
+                              }
+                              % Risk)
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <Activity className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                            <span className="text-emerald-300 font-semibold">
+                              LIVE AUTHENTICITY:{' '}
+                              {videoPlayerAnomalyOverlay.liveAuthenticityConfidenceAtPlayhead}%
+                            </span>
+                            <span className="text-[#6E6A63]">·</span>
+                            <span className="text-[#A6A29A]">
+                              {videoPlayerAnomalyOverlay.pointsOfConcern.length} Flagged Point
+                              {videoPlayerAnomalyOverlay.pointsOfConcern.length === 1 ? '' : 's'}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {/* Real-Time Magnifying Glass Loupe Overlay (activated when holding 'Z' or toggled) */}
                 {isMagnifierActive && (
                   <div
@@ -3341,14 +3965,17 @@ export default function App() {
                   />
                 ) : (
                   <div className="relative aspect-video max-h-[340px] w-full bg-black flex flex-col justify-between overflow-hidden">
-                    {frames[0] && (
+                    {(frames[0] || activeTracePreviewImageUrl) && (
                       <img
                         src={
                           frames.find(
                             (f) => Math.abs(f.timestamp - currentPlayerTime) < 2.5
-                          )?.dataUrl || frames[0].dataUrl
+                          )?.dataUrl ||
+                          frames[0]?.dataUrl ||
+                          activeTracePreviewImageUrl
                         }
-                        alt="Active scrubber preview frame"
+                        alt={`Active preview for ${videoFilename}`}
+                        data-testid="source-monitor-restored-media-preview"
                         referrerPolicy="no-referrer"
                         style={{ filter: getHighContrastVideoFilter(isHighContrast) }}
                         className="w-full h-full object-contain transition-[filter] duration-150"
@@ -3357,6 +3984,156 @@ export default function App() {
                   </div>
                 )}
               </motion.div>
+
+              {/* Real-Time Video Player Anomaly Heatmap Scrub & Jump-to-Concern Bar */}
+              {isVideoPlayerHeatmapOverlayEnabled && (
+                <div
+                  data-testid="video-player-points-of-concern-bar"
+                  className="px-5 py-2.5 bg-[#151213] border-t border-rose-500/35 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-rose-300 font-bold">
+                        <Activity className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                        <span>
+                          REAL-TIME PLAYER ANOMALY HEATMAP OVERLAY (
+                          {videoPlayerAnomalyOverlay.pointsOfConcern.length} POINTS OF CONCERN)
+                        </span>
+                      </span>
+                      <span className="text-[#A6A29A] text-[10px]">
+                        {videoPlayerAnomalyOverlay.statusBannerText}
+                      </span>
+                    </div>
+
+                    {/* Prev / Next Point of Concern Instant Jump Controls */}
+                    {videoPlayerAnomalyOverlay.pointsOfConcern.length > 0 && (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-testid="video-player-prev-anomaly-btn"
+                          onClick={() => {
+                            if (videoPlayerAnomalyOverlay.previousPointOfConcern) {
+                              handleJumpToTimestamp(
+                                videoPlayerAnomalyOverlay.previousPointOfConcern.timestamp,
+                                videoPlayerAnomalyOverlay.previousPointOfConcern.frameId
+                              );
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#1F1A1B] hover:bg-rose-500/25 border border-rose-500/40 text-rose-200 text-[10px] font-mono cursor-pointer transition-colors"
+                        >
+                          <ChevronLeft className="w-3 h-3" />
+                          <span>Prev Concern</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="video-player-next-anomaly-btn"
+                          onClick={() => {
+                            if (videoPlayerAnomalyOverlay.nextPointOfConcern) {
+                              handleJumpToTimestamp(
+                                videoPlayerAnomalyOverlay.nextPointOfConcern.timestamp,
+                                videoPlayerAnomalyOverlay.nextPointOfConcern.frameId
+                              );
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500 hover:bg-rose-400 text-[#141311] text-[10px] font-mono font-bold cursor-pointer transition-colors"
+                        >
+                          <span>Next Concern</span>
+                          <ChevronRight className="w-3 h-3" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Interactive Full-Duration Thermal Anomaly Scrub Track Overlaid on Player Timeline */}
+                  <div
+                    data-testid="video-player-anomaly-scrub-track"
+                    onClick={(e) => {
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      if (rect.width > 0) {
+                        const ratio = Math.max(
+                          0,
+                          Math.min(1, (e.clientX - rect.left) / rect.width)
+                        );
+                        handleJumpToTimestamp(Number((ratio * videoDuration).toFixed(2)));
+                      }
+                    }}
+                    className="relative h-5 w-full rounded bg-[#1A1917] border border-[#312F2B] overflow-hidden cursor-pointer"
+                  >
+                    {/* Flagged Point-of-Concern Thermal Hotspot Zones */}
+                    {videoPlayerAnomalyOverlay.pointsOfConcern.map((poc, idx) => {
+                      const isCurrent =
+                        videoPlayerAnomalyOverlay.activePointOfConcern?.id === poc.id;
+                      return (
+                        <button
+                          key={poc.id}
+                          type="button"
+                          data-testid={`video-player-anomaly-zone-marker-${idx}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleJumpToTimestamp(poc.timestamp, poc.frameId);
+                          }}
+                          style={{
+                            left: `${poc.leftPercent}%`,
+                            width: `${poc.widthPercent}%`,
+                          }}
+                          title={`Jump to Anomaly Frame #${String(poc.frameNumber).padStart(
+                            2,
+                            '0'
+                          )} @ TC ${poc.formattedTime} (${poc.combinedAnomalyRiskScore}% risk — ${
+                            poc.anomalyCategory
+                          })`}
+                          className={`absolute top-0 bottom-0 transition-all cursor-pointer ${
+                            isCurrent
+                              ? 'bg-rose-500/85 border-x-2 border-white shadow-[0_0_12px_rgba(244,63,94,0.9)]'
+                              : 'bg-gradient-to-r from-rose-600/45 via-rose-500/75 to-amber-400/55 hover:brightness-125 border-x border-rose-400/80'
+                          }`}
+                        />
+                      );
+                    })}
+
+                    {/* Live Playhead Cursor on Anomaly Heatmap Scrub Bar */}
+                    <div
+                      data-testid="video-player-anomaly-playhead"
+                      style={{
+                        left: `${Math.max(
+                          0,
+                          Math.min(100, (currentPlayerTime / Math.max(1, videoDuration)) * 100)
+                        )}%`,
+                      }}
+                      className="absolute top-0 bottom-0 w-0.5 bg-white shadow-[0_0_6px_#fff] pointer-events-none z-10"
+                    />
+                  </div>
+
+                  {/* Direct Jump Pill Buttons for All Flagged Points of Concern */}
+                  {videoPlayerAnomalyOverlay.pointsOfConcern.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      {videoPlayerAnomalyOverlay.pointsOfConcern.map((poc, idx) => {
+                        const isActive =
+                          videoPlayerAnomalyOverlay.activePointOfConcern?.id === poc.id;
+                        return (
+                          <button
+                            key={poc.id}
+                            type="button"
+                            data-testid={`video-player-jump-anomaly-btn-${idx}`}
+                            onClick={() => handleJumpToTimestamp(poc.timestamp, poc.frameId)}
+                            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-mono border transition-all cursor-pointer ${
+                              isActive
+                                ? 'bg-rose-500 text-[#141311] border-rose-300 font-bold shadow-[0_0_10px_rgba(244,63,94,0.65)]'
+                                : 'bg-[#1F181A] hover:bg-rose-500/25 border-rose-500/50 text-rose-200'
+                            }`}
+                          >
+                            <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                            <span>
+                              Jump Frame #{String(poc.frameNumber).padStart(2, '0')} · TC{' '}
+                              {poc.formattedTime} ({poc.combinedAnomalyRiskScore}% Risk)
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Persistent Saved Forensic Zoom Snapshots Strip below Source Monitor Viewport */}
               {frames.some((f) => Array.isArray(f.zoomSnapshots) && f.zoomSnapshots.length > 0) && (
@@ -4388,6 +5165,11 @@ export default function App() {
             onToggleCompareMode={() => setIsCompareMode((prev) => !prev)}
             showDevTelemetry={showDevTelemetry}
             highlightedFrameId={activeHighlightedFrameId}
+            isAnomalyFlaggingEnabled={isAnomalyFlaggingEnabled}
+            onToggleAnomalyFlagging={handleToggleGlobalAnomalyDetection}
+            anomalyConfidenceThreshold={anomalyConfidenceThreshold}
+            filterMode={filmstripFilterMode}
+            onChangeFilterMode={setFilmstripFilterMode}
             onSeekToTimestamp={(ts) => {
               setCurrentPlayerTime(ts);
               if (videoRef.current) {
@@ -4451,6 +5233,17 @@ export default function App() {
             onClearQueue={handleClearSearchQueue}
             onEnqueueCurrentSelection={handleRunSearchPipeline}
             onResetQuotaCounters={handleResetQuotaCounters}
+            isAnomalyFlaggingEnabled={isAnomalyFlaggingEnabled}
+            onToggleAnomalyFlagging={handleToggleGlobalAnomalyDetection}
+            anomalyConfidenceThreshold={anomalyConfidenceThreshold}
+            onChangeAnomalyConfidenceThreshold={handleChangeAnomalyConfidenceThreshold}
+            filmstripFilterMode={filmstripFilterMode}
+            onChangeFilmstripFilterMode={setFilmstripFilterMode}
+            restoredHistoryNotice={restoredHistoryNotice}
+            onDismissRestoredHistoryNotice={() => setRestoredHistoryNotice(null)}
+            activeTracePreviewImageUrl={activeTracePreviewImageUrl}
+            activeTraceMediaType={activeTraceMediaType}
+            currentPlayerTime={currentPlayerTime}
           />
           </div>
 
@@ -4459,16 +5252,49 @@ export default function App() {
             <ReverseImageSearchPanel
               serpApiKey={serpApiKey}
               videoFrames={frames}
+              restoredHistoryTrace={restoredHistoryTrace}
               onOpenSettings={() => {
                 setSettingsInitialTab('general');
                 setIsSettingsOpen(true);
               }}
-              onRecordHistoryTrace={(imgName, gReport, lMatches) => {
+              onRecordHistoryTrace={(imgName, gReport, lMatches, imgSnapshot) => {
                 if (gReport) setGeminiReport(gReport);
                 if (Array.isArray(lMatches) && lMatches.length > 0) {
                   setLensMatches(lMatches);
                 }
-                saveInvestigationToHistory(imgName, 1, gReport, lMatches);
+                const singleImageFrames: ExtractedFrame[] = imgSnapshot
+                  ? [
+                      {
+                        id: 'standalone_image_1',
+                        timestamp: 0,
+                        formattedTime: '00:00.0',
+                        dataUrl: imgSnapshot.dataUrl,
+                        originalDataUrl: imgSnapshot.originalDataUrl || imgSnapshot.dataUrl,
+                        width: imgSnapshot.width,
+                        height: imgSnapshot.height,
+                        originalWidth: imgSnapshot.originalWidth,
+                        originalHeight: imgSnapshot.originalHeight,
+                        sizeBytes: imgSnapshot.sizeBytes,
+                        sharpnessScore: imgSnapshot.sharpnessScore,
+                        selected: true,
+                        isCropped: imgSnapshot.isCropped,
+                        source: 'manual',
+                        label: imgName,
+                      },
+                    ]
+                  : frames;
+                setVideoFilename(imgName);
+                setVideoObjectUrl(null);
+                if (imgSnapshot) {
+                  setFrames(singleImageFrames);
+                }
+                saveInvestigationToHistory(imgName, 1, gReport, lMatches, singleImageFrames, {
+                  mediaType: 'image',
+                  videoObjectUrl: '',
+                  previewImageUrl: imgSnapshot?.dataUrl,
+                  videoDuration: 1,
+                  standaloneImageSnapshot: imgSnapshot,
+                });
               }}
             />
           )}
@@ -4567,6 +5393,8 @@ export default function App() {
         lastAutoSavedAt={lastAutoSavedAt}
         onManualAutoSaveNow={handleManualAutoSaveNow}
         onClearAutoSavedSession={handleClearAutoSavedSession}
+        isAnomalyFlaggingEnabled={isAnomalyFlaggingEnabled}
+        onToggleAnomalyFlagging={() => handleToggleGlobalAnomalyDetection()}
       />
 
       {/* Live Codebase Metrics & 7-Section Executive Architectural Dossier Modal */}

@@ -14,6 +14,7 @@ import {
   Columns2,
   Keyboard,
   Cpu,
+  AlertTriangle,
 } from 'lucide-react';
 import { HistoryRetentionPolicy } from '../types/frametrace';
 import { LoadedVideoMetadata, formatVideoMetadataSummary } from '../utils/frameMath';
@@ -49,6 +50,8 @@ interface SettingsDrawerProps {
   lastAutoSavedAt?: string | null;
   onManualAutoSaveNow?: () => void;
   onClearAutoSavedSession?: () => void;
+  isAnomalyFlaggingEnabled?: boolean;
+  onToggleAnomalyFlagging?: () => void;
 }
 
 const RETENTION_OPTIONS: Array<{
@@ -103,6 +106,8 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   lastAutoSavedAt = null,
   onManualAutoSaveNow,
   onClearAutoSavedSession,
+  isAnomalyFlaggingEnabled = false,
+  onToggleAnomalyFlagging,
 }) => {
   const [draftKey, setDraftKey] = useState(serpApiKey);
   const [savedNotice, setSavedNotice] = useState(false);
@@ -502,6 +507,32 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 >
                   <Cpu className="w-3.5 h-3.5" />
                   <span>{showDevTelemetry ? 'Visible' : 'Hidden'}</span>
+                </button>
+              </div>
+
+              <div className="p-3.5 flex items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <span className="font-medium text-[#ECEAE4] block">
+                    Automatic AI Anomaly Detection (Background Scan)
+                  </span>
+                  <p className="text-[11px] text-[#A6A29A]">
+                    Scans all extracted keyframes for high-frequency edge artifacts or unexpected
+                    color noise and tags them with an &lsquo;AI Anomaly&rsquo; badge in the filmstrip.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-testid="settings-ai-anomaly-detection-toggle"
+                  aria-pressed={isAnomalyFlaggingEnabled}
+                  onClick={onToggleAnomalyFlagging}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    isAnomalyFlaggingEnabled
+                      ? 'bg-rose-500 border-rose-400 text-[#141311] font-semibold'
+                      : 'bg-[#22211E] hover:bg-[#2C2A26] border-[#312F2B] text-[#ECEAE4]'
+                  }`}
+                >
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  <span>{isAnomalyFlaggingEnabled ? 'Enabled' : 'Enable'}</span>
                 </button>
               </div>
             </div>

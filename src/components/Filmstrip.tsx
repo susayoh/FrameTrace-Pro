@@ -23,6 +23,9 @@ import {
   Eye,
   Square,
   ZoomIn,
+  Crosshair,
+  LayoutGrid,
+  Activity,
 } from 'lucide-react';
 import {
   AggregatedLensMatch,
@@ -32,6 +35,7 @@ import {
   ForensicZoomSnapshot,
   FrameRegionAnnotation,
   GeminiDetectiveReport,
+  ReferenceFramePixelSimilarityResult,
 } from '../types/frametrace';
 import {
   BatchCropAspectRatio,
@@ -41,6 +45,10 @@ import {
   computeDiffSliderClipGeometry,
   computeFilmstripSelectionAnimation,
   computeFrameSimilarityScore,
+  computeMultiFrameContactSheetAnalysis,
+  computePixelDiffBuffer,
+  computeReferenceFramePixelSimilarity,
+  computeSyntheticAnomalyScan,
   filterKeyframes,
   FrameSimilarityAssessment,
   generatePatternFrameLabels,
@@ -84,6 +92,11 @@ interface FilmstripProps {
   onToggleCompareMode?: () => void;
   showDevTelemetry?: boolean;
   highlightedFrameId?: string | null;
+  isAnomalyFlaggingEnabled?: boolean;
+  onToggleAnomalyFlagging?: (nextVal?: boolean) => void;
+  anomalyConfidenceThreshold?: number;
+  filterMode?: FilmstripFilterMode;
+  onChangeFilterMode?: (nextMode: FilmstripFilterMode) => void;
 }
 
 function detectFrameFormat(dataUrl: string): string {
@@ -116,16 +129,31 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
   onToggleCompareMode: externalToggleCompareMode,
   showDevTelemetry = false,
   highlightedFrameId = null,
+  isAnomalyFlaggingEnabled = false,
+  onToggleAnomalyFlagging,
+  anomalyConfidenceThreshold = 56,
+  filterMode: externalFilterMode,
+  onChangeFilterMode,
 }) => {
   const [hoveredInfoFrameId, setHoveredInfoFrameId] = useState<string | null>(null);
   const [isZipping, setIsZipping] = useState<boolean>(false);
   const [internalCompareMode, setInternalCompareMode] = useState<boolean>(false);
   const [compareFrameIds, setCompareFrameIds] = useState<string[]>([]);
+  const [compareViewMode, setCompareViewMode] = useState<'diff_slider' | 'contact_sheet'>('contact_sheet');
+  const [activeSharedElementFilterId, setActiveSharedElementFilterId] = useState<string | null>(null);
+  const [showSharedElementBoxes, setShowSharedElementBoxes] = useState<boolean>(true);
   const [isCompareModalOpen, setIsCompareModalOpen] = useState<boolean>(false);
   const [annotatingFrameId, setAnnotatingFrameId] = useState<string | null>(null);
   const [sourceCompareToggleIds, setSourceCompareToggleIds] = useState<string[]>([]);
   const [inspectingSourceFrameId, setInspectingSourceFrameId] = useState<string | null>(null);
-  const [filterMode, setFilterMode] = useState<FilmstripFilterMode>('all');
+  const [referenceFrameId, setReferenceFrameId] = useState<string | null>(null);
+  const [measuredPixelDiffRatios, setMeasuredPixelDiffRatios] = useState<Record<string, number>>({});
+  const [internalFilterMode, setInternalFilterMode] = useState<FilmstripFilterMode>('all');
+  const filterMode: FilmstripFilterMode = externalFilterMode ?? internalFilterMode;
+  const setFilterMode = (nextMode: FilmstripFilterMode) => {
+    setInternalFilterMode(nextMode);
+    onChangeFilterMode?.(nextMode);
+  };
   const [similarityThreshold, setSimilarityThreshold] = useState<number>(85);
   const [sortMode, setSortMode] = useState<FilmstripSortMode>('timestamp_asc');
   const [copiedFrameId, setCopiedFrameId] = useState<string | null>(null);
@@ -157,6 +185,101 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
   const isCompareMode =
     typeof externalCompareMode === 'boolean' ? externalCompareMode : internalCompareMode;
 
+  const activeReferenceFrame =
+    frames.find((f) => f.id === referenceFrameId) ||
+    frames.find((f) => f.id === highlightedFrameId) ||
+    frames[0] ||
+    null;
+
+  // Compute live canvas pixel-difference ratio against the chosen Source/Reference Frame when possible
+  React.useEffect(() => {
+    if (!activeReferenceFrame || frames.length === 0) return;
+    let cancelled = false;
+    const sampleW = 96;
+    const sampleH = 54;
+
+    const loadImgData = (src: string): Promise<Uint8ClampedArray | null> =>
+      new Promise((resolve) => {
+        if (!src) {
+          resolve(null);
+          return;
+        }
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => {
+          try {
+            const canvas = document.createElement('canvas');
+            canvas.width = sampleW;
+            canvas.height = sampleH;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              resolve(null);
+              return;
+            }
+            ctx.drawImage(img, 0, 0, sampleW, sampleH);
+            resolve(ctx.getImageData(0, 0, sampleW, sampleH).data);
+          } catch {
+            resolve(null);
+          }
+        };
+        img.onerror = () => resolve(null);
+        img.src = src;
+      });
+
+    (async () => {
+      const refSourceUrl =
+        activeReferenceFrame.originalDataUrl || activeReferenceFrame.dataUrl;
+      const refBytes = await loadImgData(refSourceUrl);
+      if (cancelled || !refBytes) return;
+
+      const ratios: Record<string, number> = {};
+      for (const f of frames) {
+        if (
+          f.id === activeReferenceFrame.id &&
+          !f.isCropped &&
+          (!f.originalDataUrl || f.dataUrl === f.originalDataUrl)
+        ) {
+          ratios[f.id] = 0;
+          continue;
+        }
+        const targetBytes = await loadImgData(f.dataUrl);
+        if (cancelled) return;
+        if (targetBytes) {
+          const diff = computePixelDiffBuffer({
+            refRgba: refBytes,
+            targetRgba: targetBytes,
+            width: sampleW,
+            height: sampleH,
+            blendMode: 'subtraction',
+            threshold: 22,
+            gain: 1,
+          });
+          ratios[f.id] = diff.changedPixelsPercent / 100;
+        }
+      }
+      if (!cancelled) {
+        setMeasuredPixelDiffRatios(ratios);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeReferenceFrame?.id,
+    activeReferenceFrame?.dataUrl,
+    activeReferenceFrame?.originalDataUrl,
+    frames,
+  ]);
+
+  const syntheticAnomalyScan = computeSyntheticAnomalyScan({
+    frames,
+    geminiReport,
+    lensMatches,
+    confidenceThreshold: anomalyConfidenceThreshold,
+  });
+
+  const referenceSimilarityById: Record<string, ReferenceFramePixelSimilarityResult> = {};
   const similarityAssessmentsById: Record<string, FrameSimilarityAssessment> = {};
   const similarityScoresById: Record<string, number> = {};
   for (const f of frames) {
@@ -167,6 +290,18 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
     });
     similarityAssessmentsById[f.id] = assessment;
     similarityScoresById[f.id] = assessment.similarityScore;
+
+    if (activeReferenceFrame) {
+      referenceSimilarityById[f.id] = computeReferenceFramePixelSimilarity({
+        targetFrame: f,
+        referenceFrame: activeReferenceFrame,
+        allFrames: frames,
+        measuredChangedPixelRatio:
+          typeof measuredPixelDiffRatios[f.id] === 'number'
+            ? measuredPixelDiffRatios[f.id]
+            : null,
+      });
+    }
   }
 
   const selectedFrames = frames.filter((f) => f.selected);
@@ -181,6 +316,8 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
       similarityScoresById,
       lensMatches,
       geminiReport,
+      flaggedFrameIds: syntheticAnomalyScan.flaggedFrameIds,
+      anomalyConfidenceThreshold,
     }),
     sortMode
   );
@@ -347,10 +484,10 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
 
   const handleToggleCompareMode = () => {
     if (!isCompareMode && compareFrameIds.length < 2 && frames.length >= 2) {
-      const seedPair = (selectedFrames.length >= 2 ? selectedFrames : frames)
-        .slice(0, 2)
+      const seedIds = (selectedFrames.length >= 2 ? selectedFrames : frames)
+        .slice(0, Math.min(4, Math.max(2, selectedFrames.length)))
         .map((f) => f.id);
-      setCompareFrameIds(seedPair);
+      setCompareFrameIds(seedIds);
     }
     if (externalToggleCompareMode) {
       externalToggleCompareMode();
@@ -369,9 +506,6 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
     setCompareFrameIds((prev) => {
       if (prev.includes(frameId)) {
         return prev.filter((id) => id !== frameId);
-      }
-      if (prev.length >= 2) {
-        return [prev[1], frameId];
       }
       return [...prev, frameId];
     });
@@ -428,6 +562,13 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
 
   const compareFrameA = comparedFrames[0] || null;
   const compareFrameB = comparedFrames[1] || null;
+
+  const contactSheetAnalysis = computeMultiFrameContactSheetAnalysis({
+    selectedFrames: comparedFrames,
+    allFrames: frames,
+    geminiReport,
+    lensMatches,
+  });
 
   const handleDownloadOriginalFrame = (frame: ExtractedFrame) => {
     const payload = getOriginalFrameDownloadPayload({
@@ -490,7 +631,7 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
     >
       {/* Filmstrip Toolbar Header */}
       <div className="px-3.5 sm:px-5 py-3.5 border-b border-[#312F2B] flex flex-wrap items-center justify-between gap-3 sm:gap-4">
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <h2 className="text-base font-serif-editorial font-semibold text-[#ECEAE4] tracking-tight">
             Keyframes
           </h2>
@@ -498,9 +639,48 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
             {selectedCount} of {frames.length} selected
             {labeledCount > 0 ? ` · ${labeledCount} labeled` : ''}
           </span>
+          {isAnomalyFlaggingEnabled && (
+            <span
+              data-testid="filmstrip-anomaly-active-banner-badge"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/20 border border-rose-500/60 text-rose-200 text-xs font-mono font-semibold"
+            >
+              <AlertTriangle className="w-3 h-3 text-rose-400" />
+              <span>
+                AI Anomaly Detection Active ({syntheticAnomalyScan.flaggedFramesCount} Tagged &lsquo;AI Anomaly&rsquo;)
+              </span>
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {/* Source / Reference Frame Selector for AI Similarity Score (Pixel-Difference Analysis) */}
+          {frames.length > 0 && activeReferenceFrame && (
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#1A1917] border border-sky-500/45 text-xs font-mono">
+              <Crosshair className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <label
+                htmlFor="filmstrip-reference-frame-select"
+                className="text-[#A6A29A] text-[11px] whitespace-nowrap"
+              >
+                Source / Ref Frame:
+              </label>
+              <select
+                id="filmstrip-reference-frame-select"
+                data-testid="filmstrip-reference-frame-select"
+                aria-label="Choose Source or Reference frame from timeline for AI Similarity Score pixel-difference analysis"
+                value={activeReferenceFrame.id}
+                onChange={(e) => setReferenceFrameId(e.target.value)}
+                className="bg-[#141311] text-sky-300 border border-[#312F2B] rounded px-1.5 py-0.5 text-xs font-mono font-semibold focus:outline-none focus:border-sky-400 cursor-pointer"
+              >
+                {frames.map((f, fIdx) => (
+                  <option key={f.id} value={f.id}>
+                    Ref #{String(fIdx + 1).padStart(2, '0')} · TC {f.formattedTime}
+                    {f.label ? ` (${f.label.slice(0, 18)})` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           {/* Filter Dropdown: All Frames, Selected Frames, Labeled Frames, Low Similarity (< Threshold) */}
           <div className="relative inline-flex items-center">
             <Filter className="w-3.5 h-3.5 text-[#D97757] absolute left-2.5 pointer-events-none" />
@@ -514,6 +694,9 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
               <option value="all">All Frames ({frames.length})</option>
               <option value="selected">Selected Frames ({selectedCount})</option>
               <option value="labeled">Labeled Frames ({labeledCount})</option>
+              <option value="flagged_anomalies">
+                Anomaly Gallery — Flagged Anomalies Only ({syntheticAnomalyScan.flaggedFramesCount})
+              </option>
               <option value="below_threshold">
                 Low Similarity (&lt; {similarityThreshold}% Anomaly) ({belowThresholdCount})
               </option>
@@ -702,6 +885,34 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
           )}
         </div>
       </div>
+
+      {/* Anomaly Gallery Active Filmstrip Filter Banner */}
+      {filterMode === 'flagged_anomalies' && (
+        <div
+          data-testid="filmstrip-anomaly-gallery-active-banner"
+          className="px-5 py-2.5 bg-rose-950/35 border-b border-rose-500/40 flex flex-wrap items-center justify-between gap-2 text-xs font-mono"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+            <span className="font-semibold text-rose-200">
+              ANOMALY GALLERY FILTER ACTIVE
+            </span>
+            <span className="text-[#A6A29A]">·</span>
+            <span className="text-[#ECEAE4]">
+              Displaying ONLY {visibleFrames.length} of {frames.length} keyframes flagged as
+              anomalies (≥{anomalyConfidenceThreshold}% synthetic threshold)
+            </span>
+          </div>
+          <button
+            type="button"
+            data-testid="filmstrip-exit-anomaly-gallery-btn"
+            onClick={() => setFilterMode('all')}
+            className="px-2.5 py-1 rounded bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] text-[#ECEAE4] text-[11px] font-mono transition-colors cursor-pointer"
+          >
+            Show All Keyframes ({frames.length})
+          </button>
+        </div>
+      )}
 
       {/* Auto-Label Suggestions Panel (powered by Gemini report's visibleTextAndLogos & scene descriptions) */}
       {isAutoLabelOpen && frames.length > 0 && (
@@ -1126,11 +1337,11 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
         </div>
       )}
 
-      {/* Compare Mode Banner & Interactive Two-Keyframe Draggable 'Diff' Slider Workbench */}
+      {/* Compare Mode Banner & Multi-Frame Contact Sheet / Draggable 'Diff' Slider Workbench */}
       {isCompareMode && (
         <div
           role="region"
-          aria-label="Filmstrip Compare Mode — Two-Keyframe Overlay & Draggable Diff Slider"
+          aria-label="Filmstrip Compare Mode — Multi-Frame Contact Sheet & Two-Keyframe Draggable Diff Slider"
           data-testid="compare-mode-banner"
           className="px-4 sm:px-5 py-4 bg-[#181715] border-b border-[#D97757]/50 space-y-4"
         >
@@ -1139,16 +1350,62 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
               <SlidersHorizontal className="w-4 h-4 text-[#D97757] shrink-0" />
               <div>
                 <span className="font-semibold text-[#ECEAE4]">
-                  Compare Mode — Two-Keyframe A/B Overlay &amp; Draggable &apos;Diff&apos; Slider
+                  Compare Mode — Multi-Frame Forensic Contact Sheet &amp; A/B Draggable &apos;Diff&apos; Slider ({comparedFrames.length} Frames Selected)
                 </span>
                 <p className="text-[11px] text-[#A6A29A]">
-                  Select any two keyframes below (or via the Frame A / Frame B selectors) and drag
-                  the vertical diff divider to inspect frame manipulation, splices, or subtle visual
-                  changes between segments.
+                  Select 2, 3, 4, or all keyframes below to build a grid-based Contact Sheet that
+                  highlights shared visual elements across multiple segments simultaneously, or use
+                  the A/B Diff Slider to inspect pairwise splices.
                 </p>
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {/* View Switcher: Multi-Frame Contact Sheet Grid vs A/B Diff Slider */}
+              <div className="inline-flex items-center p-0.5 rounded-md bg-[#141311] border border-[#312F2B]">
+                <button
+                  type="button"
+                  data-testid="compare-mode-contact-sheet-tab"
+                  aria-pressed={compareViewMode === 'contact_sheet'}
+                  onClick={() => setCompareViewMode('contact_sheet')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-mono transition-colors cursor-pointer ${
+                    compareViewMode === 'contact_sheet'
+                      ? 'bg-[#D97757] text-[#141311] font-semibold'
+                      : 'text-[#A6A29A] hover:text-[#ECEAE4]'
+                  }`}
+                >
+                  <LayoutGrid className="w-3 h-3" />
+                  <span>Contact Sheet Grid ({comparedFrames.length})</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="compare-mode-diff-slider-tab"
+                  aria-pressed={compareViewMode === 'diff_slider'}
+                  onClick={() => setCompareViewMode('diff_slider')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-mono transition-colors cursor-pointer ${
+                    compareViewMode === 'diff_slider'
+                      ? 'bg-[#D97757] text-[#141311] font-semibold'
+                      : 'text-[#A6A29A] hover:text-[#ECEAE4]'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3 h-3" />
+                  <span>A/B Diff Slider</span>
+                </button>
+              </div>
+
+              {frames.length >= 2 && (
+                <button
+                  type="button"
+                  data-testid="compare-select-all-frames-btn"
+                  onClick={() => {
+                    setCompareFrameIds(frames.map((f) => f.id));
+                    setCompareViewMode('contact_sheet');
+                  }}
+                  className="px-2.5 py-1 rounded bg-[#141311] hover:bg-[#2C2A26] border border-[#D97757]/60 text-xs font-mono text-[#D97757] hover:text-[#E28769] transition-colors cursor-pointer"
+                >
+                  Compare All {frames.length} Frames
+                </button>
+              )}
+
               {frames.length >= 2 && (
                 <button
                   type="button"
@@ -1156,7 +1413,7 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                   onClick={() => {
                     setCompareFrameIds([frames[0].id, frames[1].id]);
                   }}
-                  className="px-2.5 py-1 rounded bg-[#141311] hover:bg-[#2C2A26] border border-[#312F2B] text-xs font-mono text-[#D97757] hover:text-[#E28769] transition-colors cursor-pointer"
+                  className="px-2.5 py-1 rounded bg-[#141311] hover:bg-[#2C2A26] border border-[#312F2B] text-xs font-mono text-[#ECEAE4] transition-colors cursor-pointer"
                 >
                   Load Frame #1 &amp; #2
                 </button>
@@ -1165,7 +1422,12 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                 <button
                   type="button"
                   data-testid="compare-swap-frames-btn"
-                  onClick={() => setCompareFrameIds([compareFrameB.id, compareFrameA.id])}
+                  onClick={() =>
+                    setCompareFrameIds((prev) => {
+                      const base = prev.length >= 2 ? [...prev] : comparedFrames.map((f) => f.id);
+                      return [base[1], base[0], ...base.slice(2)];
+                    })
+                  }
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#141311] hover:bg-[#2C2A26] border border-[#312F2B] text-xs font-mono text-[#ECEAE4] transition-colors cursor-pointer"
                 >
                   <ArrowLeftRight className="w-3 h-3 text-[#D97757]" />
@@ -1181,6 +1443,231 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
               </button>
             </div>
           </div>
+
+          {/* Multi-Frame Grid Contact Sheet View (Highlights shared visual elements across multiple segments simultaneously) */}
+          {compareViewMode === 'contact_sheet' && comparedFrames.length >= 2 && (
+            <div
+              data-testid="filmstrip-contact-sheet-panel"
+              className="rounded-lg bg-[#141311] border border-[#312F2B] p-3.5 sm:p-4 space-y-4"
+            >
+              {/* Contact Sheet Header & Shared Visual Elements Filter Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#2A2824]">
+                <div className="space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-mono font-bold text-[#D97757]">
+                      <LayoutGrid className="w-3.5 h-3.5" />
+                      <span>MULTI-SHOT FORENSIC CONTACT SHEET ({comparedFrames.length} SEGMENTS)</span>
+                    </span>
+                    <span
+                      data-testid="contact-sheet-consistency-badge"
+                      className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[11px] font-mono font-semibold"
+                    >
+                      Multi-Shot Consistency: {contactSheetAnalysis.multiShotConsistencyScore}%
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#A6A29A]">
+                    {contactSheetAnalysis.summaryHeadline}. Click any shared visual element chip below
+                    to highlight matching regions across all compared keyframes.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="contact-sheet-toggle-boxes-btn"
+                    aria-pressed={showSharedElementBoxes}
+                    onClick={() => setShowSharedElementBoxes((prev) => !prev)}
+                    className={`px-2.5 py-1 rounded text-xs font-mono border transition-colors cursor-pointer ${
+                      showSharedElementBoxes
+                        ? 'bg-[#D97757]/15 border-[#D97757]/60 text-[#D97757] font-semibold'
+                        : 'bg-[#1A1917] border-[#312F2B] text-[#A6A29A]'
+                    }`}
+                  >
+                    {showSharedElementBoxes
+                      ? 'Shared Visual Overlays: ON'
+                      : 'Shared Visual Overlays: OFF'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsCompareModalOpen(true)}
+                    data-testid="contact-sheet-open-modal-btn"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#D97757] hover:bg-[#E28769] text-[#141311] text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    <Maximize2 className="w-3 h-3" />
+                    <span>Open Full Contact Sheet Lab ({comparedFrames.length})</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Shared Visual Elements Interactive Filter Chips */}
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-mono text-[#A6A29A]">
+                  Shared Visual Elements:
+                </span>
+                <button
+                  type="button"
+                  data-testid="contact-sheet-shared-element-all"
+                  aria-pressed={activeSharedElementFilterId === null}
+                  onClick={() => setActiveSharedElementFilterId(null)}
+                  className={`px-2.5 py-1 rounded text-[11px] font-mono border transition-colors cursor-pointer ${
+                    activeSharedElementFilterId === null
+                      ? 'bg-[#ECEAE4] border-[#ECEAE4] text-[#141311] font-semibold'
+                      : 'bg-[#1A1917] hover:bg-[#22211E] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
+                  }`}
+                >
+                  All Shared Elements ({contactSheetAnalysis.sharedElements.length})
+                </button>
+                {contactSheetAnalysis.sharedElements.map((el, eIdx) => {
+                  const isFocused = activeSharedElementFilterId === el.id;
+                  return (
+                    <button
+                      key={el.id}
+                      type="button"
+                      data-testid={`contact-sheet-shared-element-chip-${eIdx}`}
+                      aria-pressed={isFocused}
+                      onClick={() =>
+                        setActiveSharedElementFilterId((prev) => (prev === el.id ? null : el.id))
+                      }
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-mono border transition-colors cursor-pointer ${
+                        isFocused
+                          ? 'bg-[#2C2A26] border-[#D97757] text-[#ECEAE4] font-semibold shadow-sm'
+                          : 'bg-[#1A1917] hover:bg-[#22211E] border-[#312F2B] text-[#ECEAE4]'
+                      }`}
+                    >
+                      <span
+                        style={{ backgroundColor: el.highlightBox.color }}
+                        className="w-2 h-2 rounded-full shrink-0"
+                      />
+                      <span className="truncate max-w-[200px]">{el.label}</span>
+                      <span className="px-1.5 py-0.2 rounded bg-[#141311] text-[#D97757] text-[10px]">
+                        {el.occurrenceCount}/{el.totalComparedFrames} shots ({el.coveragePercent}%)
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Contact Sheet Multi-Frame Grid */}
+              <div
+                data-testid="contact-sheet-frames-grid"
+                className={`grid gap-3 ${
+                  comparedFrames.length === 2
+                    ? 'grid-cols-1 sm:grid-cols-2'
+                    : comparedFrames.length === 3
+                      ? 'grid-cols-1 sm:grid-cols-3'
+                      : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4'
+                }`}
+              >
+                {comparedFrames.map((cFrame, cIdx) => {
+                  const cellMeta = contactSheetAnalysis.cellsByFrameId[cFrame.id];
+                  const refSim = referenceSimilarityById[cFrame.id];
+                  const matchingElements = contactSheetAnalysis.sharedElements.filter(
+                    (el) =>
+                      el.matchedFrameIds.includes(cFrame.id) &&
+                      (activeSharedElementFilterId === null ||
+                        el.id === activeSharedElementFilterId)
+                  );
+                  const isHighlightedForElement =
+                    activeSharedElementFilterId === null ||
+                    matchingElements.some((el) => el.id === activeSharedElementFilterId);
+
+                  return (
+                    <div
+                      key={cFrame.id}
+                      data-testid={`contact-sheet-cell-${cIdx}`}
+                      className={`rounded-md border overflow-hidden flex flex-col justify-between transition-all ${
+                        isHighlightedForElement
+                          ? 'bg-[#1A1917] border-[#D97757]/70'
+                          : 'bg-[#141311] border-[#2A2824] opacity-55'
+                      }`}
+                    >
+                      {/* Contact Sheet Cell Header */}
+                      <div className="px-2.5 py-1.5 bg-[#141311] border-b border-[#2A2824] flex items-center justify-between gap-2 text-[11px] font-mono">
+                        <span className="text-[#D97757] font-bold">
+                          {cellMeta?.slotLabel || `Shot ${String.fromCharCode(65 + cIdx)}`} · TC{' '}
+                          {cFrame.formattedTime}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="px-1.5 py-0.2 rounded bg-sky-950/90 border border-sky-500/50 text-sky-300 text-[10px]">
+                            AI Sim {refSim?.aiSimilarityScore ?? cellMeta?.aiSimilarityToFirst ?? 100}%
+                          </span>
+                          {comparedFrames.length > 2 && (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleCompareFrame(cFrame.id)}
+                              title="Remove shot from contact sheet"
+                              className="text-[#A6A29A] hover:text-rose-400 cursor-pointer"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Contact Sheet Thumbnail with Shared Visual Element Highlight Overlays */}
+                      <div className="relative aspect-video bg-black overflow-hidden">
+                        <img
+                          src={cFrame.dataUrl}
+                          alt={`Contact sheet ${cellMeta?.slotLabel || cIdx + 1} at ${cFrame.formattedTime}`}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                        {showSharedElementBoxes &&
+                          matchingElements.map((el) => (
+                            <div
+                              key={el.id}
+                              data-testid={`contact-sheet-highlight-box-${cIdx}-${el.id}`}
+                              style={{
+                                left: `${el.highlightBox.x * 100}%`,
+                                top: `${el.highlightBox.y * 100}%`,
+                                width: `${el.highlightBox.width * 100}%`,
+                                height: `${el.highlightBox.height * 100}%`,
+                                borderColor: el.highlightBox.color,
+                                backgroundColor: `${el.highlightBox.color}1A`,
+                              }}
+                              className="absolute border border-dashed pointer-events-none flex items-start justify-start p-0.5"
+                            >
+                              <span
+                                style={{ backgroundColor: el.highlightBox.color }}
+                                className="px-1 py-0.2 rounded-xs text-[8px] font-mono font-bold text-[#141311] truncate max-w-full"
+                              >
+                                {el.category}
+                              </span>
+                            </div>
+                          ))}
+                      </div>
+
+                      {/* Shared Visual Elements Matched in this Segment */}
+                      <div className="p-2.5 space-y-1.5 text-[10px] font-mono">
+                        <div className="flex items-center justify-between text-[#ECEAE4]">
+                          <span className="truncate font-sans font-semibold text-xs">
+                            {cellMeta?.label}
+                          </span>
+                          <span className="text-emerald-400 shrink-0">
+                            {cellMeta?.consistencyScore ?? 94}% Coherent
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {matchingElements.map((el) => (
+                            <span
+                              key={el.id}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-[#A6A29A] truncate max-w-full"
+                            >
+                              <span
+                                style={{ backgroundColor: el.highlightBox.color }}
+                                className="w-1.5 h-1.5 rounded-full shrink-0"
+                              />
+                              <span className="truncate">{el.category}</span>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {compareFrameA && compareFrameB && (() => {
             const clipGeo = computeDiffSliderClipGeometry(diffSliderPercent);
@@ -1208,7 +1695,7 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                       value={compareFrameA.id}
                       onChange={(e) => {
                         const nextId = e.target.value;
-                        setCompareFrameIds([nextId, compareFrameB.id]);
+                        setCompareFrameIds((prev) => [nextId, compareFrameB.id, ...prev.slice(2)]);
                       }}
                       className="flex-1 min-w-0 px-2.5 py-1.5 rounded bg-[#1A1917] border border-[#312F2B] focus:border-[#D97757] text-xs font-mono text-[#ECEAE4] focus:outline-none cursor-pointer"
                     >
@@ -1260,7 +1747,7 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                       value={compareFrameB.id}
                       onChange={(e) => {
                         const nextId = e.target.value;
-                        setCompareFrameIds([compareFrameA.id, nextId]);
+                        setCompareFrameIds((prev) => [compareFrameA.id, nextId, ...prev.slice(2)]);
                       }}
                       className="flex-1 min-w-0 px-2.5 py-1.5 rounded bg-[#1A1917] border border-[#312F2B] focus:border-[#D97757] text-xs font-mono text-[#ECEAE4] focus:outline-none cursor-pointer"
                     >
@@ -1505,6 +1992,18 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
               ? frame.zoomSnapshots
               : [];
             const isSourceCompareToggled = sourceCompareToggleIds.includes(frame.id);
+            const anomalyAssessment = syntheticAnomalyScan.assessmentsByFrameId[frame.id];
+            const isFlaggedByAnomalyToggle =
+              Boolean(isAnomalyFlaggingEnabled) && Boolean(anomalyAssessment?.isFlaggedAnomaly);
+            const refSimilarity =
+              referenceSimilarityById[frame.id] ||
+              (activeReferenceFrame
+                ? computeReferenceFramePixelSimilarity({
+                    targetFrame: frame,
+                    referenceFrame: activeReferenceFrame,
+                    allFrames: frames,
+                  })
+                : null);
 
             return (
               <motion.div
@@ -1512,11 +2011,14 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                 data-testid={`filmstrip-card-${index}`}
                 data-selected={frame.selected ? 'true' : 'false'}
                 data-highlighted={isHighlightedByScrubber ? 'true' : 'false'}
+                data-anomaly-flagged={isFlaggedByAnomalyToggle ? 'true' : 'false'}
                 initial={false}
                 animate={{
                   scale: selectionAnim.scale,
-                  borderColor: selectionAnim.borderColor,
-                  boxShadow: selectionAnim.boxShadow,
+                  borderColor: isFlaggedByAnomalyToggle ? '#F43F5E' : selectionAnim.borderColor,
+                  boxShadow: isFlaggedByAnomalyToggle
+                    ? '0 0 18px rgba(244, 63, 94, 0.45)'
+                    : selectionAnim.boxShadow,
                   opacity: selectionAnim.opacity,
                 }}
                 transition={{
@@ -1526,13 +2028,15 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                   mass: 0.75,
                 }}
                 className={`group relative flex flex-col justify-between rounded-md border ${
-                  isHighlightedByScrubber
-                    ? 'bg-[#25231F] border-[#D97757]'
-                    : isPickedForCompare
-                      ? 'bg-[#1A1917] border-[#D97757]'
-                      : frame.selected
-                        ? 'bg-[#1A1917] border-[#D97757]/55'
-                        : 'bg-[#1A1917]/60 border-[#2A2824]'
+                  isFlaggedByAnomalyToggle
+                    ? 'bg-[#241619] border-rose-500 ring-1 ring-rose-500/60'
+                    : isHighlightedByScrubber
+                      ? 'bg-[#25231F] border-[#D97757]'
+                      : isPickedForCompare
+                        ? 'bg-[#1A1917] border-[#D97757]'
+                        : frame.selected
+                          ? 'bg-[#1A1917] border-[#D97757]/55'
+                          : 'bg-[#1A1917]/60 border-[#2A2824]'
                 }`}
               >
                 {/* Frame Preview Container */}
@@ -1550,6 +2054,27 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                     }}
                     className="w-full h-full object-cover cursor-pointer"
                   />
+
+                  {/* 'AI Anomaly' Warning Badge on Thumbnail when Automatic AI Anomaly Detection is Enabled */}
+                  {isFlaggedByAnomalyToggle && anomalyAssessment && (
+                    <div
+                      data-testid={`filmstrip-anomaly-flag-badge-${index}`}
+                      data-ai-anomaly-badge="true"
+                      title={anomalyAssessment.summaryNote}
+                      className="absolute inset-x-0 top-10 z-15 mx-2.5 px-2.5 py-1 rounded bg-rose-600/95 border border-rose-300/70 text-white text-[10px] font-mono font-bold flex items-center justify-between gap-1.5 shadow-[0_0_16px_rgba(244,63,94,0.85)] pointer-events-none"
+                    >
+                      <span className="inline-flex items-center gap-1 truncate">
+                        <AlertTriangle className="w-3 h-3 shrink-0 text-amber-200" />
+                        <span className="truncate">
+                          AI Anomaly · {anomalyAssessment.anomalyCategory}
+                        </span>
+                      </span>
+                      <span className="px-1.5 py-0.2 rounded bg-black/45 text-rose-100 text-[9px] shrink-0">
+                        Edge {anomalyAssessment.highFreqEdgeArtifactScore}% · Noise{' '}
+                        {anomalyAssessment.colorNoiseChromaScore}%
+                      </span>
+                    </div>
+                  )}
 
                   {/* Live Forensic Bounding Box & Highlight Region Overlay on Keyframe Thumbnail */}
                   {frameAnnotations.length > 0 && (
@@ -1604,7 +2129,7 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                   )}
 
                   {/* Measured gradient scrim for bottom telemetry */}
-                  <div className="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/90 via-black/45 to-transparent pointer-events-none" />
+                  <div className="absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/95 via-black/60 to-transparent pointer-events-none" />
 
                   {/* Hover-Triggered Popover for Granular Frame Metadata (Format, File Size, Dimensions, Timestamp) */}
                   <div
@@ -1660,6 +2185,16 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                           {Math.max(1, simAssessment.totalSourcesCount)} sources)
                         </span>
                       </div>
+                      {refSimilarity && (
+                        <div className="flex items-center justify-between gap-2 whitespace-nowrap">
+                          <span className="text-[#A6A29A]">
+                            AI Similarity vs Ref #{refSimilarity.referenceFrameNumber}:
+                          </span>
+                          <span className="text-sky-300 font-semibold">
+                            {refSimilarity.aiSimilarityScore}% (ΔPx {refSimilarity.pixelDiffPercentage}%)
+                          </span>
+                        </div>
+                      )}
                       {frameZoomSnapshots.length > 0 && (
                         <div className="flex items-center justify-between gap-2 whitespace-nowrap">
                           <span className="text-[#A6A29A]">Saved Zoom Snapshots:</span>
@@ -1801,32 +2336,75 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                     </div>
                   </div>
 
-                  {/* Bottom Overlay: Timecode, Similarity Score (%) Badge, Custom Label Badge & Compressed Size */}
-                  <div className="absolute bottom-2 left-2.5 right-2.5 flex items-center justify-between gap-2 text-xs font-mono pointer-events-none">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="text-[#ECEAE4] font-medium whitespace-nowrap">
-                        TC {frame.formattedTime}
-                      </span>
-                      <span
-                        data-testid={`frame-similarity-badge-${index}`}
-                        data-similarity-score={simScore}
-                        className={`px-1.5 py-0.5 rounded border text-[10px] font-mono font-semibold whitespace-nowrap shrink-0 ${
-                          isBelowThreshold
-                            ? 'bg-amber-950/90 border-amber-500/70 text-amber-300'
-                            : 'bg-emerald-950/90 border-emerald-500/60 text-emerald-300'
-                        }`}
-                      >
-                        {simScore}% {isBelowThreshold ? 'Anomaly' : 'Match'}
-                      </span>
-                      {frame.label && frame.label.trim() && (
-                        <span className="px-1.5 py-0.5 rounded bg-[#D97757]/90 text-[#141311] font-sans font-semibold text-[10px] truncate max-w-[115px]">
-                          {frame.label.trim()}
+                  {/* Bottom Overlay: AI Similarity Score Badge (vs Source/Reference Frame), Timecode, Match Score & Size */}
+                  <div className="absolute bottom-2 left-2.5 right-2.5 space-y-1 text-xs font-mono">
+                    {refSimilarity && (
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span
+                          data-testid={`frame-ai-similarity-badge-${index}`}
+                          data-ai-similarity-score={refSimilarity.aiSimilarityScore}
+                          data-pixel-diff-percent={refSimilarity.pixelDiffPercentage}
+                          title={`AI Similarity Score: ${refSimilarity.aiSimilarityScore}% visually similar to Source Reference Frame #${refSimilarity.referenceFrameNumber} (TC ${refSimilarity.referenceFormattedTime}) · ${refSimilarity.diagnosticNote}`}
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-mono font-semibold whitespace-nowrap ${
+                            refSimilarity.isReferenceFrame
+                              ? 'bg-sky-500/95 border-sky-300 text-[#141311] font-bold shadow-sm'
+                              : refSimilarity.modificationStatus === 'Slight Modification' ||
+                                  refSimilarity.modificationStatus === 'Identical / Unmodified'
+                                ? 'bg-sky-950/92 border-sky-400/70 text-sky-200'
+                                : 'bg-[#141311]/92 border-[#D97757]/70 text-[#ECEAE4]'
+                          }`}
+                        >
+                          <Crosshair className="w-2.5 h-2.5 shrink-0" />
+                          <span>
+                            {refSimilarity.isReferenceFrame
+                              ? `AI Similarity Score: 100% (Source Ref #${refSimilarity.referenceFrameNumber})`
+                              : `AI Similarity Score: ${refSimilarity.aiSimilarityScore}% vs Source #${refSimilarity.referenceFrameNumber} (ΔPx ${refSimilarity.pixelDiffPercentage}%)`}
+                          </span>
                         </span>
-                      )}
+
+                        {!refSimilarity.isReferenceFrame && (
+                          <button
+                            type="button"
+                            data-testid={`frame-set-reference-btn-${index}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setReferenceFrameId(frame.id);
+                            }}
+                            title="Set this keyframe as the Timeline Reference / Source Frame for AI Similarity pixel-difference analysis"
+                            className="pointer-events-auto px-1.5 py-0.5 rounded bg-[#141311]/90 hover:bg-sky-500 hover:text-[#141311] border border-sky-500/50 text-sky-300 text-[9px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            Set as Ref
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between gap-2 pointer-events-none">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-[#ECEAE4] font-medium whitespace-nowrap">
+                          TC {frame.formattedTime}
+                        </span>
+                        <span
+                          data-testid={`frame-similarity-badge-${index}`}
+                          data-similarity-score={simScore}
+                          className={`px-1.5 py-0.5 rounded border text-[10px] font-mono font-semibold whitespace-nowrap shrink-0 ${
+                            isBelowThreshold
+                              ? 'bg-amber-950/90 border-amber-500/70 text-amber-300'
+                              : 'bg-emerald-950/90 border-emerald-500/60 text-emerald-300'
+                          }`}
+                        >
+                          {simScore}% {isBelowThreshold ? 'Anomaly' : 'Match'}
+                        </span>
+                        {frame.label && frame.label.trim() && (
+                          <span className="px-1.5 py-0.5 rounded bg-[#D97757]/90 text-[#141311] font-sans font-semibold text-[10px] truncate max-w-[115px]">
+                            {frame.label.trim()}
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-[#ECEAE4]/90 whitespace-nowrap shrink-0">
+                        {kbSize} KB
+                      </span>
                     </div>
-                    <span className="text-[#ECEAE4]/90 whitespace-nowrap shrink-0">
-                      {kbSize} KB
-                    </span>
                   </div>
                 </div>
 
@@ -2035,6 +2613,7 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
               frameA={originalSourceFrame}
               frameB={inspectedFrame}
               allFrames={[originalSourceFrame, ...frames]}
+              geminiReport={geminiReport}
               onSelectFrameA={() => {}}
               onSelectFrameB={(newId) => {
                 if (frames.some((f) => f.id === newId)) {
@@ -2056,6 +2635,7 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
           frameA={compareFrameA || undefined}
           frameB={compareFrameB || undefined}
           allFrames={frames}
+          geminiReport={geminiReport}
           onSelectFrameA={(newId) =>
             setCompareFrameIds((prev) => {
               const base = prev.length >= 2 ? [...prev] : comparedFrames.map((f) => f.id);

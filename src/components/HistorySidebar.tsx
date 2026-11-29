@@ -156,18 +156,42 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
                 </p>
               </div>
             ) : (
-              filteredHistory.map((item) => {
+              filteredHistory.map((item, itemIdx) => {
                 const isActive = activeHistoryId === item.id;
                 const formattedDate = new Date(item.searchedAt).toLocaleTimeString([], {
                   hour: '2-digit',
                   minute: '2-digit',
                 });
 
+                const handleActivateItem = () => {
+                  onSelectHistoryItem(item);
+                  if (typeof window !== 'undefined' && window.innerWidth < 768 && !isCollapsed) {
+                    onToggleCollapse();
+                  }
+                };
+
+                const traceThumbnailUrl =
+                  item.previewImageUrl ||
+                  item.framesSnapshot?.[0]?.dataUrl ||
+                  item.lensMatches?.[0]?.thumbnail ||
+                  '/sample/frames/doomsday_1.jpg';
+                const traceMediaType =
+                  item.mediaType ||
+                  (item.standaloneImageSnapshot
+                    ? 'image'
+                    : /\.(jpe?g|png|webp|gif|avif|bmp)$/i.test(item.videoFilename) &&
+                      item.frameCount <= 1
+                    ? 'image'
+                    : 'video');
+
                 return (
                   <div
                     key={item.id}
                     data-testid="history-sidebar-item"
-                    className={`p-3.5 transition-colors ${
+                    data-history-id={item.id}
+                    data-active={isActive ? 'true' : 'false'}
+                    onClick={handleActivateItem}
+                    className={`p-3.5 transition-colors cursor-pointer ${
                       isActive
                         ? 'bg-[#22211E] border-l-2 border-l-[#D97757]'
                         : 'hover:bg-[#1A1917]'
@@ -175,27 +199,67 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
                   >
                     <button
                       type="button"
-                      onClick={() => onSelectHistoryItem(item)}
-                      className="w-full text-left space-y-1"
+                      data-testid={`history-restore-trace-btn-${itemIdx}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleActivateItem();
+                      }}
+                      className="w-full text-left space-y-2 cursor-pointer"
                     >
-                      <div className="flex items-center justify-between gap-2 text-xs font-mono text-[#A6A29A]">
-                        <span className="truncate max-w-[150px] text-[#ECEAE4]">
-                          {item.videoFilename}
-                        </span>
-                        <span className="shrink-0">{formattedDate}</span>
+                      <div className="flex items-start gap-2.5">
+                        <div className="relative w-16 h-10 rounded overflow-hidden border border-[#312F2B] bg-black shrink-0">
+                          <img
+                            src={traceThumbnailUrl}
+                            alt={`Preview for ${item.videoFilename}`}
+                            data-testid={`history-trace-thumbnail-${itemIdx}`}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                          <span
+                            data-testid={`history-trace-media-type-${itemIdx}`}
+                            className="absolute bottom-0.5 right-0.5 px-1 py-0.2 rounded bg-black/80 text-[8px] font-mono font-semibold text-[#ECEAE4] uppercase"
+                          >
+                            {traceMediaType}
+                          </span>
+                        </div>
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex items-center justify-between gap-1.5 text-xs font-mono text-[#A6A29A]">
+                            <span className="truncate max-w-[115px] text-[#ECEAE4]">
+                              {item.videoFilename}
+                            </span>
+                            <span className="shrink-0 text-[11px]">{formattedDate}</span>
+                          </div>
+                          <p className="text-xs font-semibold text-[#ECEAE4] line-clamp-1">
+                            {item.likelyTitle}
+                          </p>
+                        </div>
                       </div>
-
-                      <p className="text-xs font-semibold text-[#ECEAE4] line-clamp-1">
-                        {item.likelyTitle}
-                      </p>
 
                       <p className="text-xs text-[#A6A29A] line-clamp-2 leading-relaxed">
                         {item.summary}
                       </p>
+
+                      <div className="pt-1 flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-mono text-[#A6A29A]">
+                          {item.frameCount} {item.frameCount === 1 ? 'frame' : 'frames'}
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold ${
+                            isActive
+                              ? 'bg-[#D97757]/20 border border-[#D97757]/50 text-[#D97757]'
+                              : 'bg-[#1A1917] border border-[#312F2B] text-[#ECEAE4]'
+                          }`}
+                        >
+                          {isActive ? 'Active Result' : 'View Search Result →'}
+                        </span>
+                      </div>
                     </button>
 
                     {item.topLinks.length > 0 && (
-                      <div className="mt-2.5 pt-2 border-t border-[#2A2824] space-y-1">
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="mt-2.5 pt-2 border-t border-[#2A2824] space-y-1"
+                      >
                         {item.topLinks.slice(0, 2).map((link, idx) => (
                           <a
                             key={idx}

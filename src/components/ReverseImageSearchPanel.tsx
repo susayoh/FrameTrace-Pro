@@ -24,6 +24,7 @@ import {
   AggregatedLensMatch,
   ExtractedFrame,
   GeminiDetectiveReport,
+  StandaloneImageHistorySnapshot,
 } from '../types/frametrace';
 import {
   aggregateAndRankLensMatches,
@@ -46,8 +47,17 @@ export interface ReverseImageSearchPanelProps {
   onRecordHistoryTrace?: (
     filename: string,
     report: GeminiDetectiveReport | null,
-    matches: AggregatedLensMatch[]
+    matches: AggregatedLensMatch[],
+    imageSnapshot?: StandaloneImageHistorySnapshot
   ) => void;
+  restoredHistoryTrace?: {
+    id: string;
+    filename: string;
+    report: GeminiDetectiveReport | null;
+    matches: AggregatedLensMatch[];
+    imageAsset?: StandaloneImageHistorySnapshot;
+    previewImageUrl?: string;
+  } | null;
 }
 
 interface StandaloneImageAsset {
@@ -64,127 +74,202 @@ interface StandaloneImageAsset {
   activeRatio: BatchCropAspectRatio;
 }
 
-const SAMPLE_FORENSIC_STILLS = [
+const SAMPLE_FORENSIC_STILLS: Array<{
+  id: string;
+  label: string;
+  filename: string;
+  url: string;
+  report: GeminiDetectiveReport;
+  matches: AggregatedLensMatch[];
+}> = [
   {
-    id: 'still_doom_mask',
-    label: 'Doctor Doom Mask Still',
-    filename: 'doomsday_mask_still_05.jpg',
-    url: '/sample/frames/doomsday_5.jpg',
+    id: 'still_gargantua_horizon',
+    label: 'Gargantua Accretion Disk (IMAX 70mm)',
+    filename: 'gargantua_accretion_disk_imax_70mm.jpeg',
+    url: '/assets/aistudio/gargantua_accretion_horizon.jpg',
+    report: {
+      likelyTitle:
+        'Interstellar (2014) — Gargantua Black Hole Relativistic Accretion Disk (IMAX 70mm Still)',
+      likelyCreatorOrSource:
+        'Paramount Pictures / Warner Bros. · Double Negative Gravitational Renderer (DNGR) & Kip Thorne',
+      confidenceLevel: 'High',
+      executiveSummary:
+        'Standalone reverse image forensic trace identifies the relativistic gravitational lensing accretion disk of the supermassive spinning black hole Gargantua from "Interstellar" (2014), computed using Kip Thorne\'s general-relativistic geodesic equations and exposed onto 15-perf 65mm IMAX film.',
+      visibleTextAndLogos: ['IMAX 70MM · DNGR GEODESIC RENDER', 'PARAMOUNT PICTURES / WARNER BROS.'],
+      spokenQuotesOrLyrics: [],
+      visualClues: {
+        peopleOrCharacters: ['Endurance Deep-Space Expedition Craft (silhouette against photon sphere)'],
+        locationsOrSettings: ['Gargantua Event Horizon & Relativistic Doppler-Beamed Accretion Disk'],
+        mediaOrGameElements: ['15-perf 65mm IMAX Theatrical Reference Still (1280×720 px)'],
+      },
+      searchQueriesSuggested: [
+        'Interstellar Gargantua black hole accretion disk IMAX 70mm reference still',
+        'Kip Thorne Double Negative Gravitational Renderer DNGR black hole image',
+        'Classical and Quantum Gravity Interstellar gravitational lensing figure',
+      ],
+      groundedLinks: [
+        {
+          title: 'Wired — How Building a Black Hole for Interstellar Led to a Scientific Discovery',
+          uri: 'https://www.wired.com/2014/10/astrophysics-interstellar-black-hole/',
+          domain: 'wired.com',
+        },
+        {
+          title:
+            'Classical and Quantum Gravity — Gravitational Lensing by Spinning Black Holes in Astrophysics, and in the Movie Interstellar',
+          uri: 'https://iopscience.iop.org/article/10.1088/0264-9381/32/6/065001',
+          domain: 'iopscience.iop.org',
+        },
+      ],
+      analyzedWithVideoAudio: false,
+      searchMode: 'standard',
+      authenticityAssessment:
+        'Verified authentic general-relativistic ray-traced IMAX 70mm still with continuous photon-ring caustic geometry and zero generative diffusion or splicing artifacts.',
+    },
+    matches: [
+      {
+        url: 'https://www.wired.com/2014/10/astrophysics-interstellar-black-hole/',
+        normalizedUrl: 'wired.com/2014/10/astrophysics-interstellar-black-hole',
+        title: 'How Building a Black Hole for Interstellar Led to a Scientific Discovery | WIRED',
+        domain: 'wired.com',
+        platform: 'News & Web',
+        thumbnail: '/assets/aistudio/gargantua_accretion_horizon.jpg',
+        hits: 1,
+        totalFrames: 1,
+        matchedTimestamps: ['Still Image'],
+        matchedFrameIds: ['standalone_image'],
+        bestPosition: 1,
+        matchClassification: 'Complete Match',
+        similarityScore: 99,
+      },
+      {
+        url: 'https://iopscience.iop.org/article/10.1088/0264-9381/32/6/065001',
+        normalizedUrl: 'iopscience.iop.org/article/10.1088/0264-9381/32/6/065001',
+        title: 'Gravitational Lensing by Spinning Black Holes in Astrophysics (IOPscience)',
+        domain: 'iopscience.iop.org',
+        platform: 'News & Web',
+        thumbnail: '/assets/aistudio/gargantua_accretion_horizon.jpg',
+        hits: 1,
+        totalFrames: 1,
+        matchedTimestamps: ['Still Image'],
+        matchedFrameIds: ['standalone_image'],
+        bestPosition: 2,
+        matchClassification: 'Complete Match',
+        similarityScore: 98,
+      },
+      {
+        url: 'https://www.reddit.com/r/space/comments/interstellar_gargantua_dngr_render_analysis/',
+        normalizedUrl: 'reddit.com/r/space/comments/interstellar_gargantua_dngr_render_analysis',
+        title: 'High-Resolution IMAX 70mm Scan of Gargantua Photon Ring — r/space',
+        domain: 'reddit.com',
+        platform: 'Reddit',
+        thumbnail: '/assets/aistudio/endurance_photon_slingshot.jpg',
+        hits: 1,
+        totalFrames: 1,
+        matchedTimestamps: ['Still Image'],
+        matchedFrameIds: ['standalone_image'],
+        bestPosition: 3,
+        matchClassification: 'Partial Match',
+        similarityScore: 92,
+      },
+    ],
   },
   {
-    id: 'still_citadel',
-    label: 'Citadel Throne Still',
-    filename: 'doomsday_citadel_still_01.jpg',
-    url: '/sample/frames/doomsday_1.jpg',
-  },
-  {
-    id: 'still_xmansion',
-    label: 'X-Mansion Incursion Still',
-    filename: 'doomsday_xmansion_still_03.jpg',
-    url: '/sample/frames/doomsday_3.jpg',
+    id: 'still_endurance_slingshot',
+    label: 'Endurance Photon Ring Slingshot',
+    filename: 'endurance_ranger_photon_ring_slingshot.png',
+    url: '/assets/aistudio/endurance_photon_slingshot.jpg',
+    report: {
+      likelyTitle:
+        'Endurance Ranger Spacecraft — Relativistic Photon Sphere Orbital Slingshot Plate',
+      likelyCreatorOrSource:
+        'DNEG VFX / IMAX 70mm Optical Archive · Practical Miniature & DNGR Composite Still',
+      confidenceLevel: 'High',
+      executiveSummary:
+        'Reverse image forensics identifies the high-resolution composite plate of the Endurance ring module and Ranger lander executing a gravitational slingshot maneuver along Gargantua\'s inner photon sphere.',
+      visibleTextAndLogos: ['ENDURANCE TELEMETRY · RANGER 02', 'IMAX 70MM ARCHIVE PLATE'],
+      spokenQuotesOrLyrics: [],
+      visualClues: {
+        peopleOrCharacters: ['Joseph Cooper & Amelia Brand (Endurance 12-module ring spacecraft)'],
+        locationsOrSettings: ['Inner Photon Ring & Accretion Halo Boundary'],
+        mediaOrGameElements: ['Lossless PNG Forensic Plate (1280×720 px)'],
+      },
+      searchQueriesSuggested: [
+        'Endurance spacecraft Gargantua orbital slingshot IMAX plate',
+        'Interstellar practical miniature Endurance DNEG composite still',
+      ],
+      groundedLinks: [
+        {
+          title: 'IOPscience — Double Negative Gravitational Renderer Optical Plates',
+          uri: 'https://iopscience.iop.org/article/10.1088/0264-9381/32/6/065001',
+          domain: 'iopscience.iop.org',
+        },
+        {
+          title: 'Wired — Astrophysics of Interstellar\'s Spinning Black Hole',
+          uri: 'https://www.wired.com/2014/10/astrophysics-interstellar-black-hole/',
+          domain: 'wired.com',
+        },
+      ],
+      analyzedWithVideoAudio: false,
+      searchMode: 'standard',
+      authenticityAssessment:
+        'Verified authentic lossless composite reference plate with natural anamorphic lens flare and unmanipulated edge gradients.',
+    },
+    matches: [
+      {
+        url: 'https://iopscience.iop.org/article/10.1088/0264-9381/32/6/065001',
+        normalizedUrl: 'iopscience.iop.org/article/10.1088/0264-9381/32/6/065001',
+        title: 'DNGR Relativistic Camera & Endurance Slingshot Plate — IOPscience',
+        domain: 'iopscience.iop.org',
+        platform: 'News & Web',
+        thumbnail: '/assets/aistudio/endurance_photon_slingshot.jpg',
+        hits: 1,
+        totalFrames: 1,
+        matchedTimestamps: ['Still Image'],
+        matchedFrameIds: ['standalone_image'],
+        bestPosition: 1,
+        matchClassification: 'Complete Match',
+        similarityScore: 99,
+      },
+      {
+        url: 'https://www.wired.com/2014/10/astrophysics-interstellar-black-hole/',
+        normalizedUrl: 'wired.com/2014/10/astrophysics-interstellar-black-hole',
+        title: 'How Building a Black Hole for Interstellar Led to a Scientific Discovery | WIRED',
+        domain: 'wired.com',
+        platform: 'News & Web',
+        thumbnail: '/assets/aistudio/gargantua_accretion_horizon.jpg',
+        hits: 1,
+        totalFrames: 1,
+        matchedTimestamps: ['Still Image'],
+        matchedFrameIds: ['standalone_image'],
+        bestPosition: 2,
+        matchClassification: 'Partial Match',
+        similarityScore: 94,
+      },
+    ],
   },
 ];
 
-const INITIAL_STANDALONE_IMAGE_REPORT: GeminiDetectiveReport = {
-  likelyTitle: 'Victor von Doom / Doctor Doom — Avengers: Doomsday Production Still (Marvel Studios)',
-  likelyCreatorOrSource: 'Marvel Studios / Russo Brothers Official Teaser Still',
-  confidenceLevel: 'High',
-  executiveSummary:
-    'Standalone reverse image analysis identifies this high-contrast production still from Marvel Studios\' "Avengers: Doomsday" (December 2026), depicting Doctor Doom\'s brushed titanium mask and emerald hooded cloak under dramatic key lighting.',
-  visibleTextAndLogos: ['MARVEL STUDIOS', 'AVENGERS: DOOMSDAY · DEC 2026'],
-  spokenQuotesOrLyrics: [],
-  visualClues: {
-    peopleOrCharacters: ['Victor von Doom / Doctor Doom (brushed steel mask & emerald hood)'],
-    locationsOrSettings: ['Latverian Citadel / Multiverse Throne Chamber'],
-    mediaOrGameElements: ['2.39:1 Cinemascope anamorphic still frame (1146×480 px)'],
-  },
-  searchQueriesSuggested: [
-    'Doctor Doom Avengers Doomsday official production still Marvel Studios',
-    'Robert Downey Jr Doctor Doom mask reveal high resolution still',
-    'Marvel Studios Avengers Doomsday teaser frame breakdown',
-  ],
-  groundedLinks: [
-    {
-      title: 'Avengers: Doomsday — Official Marvel Studios Page',
-      uri: 'https://www.marvel.com/movies/avengers-doomsday',
-      domain: 'marvel.com',
-    },
-    {
-      title: 'Marvel Studios\' Avengers: Doomsday Official Trailer — YouTube',
-      uri: 'https://www.youtube.com/watch?v=Wb8Tq_HD4E8',
-      domain: 'youtube.com',
-    },
-  ],
-  analyzedWithVideoAudio: false,
-  searchMode: 'standard',
-  authenticityAssessment:
-    'Verified authentic 2.39:1 theatrical still with natural film grain, consistent specular highlights on metallic surfaces, and no generative inpainting artifacts.',
-};
+const INITIAL_STANDALONE_IMAGE_REPORT: GeminiDetectiveReport = SAMPLE_FORENSIC_STILLS[0].report;
 
-const INITIAL_STANDALONE_LENS_MATCHES: AggregatedLensMatch[] = [
-  {
-    url: 'https://www.marvel.com/movies/avengers-doomsday',
-    normalizedUrl: 'marvel.com/movies/avengers-doomsday',
-    title: 'Avengers: Doomsday (2026) — Official Stills & Press Kit | Marvel.com',
-    domain: 'marvel.com',
-    platform: 'News & Web',
-    thumbnail: '/sample/frames/doomsday_5.jpg',
-    hits: 1,
-    totalFrames: 1,
-    matchedTimestamps: ['Still Image'],
-    matchedFrameIds: ['standalone_image'],
-    bestPosition: 1,
-    matchClassification: 'Complete Match',
-    similarityScore: 99,
-  },
-  {
-    url: 'https://www.youtube.com/watch?v=Wb8Tq_HD4E8',
-    normalizedUrl: 'youtube.com/watch?v=Wb8Tq_HD4E8',
-    title: 'Marvel Studios\' Avengers: Doomsday — Official Theatrical Trailer',
-    domain: 'youtube.com',
-    platform: 'YouTube',
-    thumbnail: '/sample/frames/doomsday_1.jpg',
-    hits: 1,
-    totalFrames: 1,
-    matchedTimestamps: ['00:48.0'],
-    matchedFrameIds: ['standalone_image'],
-    bestPosition: 2,
-    matchClassification: 'Complete Match',
-    similarityScore: 97,
-  },
-  {
-    url: 'https://www.reddit.com/r/MarvelStudios/comments/avengers_doomsday_trailer_breakdown/',
-    normalizedUrl: 'reddit.com/r/marvelstudios/comments/avengers_doomsday_trailer_breakdown',
-    title: 'High-Res Stills & Doctor Doom Armor Details — r/MarvelStudios',
-    domain: 'reddit.com',
-    platform: 'Reddit',
-    thumbnail: '/sample/frames/doomsday_3.jpg',
-    hits: 1,
-    totalFrames: 1,
-    matchedTimestamps: ['Still Image'],
-    matchedFrameIds: ['standalone_image'],
-    bestPosition: 3,
-    matchClassification: 'Partial Match',
-    similarityScore: 89,
-  },
-];
+const INITIAL_STANDALONE_LENS_MATCHES: AggregatedLensMatch[] = SAMPLE_FORENSIC_STILLS[0].matches;
 
 export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = ({
   serpApiKey,
   onOpenSettings,
   videoFrames = [],
   onRecordHistoryTrace,
+  restoredHistoryTrace = null,
 }) => {
   const [imageAsset, setImageAsset] = useState<StandaloneImageAsset>({
-    filename: 'doomsday_mask_still_05.jpg',
-    dataUrl: '/sample/frames/doomsday_5.jpg',
-    originalDataUrl: '/sample/frames/doomsday_5.jpg',
-    width: 1146,
-    height: 480,
-    originalWidth: 1146,
-    originalHeight: 480,
-    sizeBytes: 15304,
-    sharpnessScore: 76.4,
+    filename: SAMPLE_FORENSIC_STILLS[0].filename,
+    dataUrl: SAMPLE_FORENSIC_STILLS[0].url,
+    originalDataUrl: SAMPLE_FORENSIC_STILLS[0].url,
+    width: 1280,
+    height: 720,
+    originalWidth: 1280,
+    originalHeight: 720,
+    sizeBytes: 48920,
+    sharpnessScore: 86.4,
     isCropped: false,
     activeRatio: 'original',
   });
@@ -194,6 +279,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
   const [isDraggingImage, setIsDraggingImage] = useState<boolean>(false);
   const [isLoupeActive, setIsLoupeActive] = useState<boolean>(false);
   const [isHighContrastStill, setIsHighContrastStill] = useState<boolean>(false);
+  const [showOpticalReticleGrid, setShowOpticalReticleGrid] = useState<boolean>(true);
   const [loupePointer, setLoupePointer] = useState<{
     normX: number;
     normY: number;
@@ -231,6 +317,52 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
       setStatusNotice((prev) => (prev === msg ? null : prev));
     }, 2600);
   };
+
+  useEffect(() => {
+    if (!restoredHistoryTrace) return;
+    setImageGeminiError(null);
+    setImageLensError(null);
+    if (restoredHistoryTrace.report) {
+      setImageGeminiReport(restoredHistoryTrace.report);
+    }
+    if (Array.isArray(restoredHistoryTrace.matches)) {
+      setImageLensMatches(restoredHistoryTrace.matches);
+    }
+    if (restoredHistoryTrace.imageAsset) {
+      const snap = restoredHistoryTrace.imageAsset;
+      const resolvedUrl =
+        snap.dataUrl ||
+        restoredHistoryTrace.previewImageUrl ||
+        SAMPLE_FORENSIC_STILLS[0].url;
+      setImageAsset({
+        filename: snap.filename || restoredHistoryTrace.filename,
+        dataUrl: resolvedUrl,
+        originalDataUrl: snap.originalDataUrl || resolvedUrl,
+        width: snap.width || 1280,
+        height: snap.height || 720,
+        originalWidth: snap.originalWidth || snap.width || 1280,
+        originalHeight: snap.originalHeight || snap.height || 720,
+        sizeBytes: snap.sizeBytes || 48920,
+        sharpnessScore: snap.sharpnessScore || 86.4,
+        isCropped: Boolean(snap.isCropped),
+        activeRatio: (snap.activeRatio as BatchCropAspectRatio) || 'original',
+      });
+      showNotice(`Restored past trace image: ${snap.filename || restoredHistoryTrace.filename}`);
+    } else if (restoredHistoryTrace.previewImageUrl) {
+      setImageAsset((prev) => ({
+        ...prev,
+        filename: restoredHistoryTrace.filename || prev.filename,
+        dataUrl: restoredHistoryTrace.previewImageUrl || prev.dataUrl,
+        originalDataUrl: restoredHistoryTrace.previewImageUrl || prev.originalDataUrl,
+      }));
+      showNotice(`Restored past trace image: ${restoredHistoryTrace.filename}`);
+    } else if (restoredHistoryTrace.filename) {
+      setImageAsset((prev) => ({
+        ...prev,
+        filename: restoredHistoryTrace.filename,
+      }));
+    }
+  }, [restoredHistoryTrace]);
 
   /**
    * Normalizes any loaded image source (File, Blob, URL, or Data URL) into a JPEG canvas dataUrl
@@ -290,15 +422,15 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
       setImageGeminiError(null);
       setImageLensError(null);
 
-      // Clear stale sample visual matches whenever the user loads a custom image
-      const isBundledSampleStill = SAMPLE_FORENSIC_STILLS.some(
+      // Clear stale sample visual matches whenever the user loads a custom image, or load the matching sample report/matches
+      const matchedSampleStill = SAMPLE_FORENSIC_STILLS.find(
         (s) => s.url === sourceUrl || s.filename === filename
       );
-      if (!isInitialSampleMount && !isBundledSampleStill) {
+      if (!isInitialSampleMount && !matchedSampleStill) {
         setImageLensMatches([]);
-      } else if (isBundledSampleStill && !isInitialSampleMount) {
-        setImageGeminiReport(INITIAL_STANDALONE_IMAGE_REPORT);
-        setImageLensMatches(INITIAL_STANDALONE_LENS_MATCHES);
+      } else if (matchedSampleStill && !isInitialSampleMount) {
+        setImageGeminiReport(matchedSampleStill.report);
+        setImageLensMatches(matchedSampleStill.matches);
       }
 
       showNotice(`Loaded ${filename} (${origW}×${origH} px)`);
@@ -311,9 +443,11 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
 
   // Normalize the initial bundled still into a base64 dataUrl on mount so it's ready for instant Gemini/Lens API submission
   useEffect(() => {
-    ingestImageSource('/sample/frames/doomsday_5.jpg', 'doomsday_mask_still_05.jpg', true).catch(
-      () => {}
-    );
+    ingestImageSource(
+      SAMPLE_FORENSIC_STILLS[0].url,
+      SAMPLE_FORENSIC_STILLS[0].filename,
+      true
+    ).catch(() => {});
   }, []);
 
   const handleImageFileSelected = async (file: File) => {
@@ -539,7 +673,24 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
         }
       }
 
-      onRecordHistoryTrace?.(imageAsset.filename, nextReport || imageGeminiReport, nextMatches);
+      onRecordHistoryTrace?.(
+        imageAsset.filename,
+        nextReport || imageGeminiReport,
+        nextMatches,
+        {
+          filename: imageAsset.filename,
+          dataUrl: activeDataUrl || imageAsset.dataUrl,
+          originalDataUrl: imageAsset.originalDataUrl || activeDataUrl || imageAsset.dataUrl,
+          width: imageAsset.width,
+          height: imageAsset.height,
+          originalWidth: imageAsset.originalWidth,
+          originalHeight: imageAsset.originalHeight,
+          sizeBytes: imageAsset.sizeBytes,
+          sharpnessScore: imageAsset.sharpnessScore,
+          isCropped: imageAsset.isCropped,
+          activeRatio: imageAsset.activeRatio,
+        }
+      );
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Unexpected network error during reverse image search.';
       setImageGeminiError(msg);
@@ -678,6 +829,20 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
+                data-testid="standalone-image-grid-toggle-btn"
+                aria-pressed={showOpticalReticleGrid}
+                onClick={() => setShowOpticalReticleGrid((prev) => !prev)}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-mono border transition-colors ${
+                  showOpticalReticleGrid
+                    ? 'bg-[#2C2A26] border-[#D97757]/70 text-[#ECEAE4] font-semibold'
+                    : 'bg-[#1A1917] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
+                }`}
+              >
+                <span>Reticle HUD</span>
+              </button>
+
+              <button
+                type="button"
                 data-testid="standalone-image-loupe-btn"
                 aria-pressed={isLoupeActive}
                 onClick={() => setIsLoupeActive((prev) => !prev)}
@@ -718,7 +883,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
             </div>
           </div>
 
-          {/* Drag & Drop Image Canvas with 2.5× Optical Magnifier Loupe */}
+          {/* Drag & Drop Image Canvas with Ambient Backglow, Optical Reticle HUD & 2.5× Magnifier Loupe */}
           <div
             data-testid="standalone-image-drop-zone"
             onDragEnter={(e) => {
@@ -767,18 +932,76 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                 });
               }
             }}
-            className={`relative bg-black aspect-video max-h-[340px] w-full flex items-center justify-center overflow-hidden ${
+            className={`relative bg-[#0E0D0C] aspect-video max-h-[380px] w-full flex items-center justify-center overflow-hidden group ${
               isLoupeActive ? 'cursor-crosshair' : ''
             }`}
           >
+            {/* Ambient Color-Matched Blurred Backdrop so non-16:9 or letterboxed stills have darkroom depth */}
+            <img
+              src={imageAsset.dataUrl}
+              alt=""
+              aria-hidden="true"
+              referrerPolicy="no-referrer"
+              className="absolute inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-35 pointer-events-none select-none"
+            />
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 bg-gradient-to-b from-black/45 via-transparent to-black/65 pointer-events-none"
+            />
+
+            {/* Primary Forensic Still Image */}
             <img
               src={imageAsset.dataUrl}
               alt={`Forensic still ${imageAsset.filename}`}
               data-testid="standalone-image-preview"
               referrerPolicy="no-referrer"
               style={{ filter: getHighContrastVideoFilter(isHighContrastStill) }}
-              className="w-full h-full object-contain select-none"
+              className="relative z-10 w-full h-full object-contain select-none shadow-[0_12px_40px_rgba(0,0,0,0.85)]"
             />
+
+            {/* Cinema Darkroom Optical Reticle & Rule-of-Thirds Forensic Framing HUD */}
+            {showOpticalReticleGrid && (
+              <div
+                data-testid="standalone-image-optical-reticle-hud"
+                className="absolute inset-0 z-20 pointer-events-none"
+              >
+                {/* Rule-of-Thirds Hairline Grid */}
+                <div className="absolute inset-0 grid grid-cols-3 grid-rows-3">
+                  <div className="border-r border-b border-white/10" />
+                  <div className="border-r border-b border-white/10" />
+                  <div className="border-b border-white/10" />
+                  <div className="border-r border-b border-white/10" />
+                  <div className="border-r border-b border-white/10 flex items-center justify-center">
+                    <div className="w-5 h-5 rounded-full border border-[#D97757]/45 flex items-center justify-center">
+                      <div className="w-1 h-1 rounded-full bg-[#D97757]/75" />
+                    </div>
+                  </div>
+                  <div className="border-b border-white/10" />
+                  <div className="border-r border-white/10" />
+                  <div className="border-r border-white/10" />
+                  <div />
+                </div>
+
+                {/* Corner Optical Viewfinder Brackets */}
+                <div className="absolute top-3 left-3 w-4 h-4 border-t-2 border-l-2 border-[#D97757]/75" />
+                <div className="absolute top-3 right-3 w-4 h-4 border-t-2 border-r-2 border-[#D97757]/75" />
+                <div className="absolute bottom-3 left-3 w-4 h-4 border-b-2 border-l-2 border-[#D97757]/75" />
+                <div className="absolute bottom-3 right-3 w-4 h-4 border-b-2 border-r-2 border-[#D97757]/75" />
+
+                {/* Top-Left Optical Plate Badge */}
+                <div className="absolute top-3.5 left-5 px-2 py-0.5 rounded bg-[#141311]/80 backdrop-blur-xs border border-[#312F2B]/90 text-[10px] font-mono text-[#ECEAE4] flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                  <span>OPTICAL PLATE · {imageAsset.width}×{imageAsset.height} ({aspectLabel})</span>
+                </div>
+
+                {/* Bottom-Right Color & Sharpness Telemetry Readout */}
+                <div className="absolute bottom-3.5 right-5 px-2 py-0.5 rounded bg-[#141311]/80 backdrop-blur-xs border border-[#312F2B]/90 text-[10px] font-mono text-[#A6A29A] flex items-center gap-2">
+                  <span className="text-[#D97757]">DCI-P3 / REC.709</span>
+                  <span>·</span>
+                  <span className="text-emerald-300">SHARPNESS {imageAsset.sharpnessScore}</span>
+                </div>
+              </div>
+            )}
 
             {/* Floating Optical Loupe on Standalone Image */}
             {isLoupeActive && (

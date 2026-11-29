@@ -1,6 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as d3 from 'd3';
-import { AggregatedLensMatch, ExtractedFrame } from '../types/frametrace';
+import {
+  AggregatedLensMatch,
+  ExtractedFrame,
+  FullVideoAnomalyTimelineHeatmap,
+} from '../types/frametrace';
 import { formatTimestamp, parseFormattedTimestampToSeconds } from '../utils/frameMath';
 
 interface D3TimelineChartProps {
@@ -8,6 +12,7 @@ interface D3TimelineChartProps {
   frames: ExtractedFrame[];
   videoDuration: number;
   onSeekToTimestamp?: (seconds: number) => void;
+  anomalyHeatmap?: FullVideoAnomalyTimelineHeatmap;
 }
 
 export const D3TimelineChart: React.FC<D3TimelineChartProps> = ({
@@ -15,6 +20,7 @@ export const D3TimelineChart: React.FC<D3TimelineChartProps> = ({
   frames,
   videoDuration,
   onSeekToTimestamp,
+  anomalyHeatmap,
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [hoveredHitInfo, setHoveredHitInfo] = useState<string | null>(null);
@@ -42,6 +48,7 @@ export const D3TimelineChart: React.FC<D3TimelineChartProps> = ({
     const allFrameSeconds = frames.map((f) => f.timestamp);
     const maxSec = Math.max(
       videoDuration || 10,
+      anomalyHeatmap?.totalDurationSeconds || 10,
       ...allMatchSeconds,
       ...allFrameSeconds,
       5
@@ -57,6 +64,33 @@ export const D3TimelineChart: React.FC<D3TimelineChartProps> = ({
       .domain(displayedMatches.map((m) => m.normalizedUrl))
       .range([margin.top, height - margin.bottom])
       .padding(0.32);
+
+    // Overlay AI Anomaly synthetic manipulation hotspot bands on the full timeline background
+    if (anomalyHeatmap && anomalyHeatmap.bins.length > 0) {
+      const hotspotBins = anomalyHeatmap.bins.filter((b) => b.isHotspot);
+      const anomalyLayer = svg.append('g').attr('class', 'anomaly-hotspot-bands');
+      anomalyLayer
+        .selectAll('rect.anomaly-band')
+        .data(hotspotBins)
+        .join('rect')
+        .attr('class', 'anomaly-band')
+        .attr('x', (d) => xScale(d.startTime))
+        .attr('y', margin.top - 4)
+        .attr('width', (d) => Math.max(4, xScale(d.endTime) - xScale(d.startTime)))
+        .attr('height', height - margin.top - margin.bottom + 8)
+        .attr('rx', 2)
+        .attr('fill', (d) =>
+          d.severity === 'critical_hotspot'
+            ? 'rgba(244, 63, 94, 0.20)'
+            : 'rgba(245, 158, 11, 0.14)'
+        )
+        .attr('stroke', (d) =>
+          d.severity === 'critical_hotspot'
+            ? 'rgba(244, 63, 94, 0.45)'
+            : 'rgba(245, 158, 11, 0.35)'
+        )
+        .attr('stroke-width', 0.75);
+    }
 
     // Draw background horizontal track lines for each URL match
     svg
@@ -214,7 +248,7 @@ export const D3TimelineChart: React.FC<D3TimelineChartProps> = ({
       .attr('fill', '#A6A29A')
       .attr('font-family', 'IBM Plex Mono, monospace')
       .attr('font-size', '9.5px');
-  }, [displayedMatches, frames, videoDuration, onSeekToTimestamp]);
+  }, [displayedMatches, frames, videoDuration, onSeekToTimestamp, anomalyHeatmap]);
 
   if (displayedMatches.length === 0) {
     return null;
@@ -236,6 +270,15 @@ export const D3TimelineChart: React.FC<D3TimelineChartProps> = ({
           </span>
         </div>
         <div className="flex items-center gap-3 text-[11px] font-mono text-[#A6A29A]">
+          {anomalyHeatmap && anomalyHeatmap.hotspotBinsCount > 0 && (
+            <>
+              <span className="inline-flex items-center gap-1.5 text-rose-300">
+                <span className="w-2.5 h-2.5 rounded-xs bg-rose-500/45 border border-rose-400 inline-block" />
+                <span>AI Anomaly Hotspot Zone</span>
+              </span>
+              <span aria-hidden="true">·</span>
+            </>
+          )}
           <span className="inline-flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rounded-full bg-[#D97757] inline-block" />
             <span>Matched Keyframe Timestamp</span>
@@ -256,3 +299,4 @@ export const D3TimelineChart: React.FC<D3TimelineChartProps> = ({
     </div>
   );
 };
+
