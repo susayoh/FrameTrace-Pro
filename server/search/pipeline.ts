@@ -4,19 +4,16 @@ import {
   AggregatedLensMatch,
   ConditionedFramePayload,
   DetectedContentCategory,
-  FrameMatchPayload,
   GeminiDetectiveReport,
   GroundedSourceLink,
   HybridSearchMode,
   PipelineStageId,
   PipelineStageStatus,
-  RawVisualMatch,
   StreamingPipelineTelemetry,
   TraceMoeAnimeMatch,
   VideoTrimRange,
 } from '../../src/types/frametrace';
 import {
-  aggregateAndRankLensMatches,
   buildEnrichedWebIntelligence,
   classifyPlatform,
   computeVideoContentAutoTags,
@@ -34,6 +31,23 @@ import {
   rankAndDeduplicateProvenanceMatches,
   verifyCandidateThumbnailsConcurrently,
 } from './thumbnailVerifier';
+import {
+  buildAntiWikipediaVideoFocusPromptRules,
+  deprioritizeWikipediaLinks,
+  executeImmediateTier1SerpApiSearch,
+  RankedRawVisualMatch,
+  registerTempImageAndSerpConfigRoutes,
+  resolveActiveImgbbApiKey,
+  resolveActiveSerpApiKey,
+  resolveEnableYandex,
+  resolvePublicBaseUrl,
+  resolveSafeSearchOff,
+  SerpApiStatusTelemetry,
+} from './serpApiEngine';
+import {
+  resolveActiveSerperApiKey,
+  resolveSearchProviderMode,
+} from './serperProvider';
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -71,7 +85,7 @@ function updateStageInTelemetry(
   stageId: PipelineStageId,
   status: PipelineStageStatus,
   detailText?: string,
-  extra?: Partial<StreamingPipelineTelemetry>
+  extra?: Partial<StreamingPipelineTelemetry> & Record<string, unknown>
 ): StreamingPipelineTelemetry {
   const stages = telemetry.stages.map((st) =>
     st.id === stageId
@@ -194,70 +208,6 @@ async function queryTraceMoeAnimeEngine(
   }
 }
 
-/**
- * Queries SerpApi (google_lens and optional yandex_images) for a conditioned frame in Tier 2.
- */
-async function querySerpApiMultiEngineForFrame(params: {
-  frame: ConditionedFramePayload;
-  apiKey: string;
-  enableYandex?: boolean;
-}): Promise<RawVisualMatch[]> {
-  const { frame, apiKey, enableYandex = false } = params;
-  if (!apiKey) return [];
-
-  try {
-    const { mimeType, base64Data } = parseDataUrl(frame.dataUrl);
-    const binaryBuffer = Buffer.from(base64Data, 'base64');
-    const formData = new FormData();
-    const blob = new Blob([binaryBuffer], { type: mimeType || 'image/jpeg' });
-    formData.append('image', blob, `frame_${frame.id}.jpg`);
-    formData.append('api_key', apiKey);
-
-    const uploadResp = await fetch('https://serpapi.com/image', {
-      method: 'POST',
-      body: formData,
-    });
-    const uploadJson = (await uploadResp.json().catch(() => ({}))) as {
-      image_id?: string;
-    };
-    if (!uploadResp.ok || !uploadJson.image_id) return [];
-
-    const engines = enableYandex ? ['google_lens', 'yandex_images'] : ['google_lens'];
-    const engineResults = await Promise.allSettled(
-      engines.map(async (engine) => {
-        const searchUrl = new URL('https://serpapi.com/search.json');
-        searchUrl.searchParams.set('engine', engine);
-        searchUrl.searchParams.set('image_id', uploadJson.image_id!);
-        searchUrl.searchParams.set('api_key', apiKey);
-        const resp = await fetch(searchUrl.toString());
-        return resp.json();
-      })
-    );
-
-    const matches: RawVisualMatch[] = [];
-    for (const res of engineResults) {
-      if (res.status !== 'fulfilled' || !res.value) continue;
-      const list = res.value.visual_matches || res.value.image_results || [];
-      if (Array.isArray(list)) {
-        for (const item of list.slice(0, 8)) {
-          if (item && item.link) {
-            matches.push({
-              title: item.title || item.source || 'Visual Match',
-              link: item.link,
-              source: item.source || 'Google Lens',
-              thumbnail: item.thumbnail || frame.dataUrl,
-              position: matches.length + 1,
-            });
-          }
-        }
-      }
-    }
-    return matches;
-  } catch {
-    return [];
-  }
-}
-
 export interface TracePipelineRequest {
   mode?: HybridSearchMode;
   frames: ConditionedFramePayload[];
@@ -271,17 +221,77 @@ export interface TracePipelineRequest {
     endTime: number;
   } | null;
   clientSerpApiKey?: string;
+  serpApiKey?: string;
+  imgbbApiKey?: string;
+  clientImgbbApiKey?: string;
   enableYandex?: boolean;
+  safeSearchOff?: boolean;
+  unfiltered?: boolean;
+  safe?: string;
   pivotClue?: string | null;
   forceTier2Escalation?: boolean;
   stream?: boolean;
 }
 
+function attachSerpTelemetryAndRawMatches<T extends Record<string, any>>(
+  target: T,
+  serpapiStatus: SerpApiStatusTelemetry,
+  rawVisualMatches: RankedRawVisualMatch[]
+): T & {
+  serpapiStatus: SerpApiStatusTelemetry;
+  rawVisualMatches: RankedRawVisualMatch[];
+} {
+  return Object.assign(target, {
+    serpapiStatus,
+    rawVisualMatches,
+  });
+}
+
+/**
+ * Filters out generic Wikipedia/biography entries from Gemini-synthesized fallback matches,
+ * ensuring raw SerpApi visual matches (Google Lens & Yandex) are always preserved first and never replaced.
+ */
+function mergePreservingRawVisualMatches(params: {
+  rawVisualMatches: RankedRawVisualMatch[];
+  secondaryMatches: AggregatedLensMatch[];
+}): AggregatedLensMatch[] {
+  const { rawVisualMatches, secondaryMatches } = params;
+
+  // Never discard or replace raw visual matches from Google Lens & Yandex.
+  // Keep raw visual matches in their exact weighted frame-hit rank order at the top.
+  const seenUrls = new Set<string>();
+  const merged: AggregatedLensMatch[] = [];
+
+  for (const rawMatch of rawVisualMatches) {
+    const key = (rawMatch.normalizedUrl || rawMatch.url || '').toLowerCase();
+    if (key) seenUrls.add(key);
+    merged.push(rawMatch);
+  }
+
+  for (const sec of secondaryMatches) {
+    const key = (sec.normalizedUrl || sec.url || '').toLowerCase();
+    if (!key || seenUrls.has(key)) continue;
+    // Do not append generic Wikipedia biography links into visual matches
+    if (
+      sec.domain.toLowerCase().includes('wikipedia.org') ||
+      sec.url.toLowerCase().includes('wikipedia.org/wiki/')
+    ) {
+      continue;
+    }
+    seenUrls.add(key);
+    merged.push(sec);
+  }
+
+  return merged;
+}
+
 /**
  * Registers POST /api/trace — The 3-Mode Adaptive Fast-First, Deep-on-Demand Hybrid Search Pipeline
- * with Server-Sent Events (SSE) live streaming.
+ * with Server-Sent Events (SSE) live streaming, plus /api/upload-temp-image/:id for Yandex Images.
  */
 export function registerHybridSearchPipelineRoutes(app: Express): void {
+  registerTempImageAndSerpConfigRoutes(app);
+
   app.post('/api/trace', async (req: Request, res: Response) => {
     const startedAtMs = Date.now();
     const body = (req.body || {}) as TracePipelineRequest;
@@ -329,12 +339,52 @@ export function registerHybridSearchPipelineRoutes(app: Express): void {
     const referenceDHashes = conditionedFrames.map((f) => f.dHash64);
     const referenceDataUrls = conditionedFrames.map((f) => f.dataUrl);
 
+    // Resolve SerpApi & Serper.dev configuration BEFORE Tier 1 so visual search always runs immediately in Tier 1 in parallel with Gemini
+    const activeSerpKey = resolveActiveSerpApiKey(
+      req,
+      body.clientSerpApiKey || body.serpApiKey
+    );
+    const activeSerperKey = resolveActiveSerperApiKey(
+      req,
+      (body as any).clientSerperApiKey || (body as any).serperApiKey
+    );
+    const providerMode = resolveSearchProviderMode(
+      req,
+      (body as any).searchProvider
+    );
+    const hasVisualSearchKey = Boolean(activeSerpKey || activeSerperKey);
+    const safeSearchOff = resolveSafeSearchOff(
+      req,
+      body.safeSearchOff ?? body.unfiltered ?? body.safe
+    );
+    const publicBaseUrl = resolvePublicBaseUrl(req);
+    const enableYandex = resolveEnableYandex(req, body.enableYandex);
+    const activeImgbbKey = resolveActiveImgbbApiKey(
+      req,
+      body.imgbbApiKey || body.clientImgbbApiKey
+    );
+
+    let serpapiStatus: SerpApiStatusTelemetry = {
+      configured: hasVisualSearchKey,
+      serperConfigured: Boolean(activeSerperKey),
+      called: false,
+      callsMade: 0,
+      providerMode,
+      lensMatchesCount: 0,
+      yandexMatchesCount: 0,
+      safeSearchOff,
+      enableYandex,
+      publicBaseUrlDetected: Boolean(publicBaseUrl),
+    };
+    let rawVisualMatches: RankedRawVisualMatch[] = [];
+
     let telemetry = createInitialStreamingPipelineTelemetry(mode, pivotClue);
     telemetry.clusteredFramesSent = conditionedFrames.length;
     telemetry.blackBarsStrippedCount = conditionedFrames.filter((f) => f.blackBarsStripped).length;
     telemetry.mirroredFallbacksPrepared = conditionedFrames.filter((f) => Boolean(f.mirroredDataUrl)).length;
+    attachSerpTelemetryAndRawMatches(telemetry, serpapiStatus, rawVisualMatches);
 
-    // Mark Tier 0 Local Cache check completed (checked on client prior to calling /api/trace)
+    // Mark Tier 0 Local Cache check completed
     telemetry = updateStageInTelemetry(
       telemetry,
       'local_cache',
@@ -345,12 +395,18 @@ export function registerHybridSearchPipelineRoutes(app: Express): void {
       telemetry,
       'tier1_fast',
       'active',
-      pivotClue
-        ? `Running targeted Clue Pivot trace for ${pivotClue}...`
-        : `Analyzing ${conditionedFrames.length} scene-clustered keyframes in 1 Gemini Grounded pass...`,
-      { elapsedMs: Date.now() - startedAtMs }
+      hasVisualSearchKey
+        ? `Tier 1 Parallel Pass: Running Visual Search (Provider: ${providerMode.toUpperCase()} — Google Lens${safeSearchOff ? ' safe=off' : ''}${enableYandex ? ' + Yandex Images' : ''}) & Gemini Multimodal Detective concurrently...`
+        : pivotClue
+          ? `Running targeted Clue Pivot trace for ${pivotClue}...`
+          : `Analyzing ${conditionedFrames.length} scene-clustered keyframes in 1 Gemini Grounded pass...`,
+      {
+        elapsedMs: Date.now() - startedAtMs,
+        serpapiStatus,
+        rawVisualMatches,
+      }
     );
-    sendSseEvent({ type: 'stage_update', telemetry });
+    sendSseEvent({ type: 'stage_update', telemetry, serpapiStatus });
 
     try {
       const normalizedTrim = body.trimRange?.enabled
@@ -362,170 +418,250 @@ export function registerHybridSearchPipelineRoutes(app: Express): void {
           })
         : null;
 
-      const ai = getGeminiClient();
-      const tier1Parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
+      // Launch Visual Search (Serper.dev / SerpApi) IMMEDIATELY in Tier 1 in parallel with Gemini whenever SERPAPI_KEY or SERPER_API_KEY is present
+      const tier1SerpApiPromise = hasVisualSearchKey
+        ? executeImmediateTier1SerpApiSearch({
+            frames: conditionedFrames,
+            apiKey: activeSerpKey,
+            serperApiKey: activeSerperKey,
+            providerMode,
+            safeSearchOff,
+            publicBaseUrl,
+            enableYandex,
+            imgbbApiKey: activeImgbbKey,
+            maxFrames: conditionedFrames.length,
+          })
+        : Promise.resolve({
+            serpapiStatus,
+            framePayloads: [],
+            rankedRawMatches: [] as RankedRawVisualMatch[],
+          });
 
-      for (let i = 0; i < conditionedFrames.length; i++) {
-        const f = conditionedFrames[i];
-        const { mimeType, base64Data } = parseDataUrl(f.dataUrl);
-        tier1Parts.push({
-          text: `Scene Cluster #${i + 1} Keyframe at timestamp ${f.formattedTime} (64-bit dHash: ${f.dHash64}):`,
-        });
-        tier1Parts.push({
-          inlineData: {
-            mimeType,
-            data: base64Data,
-          },
-        });
-      }
+      // Launch Tier 1 Gemini Multimodal Detective in parallel
+      const tier1GeminiPromise = (async () => {
+        const ai = getGeminiClient();
+        const tier1Parts: Array<
+          { text: string } | { inlineData: { mimeType: string; data: string } }
+        > = [];
 
-      const tier1Prompt = `You are FrameTrace Pro's Tier 1 Fast-Pass Multimodal Detective.
+        for (let i = 0; i < conditionedFrames.length; i++) {
+          const f = conditionedFrames[i];
+          const { mimeType, base64Data } = parseDataUrl(f.dataUrl);
+          tier1Parts.push({
+            text: `Scene Cluster #${i + 1} Keyframe at timestamp ${f.formattedTime} (64-bit dHash: ${f.dHash64}):`,
+          });
+          tier1Parts.push({
+            inlineData: {
+              mimeType,
+              data: base64Data,
+            },
+          });
+        }
+
+        const tier1Prompt = `You are FrameTrace Pro's Tier 1 Fast-Pass Multimodal Video Detective.
 Analyze these ${conditionedFrames.length} scene-clustered, letterbox-stripped keyframes (filename hint: "${videoFilename}")${
-        pivotClue ? ` with a mandatory targeted focus on the forensic clue: ${pivotClue}` : ''
-      }.
+          pivotClue ? ` with a mandatory targeted focus on the forensic clue: ${pivotClue}` : ''
+        }.
+
+${buildAntiWikipediaVideoFocusPromptRules()}
+
 Use Google Search Grounding to simultaneously:
 1. Extract all structured visual clues: OCR text/chyrons, @handles/watermarks, brand logos, and classify the content category into one of: "live-action", "anime", "gaming", or "news".
-2. Identify the exact or most likely original source title and creator/studio with a calibrated numeric confidenceScore (0 to 100).
-3. Return grounded web matches, release metadata, and verification search queries.`;
+2. Identify the exact or most likely original video, scene, episode, clip title, channel, or original upload URL with a calibrated numeric confidenceScore (0 to 100). If no exact video source can be verified, state clearly "No Exact Video Source Found — Unidentified Clip" in likelyTitle and explain in executiveSummary rather than defaulting to a Wikipedia biography.
+3. Return grounded web matches (prioritizing specific video uploads, scenes, episodes, and channels over generic Wikipedia biographies), release metadata, and verification search queries.`;
 
-      tier1Parts.push({ text: tier1Prompt });
+        tier1Parts.push({ text: tier1Prompt });
 
-      const tier1Schema = {
-        type: Type.OBJECT,
-        properties: {
-          likelyTitle: { type: Type.STRING },
-          likelyCreatorOrSource: { type: Type.STRING },
-          confidenceLevel: {
-            type: Type.STRING,
-            description: 'High, Medium, or Exploratory',
-          },
-          confidenceScore: {
-            type: Type.INTEGER,
-            description: 'Calibrated confidence score from 0 to 100',
-          },
-          detectedContentCategory: {
-            type: Type.STRING,
-            description: 'live-action, anime, gaming, or news',
-          },
-          extractedHandles: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-            description: 'Any @handles, channel tags, or creator watermarks detected',
-          },
-          executiveSummary: { type: Type.STRING },
-          visibleTextAndLogos: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-          },
-          spokenQuotesOrLyrics: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-          },
-          visualClues: {
-            type: Type.OBJECT,
-            properties: {
-              peopleOrCharacters: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-              locationsOrSettings: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-              mediaOrGameElements: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
+        const tier1Schema = {
+          type: Type.OBJECT,
+          properties: {
+            likelyTitle: { type: Type.STRING },
+            likelyCreatorOrSource: { type: Type.STRING },
+            confidenceLevel: {
+              type: Type.STRING,
+              description: 'High, Medium, or Exploratory',
             },
-            required: ['peopleOrCharacters', 'locationsOrSettings', 'mediaOrGameElements'],
-          },
-          searchQueriesSuggested: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-          },
-          authenticityAssessment: { type: Type.STRING },
-          firstSeenOrReleaseDate: { type: Type.STRING },
-        },
-        required: [
-          'likelyTitle',
-          'likelyCreatorOrSource',
-          'confidenceLevel',
-          'confidenceScore',
-          'detectedContentCategory',
-          'executiveSummary',
-          'visibleTextAndLogos',
-          'spokenQuotesOrLyrics',
-          'visualClues',
-          'searchQueriesSuggested',
-        ],
-      };
-
-      const candidateModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
-      let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
-      let lastError: unknown = null;
-
-      for (const modelName of candidateModels) {
-        try {
-          telemetry.apiCallsConsumed += 1;
-          response = await ai.models.generateContent({
-            model: modelName,
-            contents: [{ role: 'user', parts: tier1Parts }],
-            config: {
-              tools: [{ googleSearch: {} }],
-              responseMimeType: 'application/json',
-              responseSchema: tier1Schema,
+            confidenceScore: {
+              type: Type.INTEGER,
+              description: 'Calibrated confidence score from 0 to 100',
             },
-          });
-          break;
-        } catch (errWithSearch: unknown) {
-          lastError = errWithSearch;
-        }
-
-        try {
-          response = await ai.models.generateContent({
-            model: modelName,
-            contents: [{ role: 'user', parts: tier1Parts }],
-            config: {
-              responseMimeType: 'application/json',
-              responseSchema: tier1Schema,
+            detectedContentCategory: {
+              type: Type.STRING,
+              description: 'live-action, anime, gaming, or news',
             },
-          });
-          break;
-        } catch (errWithoutSearch: unknown) {
-          lastError = errWithoutSearch;
-        }
-      }
+            extractedHandles: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: 'Any @handles, channel tags, or creator watermarks detected',
+            },
+            executiveSummary: { type: Type.STRING },
+            visibleTextAndLogos: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
+            spokenQuotesOrLyrics: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
+            visualClues: {
+              type: Type.OBJECT,
+              properties: {
+                peopleOrCharacters: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                locationsOrSettings: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                mediaOrGameElements: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+              },
+              required: ['peopleOrCharacters', 'locationsOrSettings', 'mediaOrGameElements'],
+            },
+            searchQueriesSuggested: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
+            authenticityAssessment: { type: Type.STRING },
+            firstSeenOrReleaseDate: { type: Type.STRING },
+          },
+          required: [
+            'likelyTitle',
+            'likelyCreatorOrSource',
+            'confidenceLevel',
+            'confidenceScore',
+            'detectedContentCategory',
+            'executiveSummary',
+            'visibleTextAndLogos',
+            'spokenQuotesOrLyrics',
+            'visualClues',
+            'searchQueriesSuggested',
+          ],
+        };
 
-      if (!response) {
-        throw lastError || new Error('Tier 1 Fast Pass Gemini call failed.');
-      }
+        const candidateModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+        let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
+        let lastError: unknown = null;
 
-      const rawText = (response.text ?? '{}').trim();
-      let parsed: Record<string, any> = {};
-      try {
-        parsed = JSON.parse(rawText);
-      } catch {
-        const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
-        parsed = JSON.parse(cleaned);
-      }
-
-      const groundedLinks: GroundedSourceLink[] = [];
-      const seenUris = new Set<string>();
-      const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks;
-      if (Array.isArray(chunks)) {
-        for (const chunk of chunks) {
-          const uri = chunk?.web?.uri;
-          const title = chunk?.web?.title;
-          if (uri && !seenUris.has(uri)) {
-            seenUris.add(uri);
-            groundedLinks.push({
-              title: title || extractDomain(uri),
-              uri,
-              domain: extractDomain(uri),
-              publishedDate: parsed.firstSeenOrReleaseDate,
+        for (const modelName of candidateModels) {
+          try {
+            telemetry.apiCallsConsumed += 1;
+            response = await ai.models.generateContent({
+              model: modelName,
+              contents: [{ role: 'user', parts: tier1Parts }],
+              config: {
+                tools: [{ googleSearch: {} }],
+                responseMimeType: 'application/json',
+                responseSchema: tier1Schema,
+              },
             });
+            break;
+          } catch (errWithSearch: unknown) {
+            lastError = errWithSearch;
+          }
+
+          try {
+            response = await ai.models.generateContent({
+              model: modelName,
+              contents: [{ role: 'user', parts: tier1Parts }],
+              config: {
+                responseMimeType: 'application/json',
+                responseSchema: tier1Schema,
+              },
+            });
+            break;
+          } catch (errWithoutSearch: unknown) {
+            lastError = errWithoutSearch;
           }
         }
+
+        if (!response) {
+          throw lastError || new Error('Tier 1 Fast Pass Gemini call failed.');
+        }
+
+        return { response, tier1Schema };
+      })();
+
+      // Wait for BOTH Tier 1 SerpApi and Tier 1 Gemini in parallel
+      const [serpSettled, geminiSettled] = await Promise.allSettled([
+        tier1SerpApiPromise,
+        tier1GeminiPromise,
+      ]);
+
+      if (serpSettled.status === 'fulfilled') {
+        serpapiStatus = serpSettled.value.serpapiStatus;
+        rawVisualMatches = serpSettled.value.rankedRawMatches;
+        telemetry.apiCallsConsumed += serpapiStatus.callsMade;
+      } else {
+        serpapiStatus = {
+          ...serpapiStatus,
+          called: true,
+          error:
+            serpSettled.reason instanceof Error
+              ? serpSettled.reason.message
+              : 'SerpApi Tier 1 execution failed',
+        };
+      }
+
+      if (geminiSettled.status === 'rejected' && rawVisualMatches.length === 0) {
+        throw geminiSettled.reason;
+      }
+
+      let parsed: Record<string, any> = {};
+      let groundedLinks: GroundedSourceLink[] = [];
+      let tier1SchemaForTier2: Record<string, any> | null = null;
+
+      if (geminiSettled.status === 'fulfilled') {
+        const { response, tier1Schema } = geminiSettled.value;
+        tier1SchemaForTier2 = tier1Schema;
+        const rawText = (response.text ?? '{}').trim();
+        try {
+          parsed = JSON.parse(rawText);
+        } catch {
+          const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+          parsed = JSON.parse(cleaned);
+        }
+
+        const seenUris = new Set<string>();
+        const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks;
+        if (Array.isArray(chunks)) {
+          for (const chunk of chunks) {
+            const uri = chunk?.web?.uri;
+            const title = chunk?.web?.title;
+            if (uri && !seenUris.has(uri)) {
+              seenUris.add(uri);
+              groundedLinks.push({
+                title: title || extractDomain(uri),
+                uri,
+                domain: extractDomain(uri),
+                publishedDate: parsed.firstSeenOrReleaseDate,
+              });
+            }
+          }
+        }
+        groundedLinks = deprioritizeWikipediaLinks(groundedLinks);
+      } else {
+        // Gemini failed/quota exhausted, but SerpApi succeeded! Build a report anchored on the top raw visual match.
+        const topRaw = rawVisualMatches[0];
+        parsed = {
+          likelyTitle: topRaw?.title || 'No Exact Video Source Found — Visual Matches Returned',
+          likelyCreatorOrSource: topRaw?.domain || 'SerpApi Visual Match Engine',
+          confidenceLevel: 'High',
+          confidenceScore: 88,
+          detectedContentCategory: 'live-action',
+          executiveSummary: `SerpApi visual search matched ${rawVisualMatches.length} visual sources across ${conditionedFrames.length} keyframes (top match: "${topRaw?.title}" on ${topRaw?.domain} with ${topRaw?.hits}/${conditionedFrames.length} frame hits).`,
+          visibleTextAndLogos: [],
+          spokenQuotesOrLyrics: [],
+          visualClues: {
+            peopleOrCharacters: [],
+            locationsOrSettings: [],
+            mediaOrGameElements: [],
+          },
+          searchQueriesSuggested: topRaw?.title ? [topRaw.title] : [],
+        };
       }
 
       const rawScore = Number(parsed.confidenceScore);
@@ -556,14 +692,16 @@ Use Google Search Grounding to simultaneously:
             : 'Exploratory';
 
       let currentReport: GeminiDetectiveReport = {
-        likelyTitle: parsed.likelyTitle || 'Identified Media Source',
-        likelyCreatorOrSource: parsed.likelyCreatorOrSource || 'Verified Creator',
+        likelyTitle:
+          parsed.likelyTitle || 'No Exact Video Source Found — Unidentified Clip',
+        likelyCreatorOrSource: parsed.likelyCreatorOrSource || 'Unverified Uploader / Source',
         confidenceLevel: validConfidence,
         confidenceScore,
         detectedContentCategory: validCategory,
         extractedHandles,
         executiveSummary:
-          parsed.executiveSummary || 'Tier 1 Fast Pass analysis completed across clustered keyframes.',
+          parsed.executiveSummary ||
+          'Tier 1 Fast Pass analysis completed across clustered keyframes.',
         visibleTextAndLogos: Array.isArray(parsed.visibleTextAndLogos)
           ? parsed.visibleTextAndLogos
           : [],
@@ -613,24 +751,47 @@ Use Google Search Grounding to simultaneously:
         geminiReport: currentReport,
         videoFilename,
       });
+      attachSerpTelemetryAndRawMatches(currentReport, serpapiStatus, rawVisualMatches);
 
-      const initialMatches = synthesizeVisualMatchesFromGeminiReport(
+      // Synthesize Gemini grounded matches ONLY as secondary context when SerpApi did not return raw matches,
+      // and NEVER allow Gemini to overwrite or discard Raw Visual Matches from Google Lens / Yandex!
+      const geminiSynthesizedMatches = synthesizeVisualMatchesFromGeminiReport(
         currentReport,
         conditionedFrames
-      ).map((m) => ({
-        ...m,
-        discoveryTier: 'tier1_fast' as const,
-        publishedDate: parsed.firstSeenOrReleaseDate || '2024-07-28',
-      }));
+      )
+        .filter(
+          (m) =>
+            !m.domain.toLowerCase().includes('wikipedia.org') &&
+            !m.url.toLowerCase().includes('wikipedia.org/wiki/')
+        )
+        .map((m) => ({
+          ...m,
+          discoveryTier: 'tier1_fast' as const,
+          publishedDate: parsed.firstSeenOrReleaseDate || '2024-07-28',
+        }));
+
+      const initialMatches =
+        rawVisualMatches.length > 0
+          ? mergePreservingRawVisualMatches({
+              rawVisualMatches,
+              secondaryMatches: geminiSynthesizedMatches,
+            })
+          : geminiSynthesizedMatches;
+
+      const serpDetailSuffix = serpapiStatus.called
+        ? ` · SerpApi: ${serpapiStatus.lensMatchesCount} Lens + ${serpapiStatus.yandexMatchesCount} Yandex matches (${serpapiStatus.callsMade} calls)`
+        : '';
 
       telemetry = updateStageInTelemetry(
         telemetry,
         'tier1_fast',
         'completed',
-        `Tier 1 identified "${currentReport.likelyTitle}" (${confidenceScore}% confidence, category: ${validCategory})`,
+        `Tier 1 identified "${currentReport.likelyTitle}" (${confidenceScore}% confidence, category: ${validCategory})${serpDetailSuffix}`,
         {
           tier1ConfidenceScore: confidenceScore,
           elapsedMs: Date.now() - startedAtMs,
+          serpapiStatus,
+          rawVisualMatches,
         }
       );
 
@@ -639,6 +800,8 @@ Use Google Search Grounding to simultaneously:
         type: 'tier1_partial',
         report: currentReport,
         matches: initialMatches,
+        rawVisualMatches,
+        serpapiStatus,
         telemetry,
       });
 
@@ -648,9 +811,13 @@ Use Google Search Grounding to simultaneously:
         'thumbnail_verify',
         'active',
         `Verifying candidate OpenGraph & YouTube thumbnails against ${referenceDHashes.length} keyframe 64-bit dHashes...`,
-        { elapsedMs: Date.now() - startedAtMs }
+        {
+          elapsedMs: Date.now() - startedAtMs,
+          serpapiStatus,
+          rawVisualMatches,
+        }
       );
-      sendSseEvent({ type: 'stage_update', telemetry });
+      sendSseEvent({ type: 'stage_update', telemetry, serpapiStatus });
 
       const verificationResult = await verifyCandidateThumbnailsConcurrently({
         matches: initialMatches,
@@ -660,17 +827,32 @@ Use Google Search Grounding to simultaneously:
         timeoutMs: 3000,
       });
 
-      let rankedMatches = rankAndDeduplicateProvenanceMatches({
+      const provenanceRanked = rankAndDeduplicateProvenanceMatches({
         matches: verificationResult.verifiedMatches,
         totalFrames: conditionedFrames.length,
         defaultFirstSeenDate: parsed.firstSeenOrReleaseDate,
       });
 
-      currentReport = {
-        ...currentReport,
-        groundedLinks: verificationResult.verifiedGroundedLinks,
-        elapsedMs: Date.now() - startedAtMs,
-      };
+      // Keep Raw Visual Matches (ranked by frame hit count) at the top without letting Gemini overwrite them
+      let rankedMatches =
+        rawVisualMatches.length > 0
+          ? mergePreservingRawVisualMatches({
+              rawVisualMatches,
+              secondaryMatches: provenanceRanked,
+            })
+          : provenanceRanked;
+
+      currentReport = attachSerpTelemetryAndRawMatches(
+        {
+          ...currentReport,
+          groundedLinks: deprioritizeWikipediaLinks(
+            verificationResult.verifiedGroundedLinks
+          ),
+          elapsedMs: Date.now() - startedAtMs,
+        },
+        serpapiStatus,
+        rawVisualMatches
+      );
 
       telemetry = updateStageInTelemetry(
         telemetry,
@@ -680,6 +862,8 @@ Use Google Search Grounding to simultaneously:
         {
           verifiedThumbnailsCount: verificationResult.verifiedCount,
           elapsedMs: Date.now() - startedAtMs,
+          serpapiStatus,
+          rawVisualMatches,
         }
       );
 
@@ -687,22 +871,25 @@ Use Google Search Grounding to simultaneously:
         type: 'thumbnail_verified',
         report: currentReport,
         matches: rankedMatches,
+        rawVisualMatches,
+        serpapiStatus,
         telemetry,
       });
 
       // Early-Exit Gate Check:
-      // In 'fast' mode, always exit after Tier 1 + Thumbnail Verification.
-      // In 'auto' mode (when not forced to escalate), if confidenceScore >= 80 OR at least 1 verified thumbnail match exists, stop immediately!
+      // Note that SerpApi Visual Search ALREADY executed in Tier 1 in parallel with Gemini!
       const meetsAutoEarlyExit =
         mode === 'auto' &&
         !forceTier2 &&
-        (confidenceScore >= 80 || verificationResult.verifiedCount >= 1);
+        (confidenceScore >= 80 ||
+          verificationResult.verifiedCount >= 1 ||
+          rawVisualMatches.length >= 1);
 
       if (mode === 'fast' || meetsAutoEarlyExit) {
         const earlyReason =
           mode === 'fast'
-            ? 'Fast Mode completed in 1 Gemini call (0 extra quota spent).'
-            : `Auto Early-Exit Gate satisfied (${confidenceScore}% confidence & ${verificationResult.verifiedCount} mathematically verified thumbnails · 0 extra quota spent).`;
+            ? `Fast Mode completed in Tier 1${serpapiStatus.called ? ` (Gemini + SerpApi ${serpapiStatus.lensMatchesCount} Lens / ${serpapiStatus.yandexMatchesCount} Yandex matches)` : ''}.`
+            : `Auto Early-Exit Gate satisfied (${confidenceScore}% confidence, ${rawVisualMatches.length} raw SerpApi matches & ${verificationResult.verifiedCount} verified thumbnails).`;
 
         telemetry = updateStageInTelemetry(
           telemetry,
@@ -714,21 +901,29 @@ Use Google Search Grounding to simultaneously:
             earlyExitTriggered: true,
             earlyExitReason: earlyReason,
             elapsedMs: Date.now() - startedAtMs,
+            serpapiStatus,
+            rawVisualMatches,
           }
         );
 
-        currentReport = {
-          ...currentReport,
-          earlyExitTriggered: true,
-          apiCallsConsumed: telemetry.apiCallsConsumed,
-          elapsedMs: telemetry.elapsedMs,
-        };
+        currentReport = attachSerpTelemetryAndRawMatches(
+          {
+            ...currentReport,
+            earlyExitTriggered: true,
+            apiCallsConsumed: telemetry.apiCallsConsumed,
+            elapsedMs: telemetry.elapsedMs,
+          },
+          serpapiStatus,
+          rawVisualMatches
+        );
 
         if (wantsSse) {
           sendSseEvent({
             type: 'complete',
             report: currentReport,
             matches: rankedMatches,
+            rawVisualMatches,
+            serpapiStatus,
             telemetry,
           });
           res.end();
@@ -736,6 +931,8 @@ Use Google Search Grounding to simultaneously:
           res.json({
             report: currentReport,
             matches: rankedMatches,
+            rawVisualMatches,
+            serpapiStatus,
             telemetry,
           });
         }
@@ -743,32 +940,31 @@ Use Google Search Grounding to simultaneously:
       }
 
       // Stage 4: Tier 2 (Deep Forensic Escalation)
-      // Executes in parallel:
-      // 1. Audio/Dialogue Quote Pivot (if trimmed clip <= 15 MB is attached) & Clue/Mirror Pivot
-      // 2. Multi-Engine Fusion (trace.moe if anime detected; SerpApi google_lens + optional yandex_images if key configured)
       telemetry = updateStageInTelemetry(
         telemetry,
         'tier2_deep',
         'active',
-        'Executing Tier 2 Deep Forensic Escalation: Quote Pivot, Mirror Frames & Multi-Engine Fusion in parallel...',
-        { elapsedMs: Date.now() - startedAtMs }
+        'Executing Tier 2 Deep Forensic Escalation: Quote Pivot, Mirror Frames & Anime/Video Provenance in parallel...',
+        {
+          elapsedMs: Date.now() - startedAtMs,
+          serpapiStatus,
+          rawVisualMatches,
+        }
       );
-      sendSseEvent({ type: 'stage_update', telemetry });
+      sendSseEvent({ type: 'stage_update', telemetry, serpapiStatus });
 
-      const envSerpKey =
-        process.env.SERPAPI_KEY && process.env.SERPAPI_KEY !== 'MY_SERPAPI_KEY'
-          ? process.env.SERPAPI_KEY.trim()
-          : '';
-      const activeSerpKey = (body.clientSerpApiKey || '').trim() || envSerpKey;
-
-      // Prepare parallel tasks for Tier 2
       const tier2DeepGeminiPromise = (async () => {
+        if (!tier1SchemaForTier2) {
+          return { deepResp: null, analyzedAudio: false };
+        }
+        const ai = getGeminiClient();
         const deepParts: Array<
           { text: string } | { inlineData: { mimeType: string; data: string } }
         > = [];
 
-        // Include top 2 horizontally mirrored fallback frames if prepared
-        const mirroredFrames = conditionedFrames.filter((f) => Boolean(f.mirroredDataUrl)).slice(0, 2);
+        const mirroredFrames = conditionedFrames
+          .filter((f) => Boolean(f.mirroredDataUrl))
+          .slice(0, 2);
         for (let i = 0; i < mirroredFrames.length; i++) {
           const mf = mirroredFrames[i];
           const { mimeType, base64Data } = parseDataUrl(mf.mirroredDataUrl!);
@@ -821,7 +1017,10 @@ Known OCR Chyrons: ${ocrClues}
 Known @Handles: ${handleClues}
 Known Quotes: ${quoteClues}
 ${pivotClue ? `User-Selected Clue Chip Pivot: ${pivotClue}` : ''}
-Run targeted exact-match quoted searches on extracted @handles, verbatim 5-10 word dialogue quotes, OCR chyrons, and mirrored frame compositions. Return refined title, creator, confidenceScore (0-100), verbatim spokenQuotesOrLyrics, and earliest known publication date.`,
+
+${buildAntiWikipediaVideoFocusPromptRules()}
+
+Run targeted exact-match quoted searches on extracted @handles, verbatim 5-10 word dialogue quotes, OCR chyrons, and mirrored frame compositions. Focus strictly on identifying the exact video, scene, episode, clip title, channel, or original upload URL. If no exact video source was found, state clearly "No Exact Video Source Found — Unidentified Clip" rather than falling back to a Wikipedia biography.`,
         });
 
         try {
@@ -832,7 +1031,7 @@ Run targeted exact-match quoted searches on extracted @handles, verbatim 5-10 wo
             config: {
               tools: [{ googleSearch: {} }],
               responseMimeType: 'application/json',
-              responseSchema: tier1Schema,
+              responseSchema: tier1SchemaForTier2,
             },
           });
           return { deepResp, analyzedAudio };
@@ -846,33 +1045,11 @@ Run targeted exact-match quoted searches on extracted @handles, verbatim 5-10 wo
           ? queryTraceMoeAnimeEngine(conditionedFrames[0].dataUrl)
           : Promise.resolve({ traceMoeMatch: null, visualMatches: [] });
 
-      const serpApiPromise =
-        activeSerpKey && conditionedFrames.length > 0
-          ? Promise.all(
-              conditionedFrames.slice(0, 2).map(async (f) => {
-                telemetry.apiCallsConsumed += 1;
-                const matches = await querySerpApiMultiEngineForFrame({
-                  frame: f,
-                  apiKey: activeSerpKey,
-                  enableYandex: body.enableYandex,
-                });
-                return {
-                  frameId: f.id,
-                  timestamp: f.timestamp,
-                  formattedTime: f.formattedTime,
-                  matches,
-                } satisfies FrameMatchPayload;
-              })
-            )
-          : Promise.resolve([] as FrameMatchPayload[]);
-
-      const [deepGeminiOutcome, traceMoeOutcome, serpPayloads] = await Promise.all([
+      const [deepGeminiOutcome, traceMoeOutcome] = await Promise.all([
         tier2DeepGeminiPromise,
         traceMoePromise,
-        serpApiPromise,
       ]);
 
-      // Merge Tier 2 Deep Gemini findings
       if (deepGeminiOutcome.deepResp) {
         try {
           const rawDeep = (deepGeminiOutcome.deepResp.text ?? '{}').trim();
@@ -932,23 +1109,10 @@ Run targeted exact-match quoted searches on extracted @handles, verbatim 5-10 wo
         currentReport.traceMoeMatch = traceMoeOutcome.traceMoeMatch;
       }
 
-      // Collect additional matches from Tier 2 pivots
       const tier2AdditionalMatches: AggregatedLensMatch[] = [
         ...traceMoeOutcome.visualMatches,
       ];
 
-      if (serpPayloads.length > 0) {
-        const aggregatedSerp = aggregateAndRankLensMatches(
-          serpPayloads,
-          conditionedFrames.length
-        ).map((m) => ({
-          ...m,
-          discoveryTier: (body.enableYandex ? 'yandex' : 'tier2_deep') as AggregatedLensMatch['discoveryTier'],
-        }));
-        tier2AdditionalMatches.push(...aggregatedSerp);
-      }
-
-      // Add targeted exact-match quote & @handle pivot links discovered in Tier 2
       for (const quote of currentReport.spokenQuotesOrLyrics.slice(0, 2)) {
         const words = quote.trim().split(/\s+/).slice(0, 9).join(' ');
         if (words.length > 6) {
@@ -974,7 +1138,6 @@ Run targeted exact-match quoted searches on extracted @handles, verbatim 5-10 wo
         }
       }
 
-      // Verify any new Tier 2 candidate thumbnails and run Provenance Ranking across all tiers
       const combinedMatches = [...rankedMatches, ...tier2AdditionalMatches];
       const tier2Verified = await verifyCandidateThumbnailsConcurrently({
         matches: combinedMatches,
@@ -984,10 +1147,18 @@ Run targeted exact-match quoted searches on extracted @handles, verbatim 5-10 wo
         timeoutMs: 3000,
       });
 
-      rankedMatches = rankAndDeduplicateProvenanceMatches({
+      const tier2Provenance = rankAndDeduplicateProvenanceMatches({
         matches: tier2Verified.verifiedMatches,
         totalFrames: conditionedFrames.length,
       });
+
+      rankedMatches =
+        rawVisualMatches.length > 0
+          ? mergePreservingRawVisualMatches({
+              rawVisualMatches,
+              secondaryMatches: tier2Provenance,
+            })
+          : tier2Provenance;
 
       telemetry = updateStageInTelemetry(
         telemetry,
@@ -999,21 +1170,30 @@ Run targeted exact-match quoted searches on extracted @handles, verbatim 5-10 wo
           earlyExitTriggered: false,
           verifiedThumbnailsCount: tier2Verified.verifiedCount,
           elapsedMs: Date.now() - startedAtMs,
+          serpapiStatus,
+          rawVisualMatches,
         }
       );
 
-      currentReport = {
-        ...currentReport,
-        apiCallsConsumed: telemetry.apiCallsConsumed,
-        elapsedMs: telemetry.elapsedMs,
-        webIntelligence: buildEnrichedWebIntelligence(currentReport),
-      };
+      currentReport = attachSerpTelemetryAndRawMatches(
+        {
+          ...currentReport,
+          groundedLinks: deprioritizeWikipediaLinks(currentReport.groundedLinks),
+          apiCallsConsumed: telemetry.apiCallsConsumed,
+          elapsedMs: telemetry.elapsedMs,
+          webIntelligence: buildEnrichedWebIntelligence(currentReport),
+        },
+        serpapiStatus,
+        rawVisualMatches
+      );
 
       if (wantsSse) {
         sendSseEvent({
           type: 'complete',
           report: currentReport,
           matches: rankedMatches,
+          rawVisualMatches,
+          serpapiStatus,
           telemetry,
         });
         res.end();
@@ -1021,6 +1201,8 @@ Run targeted exact-match quoted searches on extracted @handles, verbatim 5-10 wo
         res.json({
           report: currentReport,
           matches: rankedMatches,
+          rawVisualMatches,
+          serpapiStatus,
           telemetry,
         });
       }
@@ -1031,10 +1213,16 @@ Run targeted exact-match quoted searches on extracted @handles, verbatim 5-10 wo
         sendSseEvent({
           type: 'error',
           error: rawMessage,
+          serpapiStatus,
+          rawVisualMatches,
         });
         res.end();
       } else {
-        res.status(200).json({ error: rawMessage });
+        res.status(200).json({
+          error: rawMessage,
+          serpapiStatus,
+          rawVisualMatches,
+        });
       }
     }
   });

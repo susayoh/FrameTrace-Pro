@@ -4,6 +4,7 @@ import {
   computeDeterministicDHash64,
   computeHammingDistance64,
 } from '../../src/utils/searchPrep';
+import { canonicalizeVisualMatchUrl } from './serpApiEngine';
 
 /**
  * Extracts a YouTube 11-character video ID from standard watch, short, or embed URLs.
@@ -409,25 +410,46 @@ export function rankAndDeduplicateProvenanceMatches(params: {
   const byNormalizedUrl = new Map<string, AggregatedLensMatch>();
 
   for (const m of matches) {
-    const key = (m.normalizedUrl || m.url || '').toLowerCase().replace(/\/+$/, '');
+    const { canonicalUrl, normalizedKey } = canonicalizeVisualMatchUrl(m.url || m.normalizedUrl || '');
+    const key = (normalizedKey || m.normalizedUrl || m.url || '').toLowerCase().replace(/\/+$/, '');
     if (!key) continue;
 
     const existing = byNormalizedUrl.get(key);
+    const mAny = m as AggregatedLensMatch & {
+      isExactMatch?: boolean;
+      matchSubtype?: string;
+      exactMatchCount?: number;
+      weightedRankScore?: number;
+    };
+    const isExact = Boolean(mAny.isExactMatch || mAny.matchSubtype === 'exact_match');
+
     if (!existing) {
       byNormalizedUrl.set(key, {
         ...m,
+        url: canonicalUrl || m.url,
+        normalizedUrl: normalizedKey || m.normalizedUrl,
         totalFrames: Math.max(m.totalFrames || 1, totalFrames || 1),
-      });
+        ...(isExact ? { isExactMatch: true, matchSubtype: 'exact_match' } : {}),
+      } as AggregatedLensMatch);
     } else {
+      const existingAny = existing as AggregatedLensMatch & {
+        isExactMatch?: boolean;
+        matchSubtype?: string;
+        exactMatchCount?: number;
+        weightedRankScore?: number;
+      };
       const mergedTimestamps = Array.from(
         new Set([...existing.matchedTimestamps, ...m.matchedTimestamps])
       );
       const mergedFrameIds = Array.from(
         new Set([...existing.matchedFrameIds, ...m.matchedFrameIds])
       );
-      const hits = Math.max(existing.hits, m.hits, mergedTimestamps.length);
+      const hits = Math.max(existing.hits, m.hits, mergedTimestamps.length, mergedFrameIds.length);
+      const combinedExact = Boolean(existingAny.isExactMatch || isExact);
       byNormalizedUrl.set(key, {
         ...existing,
+        url: canonicalUrl || existing.url,
+        normalizedUrl: normalizedKey || existing.normalizedUrl,
         hits,
         totalFrames: Math.max(existing.totalFrames, m.totalFrames, totalFrames || 1),
         matchedTimestamps: mergedTimestamps,
@@ -443,7 +465,8 @@ export function rankAndDeduplicateProvenanceMatches(params: {
         ),
         publishedDate: existing.publishedDate || m.publishedDate,
         discoveryTier: existing.discoveryTier || m.discoveryTier,
-      });
+        ...(combinedExact ? { isExactMatch: true, matchSubtype: 'exact_match' } : {}),
+      } as AggregatedLensMatch);
     }
   }
 
@@ -478,13 +501,35 @@ export function rankAndDeduplicateProvenanceMatches(params: {
     };
   });
 
-  // Sort by verifiedVisualMatchPercent * hits descending, then bestPosition ascending
+  // Sort by weighted frame hits (exact_matches weighted 3x higher than visual_matches) + verifiedVisualMatchPercent, then bestPosition ascending
   withDates.sort((a, b) => {
+    const aAny = a as AggregatedLensMatch & {
+      isExactMatch?: boolean;
+      matchSubtype?: string;
+      weightedRankScore?: number;
+    };
+    const bAny = b as AggregatedLensMatch & {
+      isExactMatch?: boolean;
+      matchSubtype?: string;
+      weightedRankScore?: number;
+    };
+    const aIsExact = Boolean(aAny.isExactMatch || aAny.matchSubtype === 'exact_match');
+    const bIsExact = Boolean(bAny.isExactMatch || bAny.matchSubtype === 'exact_match');
+    const aWeightedHits =
+      typeof aAny.weightedRankScore === 'number'
+        ? aAny.weightedRankScore
+        : a.hits * (aIsExact ? 3 : 1);
+    const bWeightedHits =
+      typeof bAny.weightedRankScore === 'number'
+        ? bAny.weightedRankScore
+        : b.hits * (bIsExact ? 3 : 1);
+
     const scoreA =
-      (a.verifiedVisualMatchPercent || a.similarityScore || 80) + a.hits * 6;
+      (a.verifiedVisualMatchPercent || a.similarityScore || 80) + aWeightedHits * 10;
     const scoreB =
-      (b.verifiedVisualMatchPercent || b.similarityScore || 80) + b.hits * 6;
+      (b.verifiedVisualMatchPercent || b.similarityScore || 80) + bWeightedHits * 10;
     if (scoreB !== scoreA) return scoreB - scoreA;
+    if (aIsExact !== bIsExact) return aIsExact ? -1 : 1;
     return (a.bestPosition || 99) - (b.bestPosition || 99);
   });
 

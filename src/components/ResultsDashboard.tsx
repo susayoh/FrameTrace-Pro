@@ -138,6 +138,95 @@ const MATCH_TYPE_TABS: MatchFilterTab[] = [
   'Edited / Remixed Version',
 ];
 
+export interface SerpApiStatusTelemetryView {
+  configured: boolean;
+  serperConfigured?: boolean;
+  called: boolean;
+  callsMade: number;
+  providerMode?: 'auto' | 'serper' | 'serpapi';
+  providerUsed?: 'serper' | 'serpapi' | 'hybrid';
+  lensMatchesCount: number;
+  yandexMatchesCount: number;
+  safeSearchOff?: boolean;
+  enableYandex?: boolean;
+  publicBaseUrlDetected?: boolean;
+  yandexHostProvider?: 'imgbb' | 'litterbox' | 'skipped';
+  yandexError?: string;
+  error?: string;
+}
+
+function upgradeClientMatchThumbnailToHighRes(
+  rawThumbUrl: string,
+  targetLink?: string
+): string {
+  const thumb = (rawThumbUrl || '').trim();
+  const link = (targetLink || '').trim();
+
+  const extractYtId = (u: string): string | null => {
+    if (!u) return null;
+    const m =
+      u.match(
+        /(?:youtube\.com\/(?:watch\?.*v=|shorts\/|embed\/|live\/)|youtu\.be\/)([a-zA-Z0-9_-]{6,})/i
+      ) || u.match(/ytimg\.com\/vi(?:_webp)?\/([a-zA-Z0-9_-]{6,})\//i);
+    return m ? m[1] : null;
+  };
+
+  const ytId = extractYtId(link) || extractYtId(thumb);
+  const isLowResEncrypted = thumb.toLowerCase().includes('encrypted-tbn');
+
+  if (ytId) {
+    // Always strip ?sqp=...&rs=... downscaling parameters and promote YouTube thumbnails to 1920x1080 Full HD
+    if (
+      !thumb ||
+      isLowResEncrypted ||
+      thumb.includes('ytimg.com/')
+    ) {
+      return `https://i.ytimg.com/vi/${ytId}/maxresdefault.jpg`;
+    }
+  }
+
+  const dmMatch =
+    link.match(/dailymotion\.com\/(?:embed\/)?video\/([a-zA-Z0-9]+)/i) ||
+    link.match(/dai\.ly\/([a-zA-Z0-9]+)/i);
+  if (dmMatch?.[1] && (!thumb || isLowResEncrypted)) {
+    return `https://www.dailymotion.com/thumbnail/video/${dmMatch[1]}`;
+  }
+
+  if (thumb.includes('i.vimeocdn.com/video/')) {
+    return thumb
+      .replace(/_\d+x\d+(\.(?:jpg|webp|png))/i, '_1920x1080$1')
+      .replace(/_\d+(\.(?:jpg|webp|png))/i, '_1920$1');
+  }
+
+  if (
+    thumb.includes('googleusercontent.com/') ||
+    thumb.includes('ggpht.com/') ||
+    thumb.includes('lh3.google.com/') ||
+    thumb.includes('bp.blogspot.com/')
+  ) {
+    return thumb
+      .replace(/=w\d+(-h\d+)?(-[a-zA-Z0-9-]+)?$/i, '=w2048')
+      .replace(/=s\d+(-[a-zA-Z0-9-]+)?$/i, '=s2048');
+  }
+
+  if (/upload\.wikimedia\.org\/wikipedia\/commons\/thumb\//i.test(thumb)) {
+    return thumb.replace(/\/\d+px-([^/]+)$/i, '/2048px-$1');
+  }
+
+  return thumb;
+}
+
+export interface RawVisualMatchViewItem extends AggregatedLensMatch {
+  engineSource?: 'google_lens' | 'yandex_images' | 'multi_engine';
+  rawMatchType?: 'exact_match' | 'visual_match' | 'yandex_image' | 'yandex_similar' | 'yandex_site';
+  matchSubtype?: 'exact_match' | 'visual_match' | 'yandex_image' | 'yandex_similar' | 'yandex_site';
+  isExactMatch?: boolean;
+  exactMatchCount?: number;
+  visualMatchCount?: number;
+  weightedRankScore?: number;
+  sourceName?: string;
+}
+
 export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
   geminiReport,
   lensMatches,
@@ -214,6 +303,299 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
   );
   const [bgJobRunNonce, setBgJobRunNonce] = useState<number>(0);
   const [isExecutiveSummaryExpanded, setIsExecutiveSummaryExpanded] = useState<boolean>(false);
+
+  // SerpApi SafeSearch Off (safe=off) & Enable Yandex Visual Search (default false) toggles
+  const [safeSearchOff, setSafeSearchOff] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('frametrace_safesearch_off_v1') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [enableYandex, setEnableYandex] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('frametrace_enable_yandex_v1') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [serverSerpConfigured, setServerSerpConfigured] = useState<boolean>(false);
+  const [clientSerpKeyPresent, setClientSerpKeyPresent] = useState<boolean>(() => {
+    try {
+      const k1 = localStorage.getItem('frametrace_serpapi_key_v1') || '';
+      const k2 = localStorage.getItem('frametrace_serper_key_v1') || '';
+      return k1.trim().length > 0 || k2.trim().length > 0;
+    } catch {
+      return false;
+    }
+  });
+  const [searchProviderPref, setSearchProviderPref] = useState<'auto' | 'serper' | 'serpapi'>(() => {
+    try {
+      const saved = (localStorage.getItem('frametrace_search_provider_v1') || 'auto')
+        .trim()
+        .toLowerCase();
+      if (saved === 'serper' || saved === 'serpapi' || saved === 'auto') return saved;
+      return 'auto';
+    } catch {
+      return 'auto';
+    }
+  });
+
+  // Sync SafeSearch Off (safe=off), Enable Yandex (default false), ImgBB key, Serper key, Search Provider, and client SerpApi key with backend /api/config/serpapi
+  const syncSerpApiConfigWithServer = React.useCallback(
+    async (nextSafeOff: boolean, nextEnableYandex: boolean) => {
+      let storedKey = '';
+      let storedSerperKey = '';
+      let storedProvider: 'auto' | 'serper' | 'serpapi' = 'auto';
+      let storedImgbbKey = '';
+      try {
+        storedKey = (localStorage.getItem('frametrace_serpapi_key_v1') || '').trim();
+        storedSerperKey = (localStorage.getItem('frametrace_serper_key_v1') || '').trim();
+        const rawProv = (localStorage.getItem('frametrace_search_provider_v1') || 'auto')
+          .trim()
+          .toLowerCase();
+        if (rawProv === 'serper' || rawProv === 'serpapi' || rawProv === 'auto') {
+          storedProvider = rawProv;
+        }
+        storedImgbbKey = (localStorage.getItem('frametrace_imgbb_key_v1') || '').trim();
+      } catch {
+        storedKey = '';
+        storedSerperKey = '';
+        storedImgbbKey = '';
+      }
+      setClientSerpKeyPresent(storedKey.length > 0 || storedSerperKey.length > 0);
+      setSearchProviderPref(storedProvider);
+      try {
+        const res = await fetch('/api/config/serpapi', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            safeSearchOff: nextSafeOff,
+            enableYandex: nextEnableYandex,
+            clientSerpApiKey: storedKey,
+            clientSerperApiKey: storedSerperKey,
+            searchProvider: storedProvider,
+            imgbbApiKey: storedImgbbKey,
+          }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          const isConfigured = Boolean(
+            data.configured ||
+              data.serpApiConfigured ||
+              data.serperConfigured ||
+              data.hasServerSerpApiKey ||
+              data.hasServerSerperApiKey
+          );
+          setServerSerpConfigured(isConfigured);
+        }
+      } catch {
+        // Ignore network errors during initial config sync
+      }
+    },
+    []
+  );
+
+  React.useEffect(() => {
+    syncSerpApiConfigWithServer(safeSearchOff, enableYandex);
+  }, [safeSearchOff, enableYandex, syncSerpApiConfigWithServer]);
+
+  // Listen for updates from SettingsDrawer
+  React.useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleConfigSync = () => {
+      try {
+        const nextSafe = localStorage.getItem('frametrace_safesearch_off_v1') === 'true';
+        const nextYandex = localStorage.getItem('frametrace_enable_yandex_v1') === 'true';
+        const nextKey = (localStorage.getItem('frametrace_serpapi_key_v1') || '').trim();
+        const nextSerperKey = (localStorage.getItem('frametrace_serper_key_v1') || '').trim();
+        const rawProv = (localStorage.getItem('frametrace_search_provider_v1') || 'auto')
+          .trim()
+          .toLowerCase();
+        setSafeSearchOff(nextSafe);
+        setEnableYandex(nextYandex);
+        setClientSerpKeyPresent(nextKey.length > 0 || nextSerperKey.length > 0);
+        if (rawProv === 'serper' || rawProv === 'serpapi' || rawProv === 'auto') {
+          setSearchProviderPref(rawProv);
+        }
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener('frametrace-serp-config-updated', handleConfigSync);
+    window.addEventListener('storage', handleConfigSync);
+    return () => {
+      window.removeEventListener('frametrace-serp-config-updated', handleConfigSync);
+      window.removeEventListener('storage', handleConfigSync);
+    };
+  }, []);
+
+  const handleToggleSafeSearchOff = () => {
+    const nextVal = !safeSearchOff;
+    setSafeSearchOff(nextVal);
+    try {
+      localStorage.setItem('frametrace_safesearch_off_v1', nextVal ? 'true' : 'false');
+      window.dispatchEvent(new Event('frametrace-serp-config-updated'));
+    } catch {
+      // ignore storage errors
+    }
+    syncSerpApiConfigWithServer(nextVal, enableYandex);
+  };
+
+  const handleToggleEnableYandex = () => {
+    const nextVal = !enableYandex;
+    setEnableYandex(nextVal);
+    try {
+      localStorage.setItem('frametrace_enable_yandex_v1', nextVal ? 'true' : 'false');
+      window.dispatchEvent(new Event('frametrace-serp-config-updated'));
+    } catch {
+      // ignore storage errors
+    }
+    syncSerpApiConfigWithServer(safeSearchOff, nextVal);
+  };
+
+  // Resolve live serpapiStatus telemetry from response payload (streamingTelemetry or geminiReport) or config state
+  const activeSerpApiStatus: SerpApiStatusTelemetryView = React.useMemo(() => {
+    const fromTelemetry = (streamingTelemetry as unknown as { serpapiStatus?: SerpApiStatusTelemetryView })
+      ?.serpapiStatus;
+    const fromReport = (geminiReport as unknown as { serpapiStatus?: SerpApiStatusTelemetryView })
+      ?.serpapiStatus;
+    const rawStatus = fromTelemetry || fromReport;
+
+    if (rawStatus && typeof rawStatus === 'object') {
+      return {
+        configured: Boolean(rawStatus.configured),
+        serperConfigured: rawStatus.serperConfigured,
+        called: Boolean(rawStatus.called),
+        callsMade: Number(rawStatus.callsMade || 0),
+        providerMode: rawStatus.providerMode || searchProviderPref,
+        providerUsed:
+          rawStatus.providerUsed ||
+          (searchProviderPref === 'serper' ? 'serper' : 'serpapi'),
+        lensMatchesCount: Number(rawStatus.lensMatchesCount || 0),
+        yandexMatchesCount: Number(rawStatus.yandexMatchesCount || 0),
+        safeSearchOff:
+          typeof rawStatus.safeSearchOff === 'boolean' ? rawStatus.safeSearchOff : safeSearchOff,
+        enableYandex:
+          typeof rawStatus.enableYandex === 'boolean' ? rawStatus.enableYandex : enableYandex,
+        publicBaseUrlDetected: rawStatus.publicBaseUrlDetected,
+        yandexHostProvider: rawStatus.yandexHostProvider,
+        yandexError: rawStatus.yandexError,
+        error: rawStatus.error || lensError || undefined,
+      };
+    }
+
+    const isConfigured = Boolean(serverSerpConfigured || clientSerpKeyPresent);
+    return {
+      configured: isConfigured,
+      called: false,
+      callsMade: 0,
+      providerMode: searchProviderPref,
+      providerUsed: searchProviderPref === 'serper' ? 'serper' : 'serpapi',
+      lensMatchesCount: 0,
+      yandexMatchesCount: 0,
+      safeSearchOff,
+      enableYandex,
+      error: lensError || undefined,
+    };
+  }, [
+    streamingTelemetry,
+    geminiReport,
+    serverSerpConfigured,
+    clientSerpKeyPresent,
+    searchProviderPref,
+    safeSearchOff,
+    enableYandex,
+    lensError,
+  ]);
+
+  // Dedicated, unfiltered Raw Visual Matches (Google Lens & Yandex) where Google Lens exact_matches are weighted 3x higher than visual_matches
+  const rawVisualMatchesRanked: RawVisualMatchViewItem[] = React.useMemo(() => {
+    const fromTelemetry = (
+      streamingTelemetry as unknown as { rawVisualMatches?: RawVisualMatchViewItem[] }
+    )?.rawVisualMatches;
+    const fromReport = (
+      geminiReport as unknown as { rawVisualMatches?: RawVisualMatchViewItem[] }
+    )?.rawVisualMatches;
+
+    const explicitRaw =
+      Array.isArray(fromTelemetry) && fromTelemetry.length > 0
+        ? fromTelemetry
+        : Array.isArray(fromReport) && fromReport.length > 0
+          ? fromReport
+          : null;
+
+    const computeEffectiveRankScore = (item: RawVisualMatchViewItem): number => {
+      if (typeof item.weightedRankScore === 'number' && Number.isFinite(item.weightedRankScore)) {
+        return item.weightedRankScore;
+      }
+      const isExact = Boolean(
+        item.isExactMatch ||
+          item.rawMatchType === 'exact_match' ||
+          item.matchSubtype === 'exact_match'
+      );
+      const hits = Math.max(1, item.hits || 1);
+      if (typeof item.exactMatchCount === 'number' || typeof item.visualMatchCount === 'number') {
+        return (item.exactMatchCount || 0) * 3 + (item.visualMatchCount || 0) * 1;
+      }
+      return isExact ? hits * 3 : hits * 1;
+    };
+
+    if (explicitRaw && explicitRaw.length > 0) {
+      return [...explicitRaw].sort((a, b) => {
+        const scoreDiff = computeEffectiveRankScore(b) - computeEffectiveRankScore(a);
+        if (scoreDiff !== 0) return scoreDiff;
+        if ((b.hits || 1) !== (a.hits || 1)) return (b.hits || 1) - (a.hits || 1);
+        const aExact = Boolean(a.isExactMatch || a.rawMatchType === 'exact_match' || a.matchSubtype === 'exact_match');
+        const bExact = Boolean(b.isExactMatch || b.rawMatchType === 'exact_match' || b.matchSubtype === 'exact_match');
+        if (aExact !== bExact) return aExact ? -1 : 1;
+        return (a.bestPosition || 99) - (b.bestPosition || 99);
+      });
+    }
+
+    // Fallback when viewing initial/restored keyframes before live SerpApi response:
+    // filter out any generic Wikipedia/Wikimedia biography links and rank with 3x exact_match boost
+    return [...lensMatches]
+      .filter((m) => {
+        const u = (m.url || '').toLowerCase();
+        const d = (m.domain || '').toLowerCase();
+        return !u.includes('wikipedia.org') && !d.includes('wikipedia.org') && !u.includes('wikimedia.org');
+      })
+      .map((m) => {
+        const existing = m as RawVisualMatchViewItem;
+        const lowerDomain = (m.domain || '').toLowerCase();
+        const engineSource: 'google_lens' | 'yandex_images' | 'multi_engine' =
+          existing.engineSource ||
+          (lowerDomain.includes('yandex') ? 'yandex_images' : 'google_lens');
+        const isExact =
+          typeof existing.isExactMatch === 'boolean'
+            ? existing.isExactMatch
+            : existing.rawMatchType === 'exact_match' ||
+              existing.matchSubtype === 'exact_match' ||
+              m.hits >= 2;
+        const hits = Math.max(1, m.hits || 1);
+        return {
+          ...existing,
+          engineSource,
+          isExactMatch: isExact,
+          rawMatchType:
+            existing.rawMatchType ||
+            (isExact ? 'exact_match' : 'visual_match'),
+          weightedRankScore:
+            typeof existing.weightedRankScore === 'number'
+              ? existing.weightedRankScore
+              : isExact
+                ? hits * 3
+                : hits * 1,
+        };
+      })
+      .sort((a, b) => {
+        const scoreDiff = computeEffectiveRankScore(b) - computeEffectiveRankScore(a);
+        if (scoreDiff !== 0) return scoreDiff;
+        if ((b.hits || 1) !== (a.hits || 1)) return (b.hits || 1) - (a.hits || 1);
+        return (a.bestPosition || 99) - (b.bestPosition || 99);
+      });
+  }, [streamingTelemetry, geminiReport, lensMatches]);
 
   const isAnomalyFlaggingEnabled =
     typeof externalAnomalyFlagging === 'boolean'
@@ -773,6 +1155,161 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
             );
           })}
         </div>
+
+        {/* SerpApi Visual Search Status Telemetry Badge, Yandex Public Host Status & SafeSearch Off Control Bar */}
+        <div
+          data-testid="serpapi-status-badge"
+          className={`p-3.5 rounded-md border flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
+            activeSerpApiStatus.error
+              ? 'bg-rose-950/30 border-rose-500/50'
+              : activeSerpApiStatus.called
+                ? 'bg-emerald-950/25 border-emerald-500/45'
+                : activeSerpApiStatus.configured
+                  ? 'bg-[#141311] border-sky-500/40'
+                  : 'bg-[#141311] border-[#312F2B]'
+          }`}
+        >
+          <div className="space-y-1.5 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                data-testid="serpapi-status-state-pill"
+                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded text-[11px] font-mono font-bold border ${
+                  activeSerpApiStatus.error
+                    ? 'bg-rose-500/20 border-rose-400 text-rose-200'
+                    : activeSerpApiStatus.called
+                      ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
+                      : activeSerpApiStatus.configured
+                        ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                        : 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                }`}
+              >
+                <KeyRound className="w-3 h-3 shrink-0" />
+                <span>
+                  {activeSerpApiStatus.error
+                    ? 'SERPAPI ERROR'
+                    : activeSerpApiStatus.called
+                      ? 'SERPAPI TIER-1 FIRED (PARALLEL WITH GEMINI)'
+                      : activeSerpApiStatus.configured
+                        ? 'SERPAPI CONFIGURED (IMMEDIATE TIER-1 READY)'
+                        : 'SERPAPI KEY NOT CONFIGURED'}
+                </span>
+              </span>
+
+              <span
+                data-testid="serpapi-status-telemetry-metrics"
+                className="text-xs font-mono text-[#ECEAE4] flex flex-wrap items-center gap-2"
+              >
+                <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
+                  providerUsed:{' '}
+                  <strong className="text-emerald-300">
+                    {activeSerpApiStatus.providerUsed || searchProviderPref}
+                  </strong>
+                </span>
+                <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
+                  configured: <strong>{String(activeSerpApiStatus.configured)}</strong>
+                </span>
+                <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
+                  called: <strong>{String(activeSerpApiStatus.called)}</strong>
+                </span>
+                <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
+                  callsMade: <strong className="text-[#D97757]">{activeSerpApiStatus.callsMade}</strong>
+                </span>
+                <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
+                  lensMatchesCount:{' '}
+                  <strong className="text-emerald-300">{activeSerpApiStatus.lensMatchesCount}</strong>
+                </span>
+                <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
+                  yandexMatchesCount:{' '}
+                  <strong className="text-sky-300">{activeSerpApiStatus.yandexMatchesCount}</strong>
+                </span>
+                <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
+                  yandexEnabled:{' '}
+                  <strong className={activeSerpApiStatus.enableYandex ? 'text-sky-300' : 'text-[#A6A29A]'}>
+                    {String(Boolean(activeSerpApiStatus.enableYandex))}
+                  </strong>
+                </span>
+              </span>
+            </div>
+
+            {activeSerpApiStatus.yandexError && (
+              <div
+                data-testid="serpapi-status-yandex-error"
+                className="px-2.5 py-1.5 rounded bg-amber-950/40 border border-amber-500/50 text-xs font-mono text-amber-200 flex items-center gap-2"
+              >
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span>
+                  <strong>yandexError (0 Yandex credits burned):</strong> {activeSerpApiStatus.yandexError}
+                </span>
+              </div>
+            )}
+
+            {activeSerpApiStatus.error ? (
+              <p
+                data-testid="serpapi-status-error-text"
+                className="text-xs font-mono text-rose-300 leading-snug"
+              >
+                SerpApi Error: {activeSerpApiStatus.error}
+              </p>
+            ) : (
+              <p className="text-[11px] font-mono text-[#A6A29A]">
+                Runs immediately in Tier 1 · Google Lens (
+                <code className="text-[#ECEAE4]">POST /image → engine=google_lens&amp;type=all</code>
+                {safeSearchOff ? '&safe=off' : ''} · <strong className="text-emerald-300">exact_matches weighted 3×</strong>)
+                {enableYandex
+                  ? ' + Yandex Images enabled (auto-expiring ImgBB 10m / Litterbox 1h host with HEAD image/* verification)'
+                  : ' · Yandex Visual Search OFF by default (saves 2× SerpApi credits)'}
+              </p>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={enableYandex}
+              data-testid="serpapi-enable-yandex-toggle"
+              onClick={handleToggleEnableYandex}
+              title="Enable Yandex Visual Search (uploads frames to auto-expiring public ImgBB/Litterbox URL and verifies HEAD image/* before calling engine=yandex_images)"
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-mono border transition-colors cursor-pointer ${
+                enableYandex
+                  ? 'bg-sky-500 border-sky-300 text-[#141311] font-bold'
+                  : 'bg-[#1A1917] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
+              }`}
+            >
+              <span>
+                Yandex Visual Search: {enableYandex ? 'ON' : 'OFF (1× Credit)'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={safeSearchOff}
+              data-testid="serpapi-safesearch-off-toggle"
+              onClick={handleToggleSafeSearchOff}
+              title="Pass safe=off to Google Lens SerpApi queries for unfiltered visual match results"
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-mono border transition-colors cursor-pointer ${
+                safeSearchOff
+                  ? 'bg-[#D97757] border-[#F2A88D] text-[#141311] font-bold'
+                  : 'bg-[#1A1917] hover:bg-[#2C2A26] border-[#312F2B] text-[#ECEAE4]'
+              }`}
+            >
+              <span>
+                SafeSearch Off (safe=off): {safeSearchOff ? 'ON' : 'OFF'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="serpapi-open-settings-btn"
+              onClick={onOpenSettings}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] text-xs font-mono text-[#ECEAE4] transition-colors cursor-pointer"
+            >
+              <KeyRound className="w-3.5 h-3.5 text-[#D97757]" />
+              <span>{activeSerpApiStatus.configured ? 'SerpApi Settings' : 'Configure SERPAPI_KEY'}</span>
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Restored Past Trace Confirmation Banner & Active Media Preview when a user clicks a past trace in HistorySidebar */}
@@ -913,16 +1450,22 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
             </h2>
             <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-[#A6A29A]">
               <a
+                href="#raw-visual-matches-section"
+                className="px-2 py-0.5 rounded bg-[#141311] hover:bg-[#2C2A26] border border-[#D97757]/60 text-[#F2A88D] font-semibold transition-colors"
+              >
+                1. Raw Visual Matches ({rawVisualMatchesRanked.length})
+              </a>
+              <a
                 href="#identified-source-report"
                 className="px-2 py-0.5 rounded bg-[#141311] hover:bg-[#2C2A26] border border-[#312F2B] text-[#ECEAE4] transition-colors"
               >
-                1. Identified Source
+                2. Identified Source
               </a>
               <a
                 href="#visual-matches-panel"
                 className="px-2 py-0.5 rounded bg-[#141311] hover:bg-[#2C2A26] border border-[#312F2B] text-[#ECEAE4] transition-colors"
               >
-                2. Visual Matches ({lensMatches.length})
+                3. Filtered Matches ({lensMatches.length})
               </a>
               {showDevToolsMode && (
                 <a
@@ -1197,6 +1740,219 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
           </div>
         </div>
       )}
+
+      {/* Dedicated, Unfiltered Section: Raw Visual Matches (Google Lens & Yandex) Ranked by Frame Hit Count */}
+      <section
+        id="raw-visual-matches-section"
+        data-testid="raw-visual-matches-section"
+        aria-label="Raw Visual Matches from Google Lens and Yandex Ranked by Frame Hit Count"
+        className="bg-[#22211E] border border-[#D97757]/60 rounded-lg overflow-hidden shadow-md"
+      >
+        <div className="px-6 py-4 bg-[#141311] border-b border-[#312F2B] flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="px-2 py-0.5 rounded bg-[#D97757]/20 border border-[#D97757]/60 text-[10px] font-mono font-bold text-[#D97757]">
+                UNFILTERED VISUAL ENGINE OUTPUT · RANKED BY FRAME HIT COUNT
+              </span>
+              <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-[10px] font-mono font-semibold text-emerald-300">
+                NEVER OVERWRITTEN BY GEMINI OR WIKIPEDIA BIOS
+              </span>
+            </div>
+            <h2 className="text-base sm:text-lg font-serif-editorial font-semibold text-[#ECEAE4] tracking-tight">
+              Raw Visual Matches (Google Lens &amp; Yandex Images)
+            </h2>
+            <p className="text-xs font-mono text-[#A6A29A]">
+              Direct frame-by-frame visual matches from Google Lens (<code className="text-[#ECEAE4]">exact_matches</code> + <code className="text-[#ECEAE4]">visual_matches</code>) and Yandex Images (<code className="text-[#ECEAE4]">image_results</code> + <code className="text-[#ECEAE4]">similar_images</code>), ranked strictly by how many keyframes matched each source.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+            <span
+              data-testid="raw-visual-matches-count-badge"
+              className="px-2.5 py-1 rounded bg-[#1A1917] border border-[#312F2B] text-[#ECEAE4] font-semibold"
+            >
+              {rawVisualMatchesRanked.length} Ranked Visual Source{rawVisualMatchesRanked.length === 1 ? '' : 's'}
+            </span>
+            <span className="px-2.5 py-1 rounded bg-[#1A1917] border border-emerald-500/40 text-emerald-300">
+              Lens Hits: {activeSerpApiStatus.lensMatchesCount}
+            </span>
+            <span className="px-2.5 py-1 rounded bg-[#1A1917] border border-sky-500/40 text-sky-300">
+              Yandex Hits: {activeSerpApiStatus.yandexMatchesCount}
+            </span>
+          </div>
+        </div>
+
+        <div className="p-6">
+          {rawVisualMatchesRanked.length > 0 ? (
+            <div
+              data-testid="raw-visual-matches-grid"
+              className="grid grid-cols-1 md:grid-cols-2 gap-4"
+            >
+              {rawVisualMatchesRanked.map((match, idx) => {
+                const matchKey = `${match.normalizedUrl || match.url}_${idx}`;
+                const baseThumbUrl = brokenImages[matchKey]
+                  ? resolveLensMatchThumbnail({ ...match, thumbnail: '' }, frames, idx)
+                  : resolveLensMatchThumbnail(match, frames, idx);
+                const resolvedThumbUrl = upgradeClientMatchThumbnailToHighRes(
+                  baseThumbUrl,
+                  match.url
+                );
+                const isExact = Boolean(
+                  match.isExactMatch ||
+                    match.rawMatchType === 'exact_match' ||
+                    match.matchSubtype === 'exact_match'
+                );
+                const engineLabel =
+                  match.engineSource === 'multi_engine'
+                    ? 'Google Lens + Yandex'
+                    : match.engineSource === 'yandex_images'
+                      ? match.matchSubtype === 'yandex_site' || match.rawMatchType === 'yandex_site'
+                        ? 'Yandex · Site Match'
+                        : 'Yandex Images'
+                      : isExact
+                        ? 'Google Lens · Exact Match'
+                        : 'Google Lens · Visual Match';
+                const engineBadgeStyle =
+                  match.engineSource === 'multi_engine'
+                    ? 'bg-purple-500/20 border-purple-400/50 text-purple-200'
+                    : match.engineSource === 'yandex_images'
+                      ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                      : isExact
+                        ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
+                        : 'bg-[#D97757]/20 border-[#D97757]/50 text-[#F2A88D]';
+                const totalChecked = Math.max(match.totalFrames || totalSelectedFrames || 1, match.hits || 1);
+                const rankScore =
+                  typeof match.weightedRankScore === 'number'
+                    ? match.weightedRankScore
+                    : isExact
+                      ? (match.hits || 1) * 3
+                      : (match.hits || 1) * 1;
+
+                return (
+                  <article
+                    key={matchKey}
+                    data-testid={`raw-visual-match-card-${idx}`}
+                    className={`flex flex-col justify-between rounded-md bg-[#1A1917] border p-4 transition-colors gap-3 ${
+                      isExact
+                        ? 'border-emerald-500/60 hover:border-emerald-400'
+                        : 'border-[#312F2B] hover:border-[#D97757]/60'
+                    }`}
+                  >
+                    <div className="flex items-start gap-4">
+                      <div className="relative w-32 h-20 sm:w-36 sm:h-22 rounded-xs bg-[#141311] border border-[#312F2B] overflow-hidden shrink-0 flex flex-col items-center justify-center">
+                        <img
+                          src={resolvedThumbUrl}
+                          alt={`Raw visual match preview for ${match.title}`}
+                          referrerPolicy="no-referrer"
+                          loading="lazy"
+                          decoding="async"
+                          onLoad={(e) => {
+                            const curSrc = e.currentTarget.src || '';
+                            if (
+                              e.currentTarget.naturalWidth > 0 &&
+                              e.currentTarget.naturalWidth <= 120 &&
+                              curSrc.includes('ytimg.com/') &&
+                              !curSrc.includes('/hqdefault.jpg')
+                            ) {
+                              e.currentTarget.src = curSrc.replace(
+                                /\/(maxresdefault|hq720|sddefault)\.jpg$/i,
+                                '/hqdefault.jpg'
+                              );
+                            }
+                          }}
+                          onError={(e) => {
+                            const curSrc = e.currentTarget.src || '';
+                            if (curSrc.includes('ytimg.com/') && !curSrc.includes('/hqdefault.jpg')) {
+                              e.currentTarget.src = curSrc.replace(
+                                /\/(maxresdefault|hq720|sddefault)\.jpg$/i,
+                                '/hqdefault.jpg'
+                              );
+                              return;
+                            }
+                            if (!brokenImages[matchKey]) {
+                              setBrokenImages((prev) => ({
+                                ...prev,
+                                [matchKey]: true,
+                              }));
+                            }
+                          }}
+                          className="w-full h-full object-cover"
+                        />
+                        <span className="absolute top-1 left-1 px-1.5 py-0.2 rounded bg-[#141311]/90 border border-[#D97757]/60 text-[10px] font-mono font-bold text-[#D97757]">
+                          #{idx + 1}
+                        </span>
+                      </div>
+
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs font-mono">
+                          <span
+                            data-testid={`raw-visual-match-hits-badge-${idx}`}
+                            className="px-2 py-0.5 rounded bg-[#D97757] text-[#141311] text-[10px] font-bold"
+                          >
+                            {match.hits}/{totalChecked} Frame{match.hits === 1 ? '' : 's'} Matched
+                          </span>
+                          {isExact && (
+                            <span
+                              data-testid={`raw-exact-match-badge-${idx}`}
+                              title="Google Lens exact_matches are weighted 3× higher than visual_matches when ranking top results"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500 text-[#141311] text-[10px] font-mono font-bold"
+                            >
+                              <ShieldCheck className="w-3 h-3 shrink-0" />
+                              <span>EXACT MATCH (3× RANK BOOST · Score {rankScore})</span>
+                            </span>
+                          )}
+                          <span
+                            className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${engineBadgeStyle}`}
+                          >
+                            {engineLabel}
+                          </span>
+                          <span className="text-[#ECEAE4] font-semibold truncate">
+                            {match.domain}
+                          </span>
+                        </div>
+
+                        <h3 className="text-sm font-medium text-[#ECEAE4] line-clamp-2 leading-snug">
+                          {match.title}
+                        </h3>
+                      </div>
+                    </div>
+
+                    <div className="pt-2.5 border-t border-[#2A2824] flex items-center justify-between gap-3">
+                      <span className="text-xs font-mono text-[#A6A29A] truncate">
+                        Matched Frame Timecodes: {(match.matchedTimestamps || []).join(', ') || 'TC 00:00.0'}
+                      </span>
+
+                      <a
+                        href={match.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        data-testid={`raw-visual-match-open-link-${idx}`}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <span>Open Visual Match</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="py-8 px-4 rounded-md bg-[#1A1917] border border-[#312F2B] text-center space-y-2">
+              <p className="text-sm font-medium text-[#ECEAE4]">
+                {activeSerpApiStatus.configured
+                  ? 'Run a Reverse Trace to Populate Live Google Lens & Yandex Visual Matches'
+                  : 'SERPAPI_KEY Not Configured — Visual Engine Standby'}
+              </p>
+              <p className="text-xs text-[#A6A29A] max-w-xl mx-auto">
+                {activeSerpApiStatus.configured
+                  ? 'SerpApi is configured and will execute immediately in Tier 1 in parallel with Gemini on your next trace.'
+                  : 'Provide a SERPAPI_KEY in Settings or server .env to enable immediate Tier-1 Google Lens (exact_matches + visual_matches) and Yandex Images visual matching.'}
+              </p>
+            </div>
+          )}
+        </div>
+      </section>
 
       {/* Top Panel: Primary Identified Video Source */}
       {geminiReport && (
@@ -2248,26 +3004,61 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
             {filteredMatches.length > 0 ? (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {filteredMatches.map((match, idx) => {
-                  const resolvedThumbUrl = brokenImages[match.normalizedUrl]
+                  const baseThumbUrl = brokenImages[match.normalizedUrl]
                     ? resolveLensMatchThumbnail({ ...match, thumbnail: '' }, frames, idx)
                     : resolveLensMatchThumbnail(match, frames, idx);
+                  const resolvedThumbUrl = upgradeClientMatchThumbnailToHighRes(
+                    baseThumbUrl,
+                    match.url
+                  );
                   const classification = getMatchClassification(match);
                   const primaryTimecode = match.matchedTimestamps[0] || '00:28.0';
+                  const matchView = match as RawVisualMatchViewItem;
+                  const isExactMatchItem = Boolean(
+                    matchView.isExactMatch ||
+                      matchView.rawMatchType === 'exact_match' ||
+                      matchView.matchSubtype === 'exact_match' ||
+                      classification === 'Complete Match'
+                  );
                   return (
                     <article
-                      key={match.normalizedUrl}
+                      key={`${match.normalizedUrl}_${idx}`}
                       data-testid={`lens-match-card-${idx}`}
                       className="flex flex-col justify-between rounded-md bg-[#1A1917] border border-[#312F2B] p-4 hover:border-[#49463F] transition-colors gap-3"
                     >
                       <div className="flex items-start gap-4">
-                        {/* Visual Picture Thumbnail Next to Google Lens Visual Match */}
-                        <div className="relative w-28 h-18 rounded-xs bg-[#141311] border border-[#312F2B] overflow-hidden shrink-0 flex flex-col items-center justify-center group/thumb">
+                        {/* High-Resolution Visual Picture Thumbnail Next to Google Lens Visual Match */}
+                        <div className="relative w-32 h-20 sm:w-36 sm:h-22 rounded-xs bg-[#141311] border border-[#312F2B] overflow-hidden shrink-0 flex flex-col items-center justify-center group/thumb">
                           <img
                             src={resolvedThumbUrl}
                             alt={`Visual match preview for ${match.title}`}
                             data-testid={`lens-match-thumbnail-${idx}`}
                             referrerPolicy="no-referrer"
-                            onError={() => {
+                            loading="lazy"
+                            decoding="async"
+                            onLoad={(e) => {
+                              const curSrc = e.currentTarget.src || '';
+                              if (
+                                e.currentTarget.naturalWidth > 0 &&
+                                e.currentTarget.naturalWidth <= 120 &&
+                                curSrc.includes('ytimg.com/') &&
+                                !curSrc.includes('/hqdefault.jpg')
+                              ) {
+                                e.currentTarget.src = curSrc.replace(
+                                  /\/(maxresdefault|hq720|sddefault)\.jpg$/i,
+                                  '/hqdefault.jpg'
+                                );
+                              }
+                            }}
+                            onError={(e) => {
+                              const curSrc = e.currentTarget.src || '';
+                              if (curSrc.includes('ytimg.com/') && !curSrc.includes('/hqdefault.jpg')) {
+                                e.currentTarget.src = curSrc.replace(
+                                  /\/(maxresdefault|hq720|sddefault)\.jpg$/i,
+                                  '/hqdefault.jpg'
+                                );
+                                return;
+                              }
                               if (!brokenImages[match.normalizedUrl]) {
                                 setBrokenImages((prev) => ({
                                   ...prev,
@@ -2283,7 +3074,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                         </div>
 
                         <div className="min-w-0 flex-1 space-y-1.5">
-                          {/* Match Classification Badge + Frame Hit Metadata + Provenance & Verified Visual Match Badges */}
+                          {/* Match Classification Badge + Exact Match 3x Boost Badge + Frame Hit Metadata + Provenance & Verified Visual Match Badges */}
                           <div className="flex flex-wrap items-center gap-1.5 text-xs font-mono text-[#A6A29A]">
                             <span
                               className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
@@ -2296,6 +3087,16 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                             >
                               {classification}
                             </span>
+
+                            {isExactMatchItem && (
+                              <span
+                                data-testid={`lens-exact-match-badge-${idx}`}
+                                title="Google Lens exact_matches weighted 3× higher than visual_matches"
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/25 border border-emerald-400/70 text-[10px] font-mono font-bold text-emerald-200"
+                              >
+                                <span>EXACT MATCH (3× BOOST)</span>
+                              </span>
+                            )}
 
                             {typeof match.verifiedVisualMatchPercent === 'number' && (
                               <span

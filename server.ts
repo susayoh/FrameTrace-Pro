@@ -24,6 +24,33 @@ import {
 } from './src/types/frametrace';
 import { registerAudioServerRoutes } from './src/audio/audioServerRoutes';
 import { registerHybridSearchPipelineRoutes } from './server/search/pipeline';
+import {
+  buildAntiWikipediaVideoFocusPromptRules,
+  deprioritizeWikipediaLinks,
+  executeImmediateTier1SerpApiSearch,
+  getRuntimeSerpPreferences,
+  querySerpApiVisualEnginesForSingleFrame,
+  resolveActiveImgbbApiKey,
+  resolveActiveSerpApiKey,
+  resolveEnableYandex,
+  resolvePublicBaseUrl,
+  resolveSafeSearchOff,
+  SerpApiStatusTelemetry,
+} from './server/search/serpApiEngine';
+import {
+  DescriptionSearchEngineMode,
+  DescriptionSerpApiStatusTelemetry,
+  DescriptionSerpSearchResultItem,
+  executeMultiEngineDescriptionSerpSearch,
+  isEncyclopediaOrBioUrl,
+  resolveFriendlyPlatformName,
+} from './server/search/descriptionSearch';
+import {
+  resolveActiveSerperApiKey,
+  resolveSearchProviderMode,
+  SearchProviderMode,
+  SearchProviderUsed,
+} from './server/search/serperProvider';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -85,7 +112,7 @@ function parseDataUrl(dataUrl: string): { mimeType: string; base64Data: string }
  * GET /api/config/status
  * Reports whether SERPAPI_KEY and GEMINI_API_KEY are configured on the server
  */
-app.get('/api/config/status', (_req: Request, res: Response) => {
+app.get('/api/config/status', (req: Request, res: Response) => {
   const hasServerSerpApiKey = Boolean(
     process.env.SERPAPI_KEY &&
       process.env.SERPAPI_KEY.trim() !== '' &&
@@ -96,9 +123,13 @@ app.get('/api/config/status', (_req: Request, res: Response) => {
       process.env.GEMINI_API_KEY.trim() !== '' &&
       process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
   );
+  const prefs = getRuntimeSerpPreferences();
   res.json({
     hasServerSerpApiKey,
     hasGeminiKey,
+    safeSearchOff: prefs.safeSearchOff,
+    enableYandex: prefs.enableYandex,
+    publicBaseUrl: resolvePublicBaseUrl(req),
   });
 });
 
@@ -317,6 +348,33 @@ app.post('/api/search/gemini', async (req: Request, res: Response) => {
       }
     }
 
+    const activeSerpKeyForGemini = resolveActiveSerpApiKey(req, req.body?.clientSerpApiKey);
+    const activeSerperKeyForGemini = resolveActiveSerperApiKey(req, req.body?.clientSerperApiKey);
+    const providerModeForGemini = resolveSearchProviderMode(req, req.body?.searchProvider);
+    const hasVisualKeyForGemini = Boolean(activeSerpKeyForGemini || activeSerperKeyForGemini);
+    const safeSearchOffForGemini = resolveSafeSearchOff(req, req.body?.safeSearchOff);
+    const enableYandexForGemini = resolveEnableYandex(req, req.body?.enableYandex);
+    const imgbbKeyForGemini = resolveActiveImgbbApiKey(req, req.body?.imgbbApiKey);
+    const publicBaseUrlForGemini = resolvePublicBaseUrl(req);
+    const parallelSerpApiPromise = hasVisualKeyForGemini
+      ? executeImmediateTier1SerpApiSearch({
+          frames: framesToAnalyze.map((f) => ({
+            id: f.id,
+            timestamp: f.timestamp,
+            formattedTime: f.formattedTime,
+            dataUrl: f.dataUrl,
+          })),
+          apiKey: activeSerpKeyForGemini,
+          serperApiKey: activeSerperKeyForGemini,
+          providerMode: providerModeForGemini,
+          safeSearchOff: safeSearchOffForGemini,
+          publicBaseUrl: publicBaseUrlForGemini,
+          enableYandex: enableYandexForGemini,
+          imgbbApiKey: imgbbKeyForGemini,
+          maxFrames: framesToAnalyze.length,
+        })
+      : Promise.resolve(null);
+
     const detectivePrompt = `You are FrameTrace's Multimodal Reverse Video Detective${
       isDeepSearch ? ' operating in Reverse Video Search: DeepSearch (Full-Timeline 1%–99% Multi-Frame Analysis Mode)' : ''
     }${
@@ -325,24 +383,27 @@ app.post('/api/search/gemini', async (req: Request, res: Response) => {
         : ''
     }.
 Analyze the provided video keyframes${analyzedWithVideoAudio ? ' and the clipped video/audio stream' : ''} (filename hint: "${videoFilename || 'unknown_clip'}").
-Use Google Search Grounding to verify the exact or most likely original source${
+
+${buildAntiWikipediaVideoFocusPromptRules()}
+
+Use Google Search Grounding to verify the exact or most likely original video source, scene, episode, clip title, channel, or original upload URL${
       isDeepSearch
         ? ', as well as complete matches, partial clips, and edited/remixed versions circulating online, and evaluate video authenticity'
         : ''
     }.
 
 Identify and return a structured JSON report covering:
-1. likelyTitle: The exact or most likely original title of the movie, show, anime, game, viral video, documentary, or artwork.
-2. likelyCreatorOrSource: The original creator, studio, YouTube channel, TikTok account, or publisher.
+1. likelyTitle: The exact or most likely original video title, scene, episode number, clip title, movie, show, anime, or game upload. If no exact video source was found, state clearly "No Exact Video Source Found — Unidentified Clip" rather than falling back to a generic Wikipedia biography.
+2. likelyCreatorOrSource: The original creator, studio, YouTube channel, TikTok account, uploader handle, or publisher (never a generic Wikipedia biography label).
 3. confidenceLevel: One of "High", "Medium", or "Exploratory".
-4. executiveSummary: A thorough 2-4 sentence forensic breakdown explaining how the visual frames${analyzedWithVideoAudio ? ' and audio/dialogue clues' : ''} identify the source.
+4. executiveSummary: A thorough 2-4 sentence forensic breakdown explaining how the visual frames${analyzedWithVideoAudio ? ' and audio/dialogue clues' : ''} identify the specific video, scene, episode, or original upload URL (or stating clearly that no exact video source was found rather than summarizing a generic Wikipedia biography).
 5. visibleTextAndLogos: Array of all readable on-screen text, captions, watermarks, HUD overlays, signs, or brand logos seen across the frames.
 6. spokenQuotesOrLyrics: Array of spoken dialogue lines, voiceover quotes, music lyrics, or subtitle quotes detected.
 7. visualClues: Object with three string arrays:
    - peopleOrCharacters: Recognizable actors, creators, characters, or figures.
    - locationsOrSettings: Landmarks, architecture, biomes, or studio environments.
    - mediaOrGameElements: Game UI, animation style, camera era, props, or vehicle models.
-8. searchQueriesSuggested: 3-4 high-precision search queries a researcher can use to locate exact uploads or re-edits.
+8. searchQueriesSuggested: 3-4 high-precision search queries a researcher can use to locate exact video uploads, scenes, episodes, or re-edits.
 9. authenticityAssessment: A concise 1-2 sentence authenticity & provenance assessment evaluating whether the footage matches an authentic master broadcast/theatrical release or shows signs of re-editing, cropping, or synthetic manipulation.
 10. matchVariants: Array of 3-4 notable online distribution variants categorizing:
    - "Complete Match" (full official or archival master upload),
@@ -709,6 +770,23 @@ Identify and return a structured JSON report covering:
       report.searchQueriesSuggested = mergedQueries.slice(0, 6);
     }
 
+    const serpOutcomeForGemini = await parallelSerpApiPromise.catch(() => null);
+    const serpapiStatusForGemini: SerpApiStatusTelemetry = serpOutcomeForGemini
+      ? serpOutcomeForGemini.serpapiStatus
+      : {
+          configured: hasVisualKeyForGemini,
+          serperConfigured: Boolean(activeSerperKeyForGemini),
+          called: false,
+          callsMade: 0,
+          providerMode: providerModeForGemini,
+          lensMatchesCount: 0,
+          yandexMatchesCount: 0,
+          safeSearchOff: safeSearchOffForGemini,
+          enableYandex: enableYandexForGemini,
+        };
+    const rawVisualMatchesForGemini = serpOutcomeForGemini?.rankedRawMatches || [];
+
+    report.groundedLinks = deprioritizeWikipediaLinks(report.groundedLinks);
     report.webIntelligence = buildEnrichedWebIntelligence({
       ...report,
       webIntelligence: parsed.webIntelligence,
@@ -717,8 +795,16 @@ Identify and return a structured JSON report covering:
       geminiReport: report,
       videoFilename,
     });
+    Object.assign(report, {
+      serpapiStatus: serpapiStatusForGemini,
+      rawVisualMatches: rawVisualMatchesForGemini,
+    });
 
-    res.json({ report });
+    res.json({
+      report,
+      serpapiStatus: serpapiStatusForGemini,
+      rawVisualMatches: rawVisualMatchesForGemini,
+    });
   } catch (err: unknown) {
     const rawMessage = err instanceof Error ? err.message : 'Gemini analysis failed';
     const isQuota =
@@ -766,12 +852,22 @@ app.post('/api/search/lens-frame', async (req: Request, res: Response) => {
       formattedTime,
       dataUrl,
       clientSerpApiKey,
+      clientSerperApiKey,
+      searchProvider,
+      safeSearchOff: bodySafeSearchOff,
+      enableYandex: bodyEnableYandex,
+      imgbbApiKey: bodyImgbbApiKey,
     }: {
       frameId: string;
       timestamp: number;
       formattedTime: string;
       dataUrl: string;
       clientSerpApiKey?: string;
+      clientSerperApiKey?: string;
+      searchProvider?: SearchProviderMode;
+      safeSearchOff?: boolean;
+      enableYandex?: boolean;
+      imgbbApiKey?: string;
     } = req.body;
 
     if (!dataUrl) {
@@ -779,15 +875,28 @@ app.post('/api/search/lens-frame', async (req: Request, res: Response) => {
       return;
     }
 
-    const envKey =
-      process.env.SERPAPI_KEY && process.env.SERPAPI_KEY !== 'MY_SERPAPI_KEY'
-        ? process.env.SERPAPI_KEY.trim()
-        : '';
-    const activeKey = (clientSerpApiKey || '').trim() || envKey;
-
+    const activeKey = resolveActiveSerpApiKey(req, clientSerpApiKey);
+    const activeSerperKey = resolveActiveSerperApiKey(req, clientSerperApiKey);
+    const providerMode = resolveSearchProviderMode(req, searchProvider);
+    const hasAnyKey = Boolean(activeKey || activeSerperKey);
+    const safeSearchOff = resolveSafeSearchOff(req, bodySafeSearchOff);
+    const enableYandex = resolveEnableYandex(req, bodyEnableYandex);
+    const imgbbApiKey = resolveActiveImgbbApiKey(req, bodyImgbbApiKey);
+    const publicBaseUrl = resolvePublicBaseUrl(req);
     const { mimeType, base64Data } = parseDataUrl(dataUrl);
 
-    if (!activeKey) {
+    if (!hasAnyKey) {
+      const unconfiguredStatus: SerpApiStatusTelemetry = {
+        configured: false,
+        serperConfigured: false,
+        called: false,
+        callsMade: 0,
+        providerMode,
+        lensMatchesCount: 0,
+        yandexMatchesCount: 0,
+        safeSearchOff,
+        enableYandex,
+      };
       try {
         const ai = getGeminiClient();
         const fallbackResp = await ai.models.generateContent({
@@ -797,7 +906,7 @@ app.post('/api/search/lens-frame', async (req: Request, res: Response) => {
               role: 'user',
               parts: [
                 {
-                  text: `Identify the exact subject, artwork, movie, video, product, person, landmark, or scene in this image (timestamp ${formattedTime || 'Still Image'}) and return 4 visual match results across YouTube, Reddit, TikTok/Social, and Web.`,
+                  text: `Identify the exact video, clip, scene, episode, channel, movie, or original upload in this image (timestamp ${formattedTime || 'Still Image'}). Deprioritize generic Wikipedia biographies and focus strictly on specific video/clip uploads across YouTube, Reddit, TikTok/Social, and Web.`,
                 },
                 {
                   inlineData: {
@@ -829,7 +938,7 @@ app.post('/api/search/lens-frame', async (req: Request, res: Response) => {
           primaryQuery?: string;
           secondaryQuery?: string;
         };
-        const title = (parsedFallback.subjectTitle || 'Identified Visual Subject').trim();
+        const title = (parsedFallback.subjectTitle || 'Identified Video Clip').trim();
         const creator = (parsedFallback.creatorOrSource || '').trim();
         const q1 = (parsedFallback.primaryQuery || `${title} ${creator}`.trim()).trim();
         const q2 = (parsedFallback.secondaryQuery || title).trim();
@@ -837,58 +946,44 @@ app.post('/api/search/lens-frame', async (req: Request, res: Response) => {
         const synthesizedMatches: RawVisualMatch[] = [
           {
             position: 1,
-            title: `${title}${creator ? ` — ${creator}` : ''} | Visual Source & Image Archive`,
-            link: `https://www.google.com/search?tbm=isch&q=${encodeURIComponent(q1)}`,
-            source: 'Google Images',
-            thumbnail: dataUrl,
-          },
-          {
-            position: 2,
             title: `${title}${creator ? ` (${creator})` : ''} — Video & Keyframe Matches | YouTube`,
             link: `https://www.youtube.com/results?search_query=${encodeURIComponent(q1)}`,
             source: 'YouTube',
             thumbnail: dataUrl,
           },
           {
-            position: 3,
-            title: `${title} — Press Articles, Reviews & Industry Coverage | Google News`,
-            link: `https://news.google.com/search?q=${encodeURIComponent(title)}`,
-            source: 'Google News',
+            position: 2,
+            title: `${title}${creator ? ` — ${creator}` : ''} | Visual Source & Image Archive`,
+            link: `https://www.google.com/search?tbm=isch&q=${encodeURIComponent(q1)}`,
+            source: 'Google Images',
             thumbnail: dataUrl,
           },
           {
-            position: 4,
-            title: `${title} — Community Source Threads & Visual Discussions | Reddit`,
+            position: 3,
+            title: `${title} — Community Source Threads & Video Discussions | Reddit`,
             link: `https://www.reddit.com/search/?q=${encodeURIComponent(q2)}`,
             source: 'Reddit',
             thumbnail: dataUrl,
           },
           {
-            position: 5,
+            position: 4,
             title: `${title} — Short-Form Clips, Edits & Social Reposts | TikTok`,
             link: `https://www.tiktok.com/search?q=${encodeURIComponent(q2)}`,
             source: 'TikTok',
             thumbnail: dataUrl,
           },
           {
-            position: 6,
-            title: `${title} — Viral Posts, Commentary & Clips | X / Twitter`,
+            position: 5,
+            title: `${title} — Viral Video Posts, Commentary & Clips | X / Twitter`,
             link: `https://x.com/search?q=${encodeURIComponent(title)}`,
             source: 'X / Twitter',
             thumbnail: dataUrl,
           },
           {
-            position: 7,
-            title: `${title}${creator ? ` (${creator})` : ''} — Credits, Cast & Production Data | IMDb`,
+            position: 6,
+            title: `${title}${creator ? ` (${creator})` : ''} — Credits, Cast & Episode Data | IMDb`,
             link: `https://www.imdb.com/find/?q=${encodeURIComponent(title)}`,
             source: 'IMDb',
-            thumbnail: dataUrl,
-          },
-          {
-            position: 8,
-            title: `${title} — Preserved Media & Public Web Archive | Internet Archive`,
-            link: `https://archive.org/search?query=${encodeURIComponent(title)}`,
-            source: 'Internet Archive',
             thumbnail: dataUrl,
           },
         ];
@@ -899,142 +994,101 @@ app.post('/api/search/lens-frame', async (req: Request, res: Response) => {
           formattedTime,
           imageId: `gemini_visual_${frameId || Date.now()}`,
           matches: synthesizedMatches,
+          serpapiStatus: unconfiguredStatus,
         });
         return;
       } catch {
         res.status(200).json({
           code: 'MISSING_SERPAPI_KEY',
           error:
-            'No SerpApi key found. Add SERPAPI_KEY in AI Studio Secrets or paste your SerpApi key in the FrameTrace Settings drawer.',
+            'No Serper.dev or SerpApi key found. Add SERPER_API_KEY or SERPAPI_KEY in AI Studio Secrets or paste your key in the FrameTrace Settings drawer.',
+          serpapiStatus: unconfiguredStatus,
         });
         return;
       }
     }
 
-    const binaryBuffer = Buffer.from(base64Data, 'base64');
-
-    // Step 1: Upload JPEG via POST https://serpapi.com/image (multipart/form-data)
-    const formData = new FormData();
-    const blob = new Blob([binaryBuffer], { type: mimeType || 'image/jpeg' });
-    formData.append('image', blob, `frame_${frameId || '0'}.jpg`);
-    formData.append('api_key', activeKey);
-
-    const uploadResponse = await fetch('https://serpapi.com/image', {
-      method: 'POST',
-      body: formData,
+    const singleOutcome = await querySerpApiVisualEnginesForSingleFrame({
+      frame: {
+        id: frameId || 'frame_0',
+        timestamp: timestamp || 0,
+        formattedTime: formattedTime || '00:00.0',
+        dataUrl,
+      },
+      apiKey: activeKey,
+      serperApiKey: activeSerperKey,
+      providerMode,
+      safeSearchOff,
+      publicBaseUrl,
+      enableYandex,
+      imgbbApiKey,
     });
 
-    const uploadJson = (await uploadResponse.json().catch(() => ({}))) as {
-      image_id?: string;
-      error?: string;
-    };
-
-    if (!uploadResponse.ok || !uploadJson.image_id) {
-      const errDetail =
-        uploadJson.error || `SerpApi image upload returned HTTP ${uploadResponse.status}`;
-      res.status(200).json({
-        code: 'SERPAPI_UPLOAD_ERROR',
-        error: `Google Lens image upload failed: ${errDetail}`,
-      });
-      return;
+    const usedProviders = new Set(singleOutcome.providersUsed);
+    let providerUsed: SearchProviderUsed =
+      providerMode === 'serper'
+        ? 'serper'
+        : providerMode === 'serpapi'
+          ? 'serpapi'
+          : activeSerperKey && !activeKey
+            ? 'serper'
+            : 'serpapi';
+    if (usedProviders.has('serper') && usedProviders.has('serpapi')) {
+      providerUsed = 'hybrid';
+    } else if (usedProviders.has('serper')) {
+      providerUsed = 'serper';
+    } else if (usedProviders.has('serpapi')) {
+      providerUsed = 'serpapi';
     }
 
-    // Step 2: Query GET https://serpapi.com/search.json?engine=google_lens&image_id=...&api_key=...
-    const searchUrl = new URL('https://serpapi.com/search.json');
-    searchUrl.searchParams.set('engine', 'google_lens');
-    searchUrl.searchParams.set('image_id', uploadJson.image_id);
-    searchUrl.searchParams.set('api_key', activeKey);
-
-    const lensResponse = await fetch(searchUrl.toString(), {
-      method: 'GET',
-    });
-
-    const lensJson = (await lensResponse.json().catch(() => ({}))) as {
-      visual_matches?: Array<{
-        position?: number;
-        title?: string;
-        link?: string;
-        source?: string;
-        thumbnail?: string;
-      }>;
-      knowledge_graph?: Array<{
-        title?: string;
-        subtitle?: string;
-        link?: string;
-        thumbnail?: string;
-      }>;
-      related_content?: Array<{
-        query?: string;
-        link?: string;
-        thumbnail?: string;
-      }>;
-      error?: string;
+    const serpapiStatus: SerpApiStatusTelemetry = {
+      configured: true,
+      serperConfigured: Boolean(activeSerperKey),
+      called: singleOutcome.callsMade > 0,
+      callsMade: singleOutcome.callsMade,
+      providerMode,
+      providerUsed,
+      lensMatchesCount: singleOutcome.lensMatches.length,
+      yandexMatchesCount: singleOutcome.yandexMatches.length,
+      safeSearchOff,
+      enableYandex,
+      publicBaseUrlDetected: Boolean(publicBaseUrl),
+      yandexHostProvider: singleOutcome.yandexHostProvider,
+      ...(singleOutcome.yandexError ? { yandexError: singleOutcome.yandexError } : {}),
+      ...(singleOutcome.errors.length > 0 ? { error: singleOutcome.errors[0] } : {}),
     };
 
-    if (!lensResponse.ok || lensJson.error) {
+    if (singleOutcome.allMatches.length === 0 && singleOutcome.errors.length > 0) {
       res.status(200).json({
         code: 'SERPAPI_SEARCH_ERROR',
-        error: `Google Lens query failed: ${lensJson.error || `HTTP ${lensResponse.status}`}`,
+        error: singleOutcome.errors[0],
+        serpapiStatus,
+        matches: [],
       });
       return;
-    }
-
-    const visualMatches: RawVisualMatch[] = [];
-
-    if (Array.isArray(lensJson.knowledge_graph)) {
-      for (const kg of lensJson.knowledge_graph) {
-        if (kg && kg.link) {
-          visualMatches.push({
-            title: `${kg.title || 'Verified Knowledge Graph Entity'}${kg.subtitle ? ` — ${kg.subtitle}` : ''}`,
-            link: kg.link,
-            source: 'Knowledge Graph',
-            thumbnail: kg.thumbnail || dataUrl,
-            position: visualMatches.length + 1,
-          });
-        }
-      }
-    }
-
-    if (Array.isArray(lensJson.visual_matches)) {
-      for (const m of lensJson.visual_matches) {
-        if (m && m.link) {
-          visualMatches.push({
-            title: m.title || m.source || 'Visual Match',
-            link: m.link,
-            source: m.source,
-            thumbnail: m.thumbnail,
-            position: typeof m.position === 'number' ? m.position : visualMatches.length + 1,
-          });
-        }
-      }
-    }
-
-    if (Array.isArray(lensJson.related_content)) {
-      for (const rc of lensJson.related_content) {
-        if (rc && rc.link && rc.query) {
-          visualMatches.push({
-            title: `Related Web Topic: ${rc.query}`,
-            link: rc.link,
-            source: 'Related Web Content',
-            thumbnail: rc.thumbnail || dataUrl,
-            position: visualMatches.length + 1,
-          });
-        }
-      }
     }
 
     res.json({
       frameId,
       timestamp,
       formattedTime,
-      imageId: uploadJson.image_id,
-      matches: visualMatches,
+      imageId: singleOutcome.imageId || `serp_${frameId || Date.now()}`,
+      matches: singleOutcome.allMatches,
+      serpapiStatus,
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Google Lens frame search failed';
     res.status(200).json({
       code: 'SERPAPI_NETWORK_ERROR',
       error: message,
+      serpapiStatus: {
+        configured: true,
+        called: true,
+        callsMade: 1,
+        lensMatchesCount: 0,
+        yandexMatchesCount: 0,
+        error: message,
+      } satisfies SerpApiStatusTelemetry,
     });
   }
 });
@@ -1048,278 +1102,6 @@ app.post('/api/search/lens-frame', async (req: Request, res: Response) => {
  * - candidateEntities: DescriptionCandidateEntity[]
  * - matches: AggregatedLensMatch[]
  */
-const describeQueryCache = new Map<
-  string,
-  ReturnType<typeof buildDeterministicDescriptionSearchResult>
->();
-
-const entityPhotoCache = new Map<
-  string,
-  {
-    thumbnailUrl?: string;
-    imageGallery: string[];
-    wikiTitle?: string;
-    wikiExtract?: string;
-    wikiUrl?: string;
-    allPages: Array<{
-      title: string;
-      extract: string;
-      fullurl: string;
-      thumbnailUrl?: string;
-    }>;
-  }
->();
-
-const STOP_WORDS_FOR_WIKI = new Set([
-  'a',
-  'an',
-  'the',
-  'who',
-  'whom',
-  'whose',
-  'with',
-  'without',
-  'and',
-  'or',
-  'but',
-  'that',
-  'this',
-  'these',
-  'those',
-  'is',
-  'are',
-  'was',
-  'were',
-  'be',
-  'been',
-  'being',
-  'in',
-  'on',
-  'at',
-  'from',
-  'of',
-  'for',
-  'to',
-  'by',
-  'about',
-  'into',
-  'onto',
-  'guy',
-  'girl',
-  'man',
-  'woman',
-  'person',
-  'people',
-  'thing',
-  'object',
-  'item',
-  'stuff',
-  'something',
-  'someone',
-  'somebody',
-  'called',
-  'named',
-  'looking',
-  'find',
-  'search',
-  'trying',
-  'identify',
-  'remember',
-  'wears',
-  'wearing',
-  'holding',
-  'has',
-  'have',
-  'had',
-  'having',
-  'very',
-  'really',
-  'kind',
-  'sort',
-  'type',
-  'like',
-]);
-
-function extractSalientWikiQuery(
-  description: string,
-  eraHint?: string,
-  quoteHint?: string,
-  visualHint?: string
-): string {
-  const combined = [description, visualHint, quoteHint, eraHint]
-    .filter(Boolean)
-    .join(' ')
-    .replace(/[^\w\s'-]/g, ' ');
-  const tokens = combined
-    .split(/\s+/)
-    .map((w) => w.trim())
-    .filter((w) => w.length > 1 && !STOP_WORDS_FOR_WIKI.has(w.toLowerCase()));
-  return (tokens.slice(0, 9).join(' ') || description).trim();
-}
-
-function isPreferredPhotoUrl(url: string): boolean {
-  if (!url) return false;
-  const lower = url.toLowerCase();
-  if (lower.includes('flag_of_') || lower.includes('commons-logo') || lower.includes('wikibooks')) {
-    return false;
-  }
-  return true;
-}
-
-async function fetchEntityPhotosAndWikiSummary(
-  rawQuery: string,
-  timeoutMs = 1900
-): Promise<{
-  thumbnailUrl?: string;
-  imageGallery: string[];
-  wikiTitle?: string;
-  wikiExtract?: string;
-  wikiUrl?: string;
-  allPages: Array<{
-    title: string;
-    extract: string;
-    fullurl: string;
-    thumbnailUrl?: string;
-  }>;
-}> {
-  const cleanQ = rawQuery.trim();
-  if (!cleanQ) {
-    return { imageGallery: [], allPages: [] };
-  }
-  const cacheKey = cleanQ.toLowerCase();
-  const cached = entityPhotoCache.get(cacheKey);
-  if (cached) return cached;
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const headers = {
-    'User-Agent': 'FrameTraceForensics/1.0 (https://aistudio.google.com)',
-  };
-
-  try {
-    const wikiSearchUrl = `https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(
-      cleanQ
-    )}&gsrlimit=5&prop=pageimages|extracts|info&pilicense=any&piprop=thumbnail|original&pithumbsize=640&exintro=1&explaintext=1&exsentences=3&inprop=url&format=json&origin=*`;
-
-    const commonsSearchUrl = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(
-      cleanQ
-    )}&gsrnamespace=6&gsrlimit=4&prop=imageinfo&iiprop=url&iiurlwidth=640&format=json&origin=*`;
-
-    const [wikiRes, commonsRes] = await Promise.allSettled([
-      fetch(wikiSearchUrl, { headers, signal: controller.signal }).then((r) =>
-        r.ok ? r.json() : null
-      ),
-      fetch(commonsSearchUrl, { headers, signal: controller.signal }).then((r) =>
-        r.ok ? r.json() : null
-      ),
-    ]);
-
-    clearTimeout(timer);
-
-    const imageGallery: string[] = [];
-    const seenImgs = new Set<string>();
-    const addImg = (u?: string) => {
-      if (!u || !isPreferredPhotoUrl(u) || seenImgs.has(u)) return;
-      seenImgs.add(u);
-      imageGallery.push(u);
-    };
-
-    const allPages: Array<{
-      title: string;
-      extract: string;
-      fullurl: string;
-      thumbnailUrl?: string;
-    }> = [];
-
-    if (wikiRes.status === 'fulfilled' && wikiRes.value?.query?.pages) {
-      const pages = Object.values(
-        wikiRes.value.query.pages as Record<
-          string,
-          {
-            index?: number;
-            title?: string;
-            extract?: string;
-            fullurl?: string;
-            thumbnail?: { source?: string };
-            original?: { source?: string };
-          }
-        >
-      ).sort((a, b) => {
-        // Boost pages that have a real thumbnail and canonical shorter titles
-        const aHasThumb = Boolean(a.thumbnail?.source || a.original?.source);
-        const bHasThumb = Boolean(b.thumbnail?.source || b.original?.source);
-        if (aHasThumb !== bHasThumb) return aHasThumb ? -1 : 1;
-        return (a.index ?? 99) - (b.index ?? 99);
-      });
-
-      for (const p of pages) {
-        const thumb = p.thumbnail?.source || p.original?.source;
-        if (thumb) addImg(thumb);
-        if (p.title) {
-          allPages.push({
-            title: p.title,
-            extract: (p.extract || '').trim(),
-            fullurl:
-              p.fullurl ||
-              `https://en.wikipedia.org/wiki/${encodeURIComponent(p.title.replace(/\s+/g, '_'))}`,
-            thumbnailUrl: thumb,
-          });
-        }
-      }
-    }
-
-    if (commonsRes.status === 'fulfilled' && commonsRes.value?.query?.pages) {
-      const cPages = Object.values(
-        commonsRes.value.query.pages as Record<
-          string,
-          {
-            index?: number;
-            imageinfo?: Array<{ thumburl?: string; url?: string }>;
-          }
-        >
-      ).sort((a, b) => (a.index ?? 99) - (b.index ?? 99));
-
-      for (const cp of cPages) {
-        const info = cp.imageinfo?.[0];
-        const imgUrl = info?.thumburl || info?.url;
-        if (imgUrl && !imgUrl.toLowerCase().endsWith('.svg')) {
-          addImg(imgUrl);
-        }
-      }
-    }
-
-    // Prefer non-SVG photo as primary thumbnailUrl when available
-    const nonSvgPhoto = imageGallery.find((u) => !u.toLowerCase().includes('.svg'));
-    const bestThumb = nonSvgPhoto || imageGallery[0];
-
-    // Backfill page thumbnails from Commons gallery if a top Wikipedia page didn't have a pageimage
-    allPages.forEach((p, idx) => {
-      if (!p.thumbnailUrl && imageGallery[idx]) {
-        p.thumbnailUrl = imageGallery[idx];
-      }
-    });
-
-    const result = {
-      thumbnailUrl: bestThumb,
-      imageGallery: imageGallery.slice(0, 4),
-      wikiTitle: allPages[0]?.title,
-      wikiExtract: allPages[0]?.extract,
-      wikiUrl: allPages[0]?.fullurl,
-      allPages,
-    };
-
-    if (entityPhotoCache.size >= 300) {
-      const oldest = entityPhotoCache.keys().next().value;
-      if (oldest) entityPhotoCache.delete(oldest);
-    }
-    entityPhotoCache.set(cacheKey, result);
-    return result;
-  } catch {
-    clearTimeout(timer);
-    return { imageGallery: [], allPages: [] };
-  }
-}
-
 app.post('/api/search/describe', async (req: Request, res: Response) => {
   try {
     const {
@@ -1328,34 +1110,84 @@ app.post('/api/search/describe', async (req: Request, res: Response) => {
       eraOrYearHint = '',
       quoteOrDialogueHint = '',
       visualDetailsHint = '',
+      engine = 'google_videos',
+      safeSearchOff: bodySafeSearchOff,
+      excludeEncyclopedia = true,
+      smartQueryMode = true,
+      clientSerpApiKey,
+      clientSerperApiKey,
+      searchProvider,
     }: {
       description?: string;
       subjectCategory?: DescriptionSubjectCategory;
       eraOrYearHint?: string;
       quoteOrDialogueHint?: string;
       visualDetailsHint?: string;
+      engine?: DescriptionSearchEngineMode;
+      safeSearchOff?: boolean;
+      excludeEncyclopedia?: boolean;
+      smartQueryMode?: boolean;
+      clientSerpApiKey?: string;
+      clientSerperApiKey?: string;
+      searchProvider?: SearchProviderMode;
     } = req.body || {};
 
     const cleanDescription = String(description || '').trim();
     if (!cleanDescription) {
-      res.status(400).json({ error: 'Please enter a description of the thing, person, or scene.' });
+      res.status(400).json({ error: 'Please enter a description of the video, clip, person, or scene.' });
       return;
     }
 
-    const cacheKey = [
-      cleanDescription.toLowerCase(),
-      subjectCategory,
-      String(eraOrYearHint || '').trim().toLowerCase(),
-      String(quoteOrDialogueHint || '').trim().toLowerCase(),
-      String(visualDetailsHint || '').trim().toLowerCase(),
-    ].join('||');
+    const validEngine: DescriptionSearchEngineMode =
+      engine === 'google_videos' || engine === 'google' || engine === 'yandex' || engine === 'all'
+        ? engine
+        : 'google_videos';
+    const activeSerpKey = resolveActiveSerpApiKey(req, clientSerpApiKey);
+    const activeSerperKey = resolveActiveSerperApiKey(req, clientSerperApiKey);
+    const providerMode = resolveSearchProviderMode(req, searchProvider);
+    const hasAnySearchKey = Boolean(activeSerpKey || activeSerperKey);
+    const activeSafeSearchOff = resolveSafeSearchOff(req, bodySafeSearchOff);
+    const activeExcludeEncyclopedia = excludeEncyclopedia !== false;
+    const activeSmartQueryMode = smartQueryMode !== false;
 
-    const cachedResult = describeQueryCache.get(cacheKey);
-    if (cachedResult) {
-      res.json(cachedResult);
+    const hasGeminiKey = Boolean(
+      process.env.GEMINI_API_KEY &&
+        process.env.GEMINI_API_KEY.trim() !== '' &&
+        process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
+    );
+    const aiClient = hasGeminiKey ? getGeminiClient() : null;
+
+    // 1. Primary Path: Real Multi-Engine Video & Web Search whenever SERPER_API_KEY or SERPAPI_KEY is present
+    if (hasAnySearchKey) {
+      const serpOutcome = await executeMultiEngineDescriptionSerpSearch({
+        description: cleanDescription,
+        subjectCategory,
+        eraOrYearHint,
+        quoteOrDialogueHint,
+        visualDetailsHint,
+        engineMode: validEngine,
+        safeSearchOff: activeSafeSearchOff,
+        excludeEncyclopedia: activeExcludeEncyclopedia,
+        smartQueryMode: activeSmartQueryMode,
+        apiKey: activeSerpKey,
+        serperApiKey: activeSerperKey,
+        providerMode,
+        aiClient,
+      });
+
+      res.json({
+        results: serpOutcome.results,
+        serpResults: serpOutcome.results,
+        serpapiStatus: serpOutcome.serpapiStatus,
+        report: serpOutcome.report,
+        candidateEntities: serpOutcome.candidateEntities,
+        matches: serpOutcome.matches,
+      });
       return;
     }
 
+    // 2. Graceful Fallback when no SERPAPI_KEY is present:
+    // Use Gemini Grounding focused on real videos/clips (respecting excludeEncyclopedia) and return a clear serpapiStatus
     const fallbackPayload = buildDeterministicDescriptionSearchResult({
       description: cleanDescription,
       subjectCategory,
@@ -1364,39 +1196,20 @@ app.post('/api/search/describe', async (req: Request, res: Response) => {
       visualDetailsHint,
     });
 
-    const isCuratedSignatureMatch =
-      fallbackPayload.candidateEntities.length > 0 &&
-      fallbackPayload.candidateEntities[0].id !== 'cand_custom_1';
+    let report = fallbackPayload.report;
+    let candidateEntities = fallbackPayload.candidateEntities;
+    let matches = fallbackPayload.matches;
+    const fallbackResults: DescriptionSerpSearchResultItem[] = [];
 
-    if (isCuratedSignatureMatch) {
-      describeQueryCache.set(cacheKey, fallbackPayload);
-      res.json(fallbackPayload);
-      return;
-    }
-
-    // Start live Wikipedia + Wikimedia Commons entity & photo search immediately in parallel (~250ms)
-    const salientWikiQuery = extractSalientWikiQuery(
-      cleanDescription,
-      eraOrYearHint,
-      quoteOrDialogueHint,
-      visualDetailsHint
-    );
-    const parallelWikiDiscoveryPromise = fetchEntityPhotosAndWikiSummary(salientWikiQuery, 1500);
-
-    const hasGeminiKey = Boolean(
-      process.env.GEMINI_API_KEY &&
-        process.env.GEMINI_API_KEY.trim() !== '' &&
-        process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
-    );
-
-    let parsedGemini: Record<string, any> | null = null;
-
-    if (hasGeminiKey) {
+    if (aiClient) {
       try {
-        const ai = getGeminiClient();
-        const prompt = `Identify the top 3 matching people, characters, objects/products, or media titles for this description. Never repeat the user's description as the name — output the actual real or fictional name.
+        const prompt = `You are FrameTrace's Video & Web Search Engine. The user described a video clip, scene, person, or object:
 Description: "${cleanDescription}"
-Category: "${subjectCategory}"${eraOrYearHint ? `\nEra: "${eraOrYearHint}"` : ''}${quoteOrDialogueHint ? `\nQuote: "${quoteOrDialogueHint}"` : ''}${visualDetailsHint ? `\nVisual: "${visualDetailsHint}"` : ''}`;
+Category: "${subjectCategory}"${eraOrYearHint ? `\nEra/Year: "${eraOrYearHint}"` : ''}${quoteOrDialogueHint ? `\nSpoken Quote/Text: "${quoteOrDialogueHint}"` : ''}${visualDetailsHint ? `\nVisual Details: "${visualDetailsHint}"` : ''}
+
+${buildAntiWikipediaVideoFocusPromptRules()}
+
+Identify the specific video clip, movie/show scene, episode, upload, or subject, and provide 3-5 direct search queries and candidate video/web sources (deprioritizing Wikipedia/IMDb bios).`;
 
         const responseSchema = {
           type: Type.OBJECT,
@@ -1405,32 +1218,22 @@ Category: "${subjectCategory}"${eraOrYearHint ? `\nEra: "${eraOrYearHint}"` : ''
             likelyCreatorOrSource: { type: Type.STRING },
             confidenceLevel: { type: Type.STRING },
             executiveSummary: { type: Type.STRING },
-            candidateEntities: {
+            searchQueriesSuggested: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
+            videoAndWebCandidates: {
               type: Type.ARRAY,
               items: {
                 type: Type.OBJECT,
                 properties: {
-                  name: { type: Type.STRING },
-                  wikipediaSearchTerm: { type: Type.STRING },
-                  entityType: { type: Type.STRING },
-                  sourceOrFranchise: { type: Type.STRING },
-                  eraOrYear: { type: Type.STRING },
-                  confidencePercent: { type: Type.INTEGER },
-                  whyItMatches: { type: Type.STRING },
-                  distinguishingTraits: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  verificationQuery: { type: Type.STRING },
+                  title: { type: Type.STRING },
+                  platformOrChannel: { type: Type.STRING },
+                  eraOrDurationHint: { type: Type.STRING },
+                  snippet: { type: Type.STRING },
+                  searchQuery: { type: Type.STRING },
                 },
-                required: [
-                  'name',
-                  'wikipediaSearchTerm',
-                  'entityType',
-                  'sourceOrFranchise',
-                  'eraOrYear',
-                  'confidencePercent',
-                  'whyItMatches',
-                  'distinguishingTraits',
-                  'verificationQuery',
-                ],
+                required: ['title', 'platformOrChannel', 'snippet', 'searchQuery'],
               },
             },
           },
@@ -1439,318 +1242,189 @@ Category: "${subjectCategory}"${eraOrYearHint ? `\nEra: "${eraOrYearHint}"` : ''
             'likelyCreatorOrSource',
             'confidenceLevel',
             'executiveSummary',
-            'candidateEntities',
+            'searchQueriesSuggested',
+            'videoAndWebCandidates',
           ],
         };
 
-        const runModelCall = async (modelName: string) =>
-          ai.models.generateContent({
-            model: modelName,
+        const gResp = await aiClient.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          config: {
+            tools: [{ googleSearch: {} }],
+            responseMimeType: 'application/json',
+            responseSchema,
+          },
+        }).catch(() =>
+          aiClient.models.generateContent({
+            model: 'gemini-3.1-flash-lite',
             contents: [{ role: 'user', parts: [{ text: prompt }] }],
             config: {
               responseMimeType: 'application/json',
               responseSchema,
-              temperature: 0.1,
             },
-          });
-
-        const timeoutPromise = new Promise<null>((resolve) =>
-          setTimeout(() => resolve(null), 1600)
+          })
         );
 
-        const response = await Promise.race([
-          runModelCall('gemini-4-hydrogen').catch(() => runModelCall('gemini-3.1-flash-lite')),
-          timeoutPromise,
-        ]);
+        if (gResp && gResp.text) {
+          const cleaned = gResp.text.trim().replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+          const parsed = JSON.parse(cleaned) as Record<string, any>;
 
-        if (response && response.text) {
-          const rawText = response.text.trim();
-          const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
-          parsedGemini = JSON.parse(cleaned);
+          // Extract grounded links from Google Search Grounding if available
+          const chunks = gResp.candidates?.[0]?.groundingMetadata?.groundingChunks;
+          if (Array.isArray(chunks)) {
+            for (let i = 0; i < chunks.length; i++) {
+              const uri = String(chunks[i]?.web?.uri || '').trim();
+              const title = String(chunks[i]?.web?.title || '').trim();
+              if (!uri) continue;
+              if (activeExcludeEncyclopedia && isEncyclopediaOrBioUrl(uri)) continue;
+              const domain = extractDomain(uri);
+              fallbackResults.push({
+                id: `grounding_${i + 1}`,
+                position: fallbackResults.length + 1,
+                title: title || domain,
+                url: uri,
+                normalizedUrl: uri.toLowerCase(),
+                domain,
+                platform: resolveFriendlyPlatformName(uri),
+                engine: validEngine === 'all' ? 'google_videos' : validEngine,
+                isVideo:
+                  domain.includes('youtube.com') ||
+                  domain.includes('tiktok.com') ||
+                  domain.includes('vimeo.com'),
+                snippet: `Gemini Search Grounding match on ${domain}`,
+                queryExecuted: cleanDescription,
+              });
+            }
+          }
+
+          const rawCands = Array.isArray(parsed.videoAndWebCandidates)
+            ? (parsed.videoAndWebCandidates as Array<Record<string, unknown>>)
+            : [];
+
+          for (let i = 0; i < rawCands.length; i++) {
+            const c = rawCands[i];
+            const cTitle = String(c.title || parsed.likelyTitle || cleanDescription).trim();
+            const cQuery = String(c.searchQuery || cTitle).trim();
+            const ytUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(cQuery)}`;
+            fallbackResults.push({
+              id: `gemini_fallback_${i + 1}`,
+              position: fallbackResults.length + 1,
+              title: cTitle,
+              url: ytUrl,
+              normalizedUrl: ytUrl.toLowerCase(),
+              domain: 'youtube.com',
+              platform: String(c.platformOrChannel || 'YouTube').trim(),
+              engine: validEngine === 'all' ? 'google_videos' : validEngine,
+              isVideo: true,
+              duration: typeof c.eraOrDurationHint === 'string' ? c.eraOrDurationHint : undefined,
+              channelOrAuthor: String(c.platformOrChannel || 'YouTube').trim(),
+              snippet: String(c.snippet || parsed.executiveSummary || '').trim(),
+              queryExecuted: cQuery,
+            });
+          }
+
+          report = {
+            ...fallbackPayload.report,
+            likelyTitle: String(parsed.likelyTitle || fallbackPayload.report.likelyTitle),
+            likelyCreatorOrSource: String(
+              parsed.likelyCreatorOrSource || fallbackPayload.report.likelyCreatorOrSource
+            ),
+            executiveSummary: String(
+              parsed.executiveSummary || fallbackPayload.report.executiveSummary
+            ),
+            searchQueriesSuggested: Array.isArray(parsed.searchQueriesSuggested)
+              ? parsed.searchQueriesSuggested.map((q: unknown) => String(q))
+              : fallbackPayload.report.searchQueriesSuggested,
+          };
         }
       } catch {
-        parsedGemini = null;
+        // Ignore Gemini fallback error and use synthesized video search links below
       }
     }
 
-    // If Gemini identified candidates, fetch real Wikipedia/Wikimedia photos for each candidate concurrently
-    if (
-      parsedGemini &&
-      Array.isArray(parsedGemini.candidateEntities) &&
-      parsedGemini.candidateEntities.length > 0
-    ) {
-      const rawCandidates = parsedGemini.candidateEntities.slice(0, 3) as Array<
-        Record<string, unknown>
-      >;
-      const photoLookups = await Promise.all(
-        rawCandidates.map((c) => {
-          const wikiTerm = String(c.wikipediaSearchTerm || c.name || '').trim();
-          return fetchEntityPhotosAndWikiSummary(wikiTerm, 1700);
-        })
-      );
-      const parallelWiki = await parallelWikiDiscoveryPromise;
-
-      const groundedLinks: GroundedSourceLink[] = [];
-      const seenUris = new Set<string>();
-
-      const candidateEntities: DescriptionCandidateEntity[] = rawCandidates.map((c, idx) => {
-        const photoData = photoLookups[idx];
-        const candName = String(c.name || parsedGemini?.likelyTitle || 'Identified Match').trim();
-        const verificationQuery = String(
-          c.verificationQuery || candName || cleanDescription
-        ).trim();
-        const primaryUrl =
-          photoData?.wikiUrl ||
-          `https://en.wikipedia.org/w/index.php?search=${encodeURIComponent(candName)}`;
-        const bestThumb =
-          photoData?.thumbnailUrl ||
-          parallelWiki.imageGallery[idx] ||
-          parallelWiki.thumbnailUrl;
-        const gallery =
-          photoData && photoData.imageGallery.length > 0
-            ? photoData.imageGallery
-            : bestThumb
-              ? [bestThumb]
-              : [];
-
-        return {
-          id: `cand_live_${idx + 1}`,
-          name: candName,
-          entityType: String(c.entityType || 'Identified Match'),
-          creatorOrOrigin: String(
-            c.sourceOrFranchise || parsedGemini?.likelyCreatorOrSource || 'Verified Source'
-          ),
-          releaseYearOrEra: String(c.eraOrYear || eraOrYearHint || 'Verified Era'),
-          confidencePercent: Math.max(
-            55,
-            Math.min(99, Number(c.confidencePercent) || 95 - idx * 7)
-          ),
-          whyItMatches: String(
-            c.whyItMatches || photoData?.wikiExtract || parsedGemini?.executiveSummary || ''
-          ),
-          matchingTraits: Array.isArray(c.distinguishingTraits)
-            ? c.distinguishingTraits.map((t: unknown) => String(t))
-            : [cleanDescription.slice(0, 60)],
-          primaryUrl,
-          verificationQueries: [verificationQuery],
-          thumbnailUrl: bestThumb,
-          imageGallery: gallery,
-          imageCaption: photoData?.wikiTitle || candName,
-        };
-      });
-
-      for (const cand of candidateEntities) {
-        if (!seenUris.has(cand.primaryUrl)) {
-          seenUris.add(cand.primaryUrl);
-          groundedLinks.push({
-            title: `${cand.name} (${cand.creatorOrOrigin}) — Wikipedia & Visual Dossier`,
-            uri: cand.primaryUrl,
-            domain: extractDomain(cand.primaryUrl),
-          });
-        }
-        const googleImgUrl = `https://www.google.com/search?tbm=isch&q=${encodeURIComponent(
-          cand.verificationQueries[0] || cand.name
-        )}`;
-        if (!seenUris.has(googleImgUrl)) {
-          seenUris.add(googleImgUrl);
-          groundedLinks.push({
-            title: `${cand.name} — Google Images Visual Verification`,
-            uri: googleImgUrl,
-            domain: 'google.com',
-          });
-        }
-      }
-
-      const validConfidence =
-        parsedGemini.confidenceLevel === 'High' ||
-        parsedGemini.confidenceLevel === 'Medium' ||
-        parsedGemini.confidenceLevel === 'Exploratory'
-          ? parsedGemini.confidenceLevel
-          : 'High';
-
-      const report: GeminiDetectiveReport = {
-        likelyTitle:
-          parsedGemini.likelyTitle ||
-          candidateEntities[0]?.name ||
-          fallbackPayload.report.likelyTitle,
-        likelyCreatorOrSource:
-          parsedGemini.likelyCreatorOrSource ||
-          candidateEntities[0]?.creatorOrOrigin ||
-          fallbackPayload.report.likelyCreatorOrSource,
-        confidenceLevel: validConfidence,
-        confidenceScore: candidateEntities[0]?.confidencePercent || 94,
-        executiveSummary:
-          parsedGemini.executiveSummary ||
-          candidateEntities[0]?.whyItMatches ||
-          fallbackPayload.report.executiveSummary,
-        visibleTextAndLogos: Array.isArray(parsedGemini.visibleTextAndLogos)
-          ? parsedGemini.visibleTextAndLogos
-          : [],
-        spokenQuotesOrLyrics: Array.isArray(parsedGemini.spokenQuotesOrLyrics)
-          ? parsedGemini.spokenQuotesOrLyrics
-          : [],
-        visualClues: {
-          peopleOrCharacters: Array.isArray(parsedGemini.visualClues?.peopleOrCharacters)
-            ? parsedGemini.visualClues.peopleOrCharacters
-            : candidateEntities.map((c) => c.name),
-          locationsOrSettings: Array.isArray(parsedGemini.visualClues?.locationsOrSettings)
-            ? parsedGemini.visualClues.locationsOrSettings
-            : [],
-          mediaOrGameElements: Array.isArray(parsedGemini.visualClues?.mediaOrGameElements)
-            ? parsedGemini.visualClues.mediaOrGameElements
-            : [],
-        },
-        searchQueriesSuggested: Array.isArray(parsedGemini.searchQueriesSuggested)
-          ? parsedGemini.searchQueriesSuggested
-          : candidateEntities.map((c) => c.verificationQueries[0] || c.name),
-        groundedLinks,
-        analyzedWithVideoAudio: false,
-        searchMode: 'standard',
-        authenticityAssessment:
-          'Identified via Natural-Language Entity & Visual Photo Correlation Engine.',
-      };
-
-      report.webIntelligence = buildEnrichedWebIntelligence(report);
-      report.contentAutoTags = computeVideoContentAutoTags({
-        geminiReport: report,
-        videoFilename: report.likelyTitle,
-      });
-
-      const matches = synthesizeVisualMatchesFromGeminiReport(
-        report,
-        candidateEntities[0]?.thumbnailUrl
-          ? [
-              {
-                id: 'desc_live_thumb_1',
-                timestamp: 0,
-                formattedTime: '00:00.0',
-                dataUrl: candidateEntities[0].thumbnailUrl,
-              },
-            ]
-          : []
-      );
-
-      const finalPayload = {
-        report,
-        candidateEntities,
-        matches,
-      };
-      describeQueryCache.set(cacheKey, finalPayload);
-      res.json(finalPayload);
-      return;
-    }
-
-    // Fallback when Gemini is unavailable/timed out: Use live Wikipedia + Wikimedia Commons Entity & Photo Discovery!
-    const wikiDiscovery = await parallelWikiDiscoveryPromise;
-    if (wikiDiscovery.allPages.length > 0) {
-      const categoryLabelMap: Record<DescriptionSubjectCategory, string> = {
-        any: 'Verified Encyclopedia & Media Match',
-        person_character: 'Person / Fictional Character',
-        movie_tv_scene: 'Film / Television Title',
-        object_product: 'Object / Product / Artifact',
-        anime_gaming: 'Anime / Video Game Subject',
-        viral_clip_meme: 'Viral Media / Cultural Subject',
-      };
-      const entityTypeLabel = categoryLabelMap[subjectCategory] || 'Identified Subject';
-
-      const wikiCandidates: DescriptionCandidateEntity[] = wikiDiscovery.allPages
-        .slice(0, 3)
-        .map((page, idx) => {
-          const thumb =
-            page.thumbnailUrl ||
-            wikiDiscovery.imageGallery[idx] ||
-            wikiDiscovery.thumbnailUrl;
-          const gallery = Array.from(
-            new Set([thumb, ...wikiDiscovery.imageGallery].filter(Boolean) as string[])
-          );
-          const extractedTraits = [
-            page.title,
-            ...(visualDetailsHint ? [visualDetailsHint] : []),
-            ...(eraOrYearHint ? [`Era: ${eraOrYearHint}`] : []),
-            ...(quoteOrDialogueHint ? [`Quote: "${quoteOrDialogueHint}"`] : []),
-          ].slice(0, 4);
-
-          return {
-            id: `cand_wiki_${idx + 1}`,
-            name: page.title,
-            entityType: entityTypeLabel,
-            creatorOrOrigin: 'Wikipedia & Wikimedia Commons Verified Visual Index',
-            releaseYearOrEra: eraOrYearHint || 'Verified Archive Entry',
-            confidencePercent: Math.max(72, 95 - idx * 7),
-            whyItMatches:
-              page.extract ||
-              `Identified via encyclopedic & visual trait correlation for "${cleanDescription}".`,
-            matchingTraits: extractedTraits,
-            primaryUrl: page.fullurl,
-            verificationQueries: [page.title, `${page.title} ${eraOrYearHint}`.trim()],
-            thumbnailUrl: thumb,
-            imageGallery: gallery,
-            imageCaption: page.title,
-          };
+    if (fallbackResults.length === 0) {
+      const filteredMatches = activeExcludeEncyclopedia
+        ? matches.filter((m) => !isEncyclopediaOrBioUrl(m.url))
+        : matches;
+      for (let i = 0; i < filteredMatches.length; i++) {
+        const m = filteredMatches[i];
+        fallbackResults.push({
+          id: `fallback_match_${i + 1}`,
+          position: i + 1,
+          title: m.title,
+          url: m.url,
+          normalizedUrl: m.normalizedUrl,
+          domain: m.domain,
+          platform: m.platform,
+          engine: validEngine === 'all' ? 'google_videos' : validEngine,
+          isVideo: m.domain.includes('youtube.com') || m.domain.includes('tiktok.com'),
+          thumbnail: m.thumbnail,
+          publishedDate: m.publishedDate,
+          snippet: report.executiveSummary,
+          queryExecuted: cleanDescription,
         });
-
-      const primaryCand = wikiCandidates[0];
-      const groundedLinks: GroundedSourceLink[] = wikiCandidates.map((c) => ({
-        title: `${c.name} — Wikipedia Visual & Encyclopedia Article`,
-        uri: c.primaryUrl,
-        domain: 'en.wikipedia.org',
-      }));
-
-      const report: GeminiDetectiveReport = {
-        likelyTitle: primaryCand.name,
-        likelyCreatorOrSource: `${primaryCand.entityType} · Verified Visual & Encyclopedia Match`,
-        confidenceLevel: 'High',
-        confidenceScore: primaryCand.confidencePercent,
-        executiveSummary: primaryCand.whyItMatches,
-        visibleTextAndLogos: wikiCandidates.map((c) => c.name),
-        spokenQuotesOrLyrics: quoteOrDialogueHint ? [quoteOrDialogueHint] : [],
-        visualClues: {
-          peopleOrCharacters: wikiCandidates.map((c) => c.name),
-          locationsOrSettings: visualDetailsHint ? [visualDetailsHint] : [],
-          mediaOrGameElements: [entityTypeLabel],
-        },
-        searchQueriesSuggested: wikiCandidates.map((c) => c.name),
-        groundedLinks,
-        analyzedWithVideoAudio: false,
-        searchMode: 'standard',
-      };
-
-      report.webIntelligence = buildEnrichedWebIntelligence(report);
-      report.contentAutoTags = computeVideoContentAutoTags({
-        geminiReport: report,
-        videoFilename: report.likelyTitle,
-      });
-
-      const matches = synthesizeVisualMatchesFromGeminiReport(
-        report,
-        primaryCand.thumbnailUrl
-          ? [
-              {
-                id: 'desc_wiki_thumb_1',
-                timestamp: 0,
-                formattedTime: '00:00.0',
-                dataUrl: primaryCand.thumbnailUrl,
-              },
-            ]
-          : []
-      );
-
-      const wikiPayload = {
-        report,
-        candidateEntities: wikiCandidates,
-        matches,
-      };
-      describeQueryCache.set(cacheKey, wikiPayload);
-      res.json(wikiPayload);
-      return;
+      }
     }
 
-    res.json(fallbackPayload);
-  } catch {
+    if (activeExcludeEncyclopedia) {
+      candidateEntities = candidateEntities.filter(
+        (c) => !isEncyclopediaOrBioUrl(c.primaryUrl)
+      );
+      report.groundedLinks = (report.groundedLinks || []).filter(
+        (l) => !isEncyclopediaOrBioUrl(l.uri)
+      );
+    }
+
+    const unconfiguredStatus: DescriptionSerpApiStatusTelemetry = {
+      configured: false,
+      called: false,
+      engine: validEngine,
+      enginesExecuted: [],
+      callsMade: 0,
+      totalResults: fallbackResults.length,
+      googleVideosCount: 0,
+      googleWebCount: 0,
+      yandexWebCount: 0,
+      safeSearchOff: activeSafeSearchOff,
+      excludeEncyclopedia: activeExcludeEncyclopedia,
+      smartQueryUsed: false,
+      executedQueries: [cleanDescription],
+      fallbackUsed: true,
+    };
+
+    res.json({
+      results: fallbackResults,
+      serpapiStatus: unconfiguredStatus,
+      report,
+      candidateEntities,
+      matches,
+    });
+  } catch (err: unknown) {
+    const errMsg = err instanceof Error ? err.message : 'Description search error';
     const fallbackPayload = buildDeterministicDescriptionSearchResult({
       description: String(req.body?.description || 'Descriptive Forensic Query'),
     });
-    res.json(fallbackPayload);
+    res.json({
+      ...fallbackPayload,
+      results: [],
+      serpapiStatus: {
+        configured: Boolean(resolveActiveSerpApiKey(req, req.body?.clientSerpApiKey)),
+        called: false,
+        engine: 'google_videos',
+        enginesExecuted: [],
+        callsMade: 0,
+        totalResults: 0,
+        googleVideosCount: 0,
+        googleWebCount: 0,
+        yandexWebCount: 0,
+        safeSearchOff: false,
+        excludeEncyclopedia: true,
+        smartQueryUsed: false,
+        executedQueries: [],
+        error: errMsg,
+      } satisfies DescriptionSerpApiStatusTelemetry,
+    });
   }
 });
 
