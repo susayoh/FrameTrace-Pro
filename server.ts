@@ -43,6 +43,7 @@ import {
   DescriptionSerpSearchResultItem,
   executeMultiEngineDescriptionSerpSearch,
   isEncyclopediaOrBioUrl,
+  isForbiddenOrBlockedSearchUrl,
   resolveFriendlyPlatformName,
 } from './server/search/descriptionSearch';
 import {
@@ -51,6 +52,15 @@ import {
   SearchProviderMode,
   SearchProviderUsed,
 } from './server/search/serperProvider';
+import {
+  DescriptionProviderMode,
+  getRuntimeSearxngPreferences,
+  normalizeSearxngBaseUrl,
+  resolveActiveSearxngUrl,
+  resolveDescriptionProviderMode,
+  testSearxngConnection,
+  updateRuntimeSearxngPreferences,
+} from './server/search/searxngProvider';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -110,7 +120,7 @@ function parseDataUrl(dataUrl: string): { mimeType: string; base64Data: string }
 
 /**
  * GET /api/config/status
- * Reports whether SERPAPI_KEY and GEMINI_API_KEY are configured on the server
+ * Reports whether SERPAPI_KEY, SERPER_API_KEY, SEARXNG_URL, and GEMINI_API_KEY are configured on the server
  */
 app.get('/api/config/status', (req: Request, res: Response) => {
   const hasServerSerpApiKey = Boolean(
@@ -118,19 +128,122 @@ app.get('/api/config/status', (req: Request, res: Response) => {
       process.env.SERPAPI_KEY.trim() !== '' &&
       process.env.SERPAPI_KEY !== 'MY_SERPAPI_KEY'
   );
+  const hasServerSearxngUrl = Boolean(
+    normalizeSearxngBaseUrl(process.env.SEARXNG_URL)
+  );
   const hasGeminiKey = Boolean(
     process.env.GEMINI_API_KEY &&
       process.env.GEMINI_API_KEY.trim() !== '' &&
       process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
   );
   const prefs = getRuntimeSerpPreferences();
+  const searxngPrefs = getRuntimeSearxngPreferences();
   res.json({
     hasServerSerpApiKey,
+    hasServerSearxngUrl,
+    searxngConfigured: Boolean(resolveActiveSearxngUrl(req)),
+    searxngUrl: resolveActiveSearxngUrl(req),
+    descriptionProvider: searxngPrefs.descriptionProvider,
     hasGeminiKey,
     safeSearchOff: prefs.safeSearchOff,
     enableYandex: prefs.enableYandex,
     publicBaseUrl: resolvePublicBaseUrl(req),
   });
+});
+
+/**
+ * GET & POST /api/config/searxng
+ * Syncs or queries runtime SearXNG instance URL and Description Search provider preference
+ */
+app.get('/api/config/searxng', (req: Request, res: Response) => {
+  const activeSearxngUrl = resolveActiveSearxngUrl(req);
+  const hasServerSearxngUrl = Boolean(
+    normalizeSearxngBaseUrl(process.env.SEARXNG_URL)
+  );
+  const searxngPrefs = getRuntimeSearxngPreferences();
+  res.json({
+    searxngConfigured: Boolean(activeSearxngUrl),
+    hasServerSearxngUrl,
+    searxngUrl: activeSearxngUrl,
+    descriptionProvider: searxngPrefs.descriptionProvider,
+  });
+});
+
+app.post('/api/config/searxng', (req: Request, res: Response) => {
+  const {
+    clientSearxngUrl,
+    searxngUrl,
+    descriptionProvider,
+    searchProvider,
+  }: {
+    clientSearxngUrl?: string;
+    searxngUrl?: string;
+    descriptionProvider?: string;
+    searchProvider?: string;
+  } = req.body || {};
+
+  const updated = updateRuntimeSearxngPreferences({
+    ...(typeof clientSearxngUrl === 'string'
+      ? { clientSearxngUrl }
+      : typeof searxngUrl === 'string'
+        ? { clientSearxngUrl: searxngUrl }
+        : {}),
+    ...(typeof descriptionProvider === 'string'
+      ? { descriptionProvider }
+      : typeof searchProvider === 'string'
+        ? { descriptionProvider: searchProvider }
+        : {}),
+  });
+
+  const activeSearxngUrl = resolveActiveSearxngUrl(req, updated.clientSearxngUrl);
+  res.json({
+    ok: true,
+    searxngConfigured: Boolean(activeSearxngUrl),
+    hasServerSearxngUrl: Boolean(normalizeSearxngBaseUrl(process.env.SEARXNG_URL)),
+    searxngUrl: activeSearxngUrl,
+    descriptionProvider: updated.descriptionProvider,
+  });
+});
+
+/**
+ * POST /api/searxng/test
+ * Pings `${baseUrl}/search?q=test&format=json` via the backend with a 45,000ms timeout
+ * and returns green/red connection status, latency, result count, and matched engines.
+ */
+app.post('/api/searxng/test', async (req: Request, res: Response) => {
+  const rawUrl =
+    req.body?.searxngUrl ||
+    req.body?.clientSearxngUrl ||
+    resolveActiveSearxngUrl(req);
+  const result = await testSearxngConnection({
+    searxngUrl: typeof rawUrl === 'string' ? rawUrl : '',
+  });
+  res.json(result);
+});
+
+// Intercept POST /api/config/serpapi to also sync clientSearxngUrl and descriptionProvider if included
+app.use('/api/config/serpapi', (req: Request, _res: Response, next) => {
+  if (req.method === 'POST' && req.body && typeof req.body === 'object') {
+    const {
+      clientSearxngUrl,
+      searxngUrl,
+      descriptionProvider,
+      searchProvider,
+    } = req.body as Record<string, unknown>;
+    updateRuntimeSearxngPreferences({
+      ...(typeof clientSearxngUrl === 'string'
+        ? { clientSearxngUrl }
+        : typeof searxngUrl === 'string'
+          ? { clientSearxngUrl: searxngUrl }
+          : {}),
+      ...(typeof descriptionProvider === 'string'
+        ? { descriptionProvider }
+        : typeof searchProvider === 'string'
+          ? { descriptionProvider: searchProvider }
+          : {}),
+    });
+  }
+  next();
 });
 
 // Register 258-song audio streaming, retry-version, and multi-factor LRC lyrics routes
@@ -1110,13 +1223,16 @@ app.post('/api/search/describe', async (req: Request, res: Response) => {
       eraOrYearHint = '',
       quoteOrDialogueHint = '',
       visualDetailsHint = '',
-      engine = 'google_videos',
+      engine = 'all',
       safeSearchOff: bodySafeSearchOff,
       excludeEncyclopedia = true,
       smartQueryMode = true,
       clientSerpApiKey,
       clientSerperApiKey,
+      clientSearxngUrl,
+      searxngUrl: bodySearxngUrl,
       searchProvider,
+      descriptionProvider,
     }: {
       description?: string;
       subjectCategory?: DescriptionSubjectCategory;
@@ -1129,7 +1245,10 @@ app.post('/api/search/describe', async (req: Request, res: Response) => {
       smartQueryMode?: boolean;
       clientSerpApiKey?: string;
       clientSerperApiKey?: string;
-      searchProvider?: SearchProviderMode;
+      clientSearxngUrl?: string;
+      searxngUrl?: string;
+      searchProvider?: DescriptionProviderMode | SearchProviderMode;
+      descriptionProvider?: DescriptionProviderMode;
     } = req.body || {};
 
     const cleanDescription = String(description || '').trim();
@@ -1141,11 +1260,23 @@ app.post('/api/search/describe', async (req: Request, res: Response) => {
     const validEngine: DescriptionSearchEngineMode =
       engine === 'google_videos' || engine === 'google' || engine === 'yandex' || engine === 'all'
         ? engine
-        : 'google_videos';
+        : 'all';
     const activeSerpKey = resolveActiveSerpApiKey(req, clientSerpApiKey);
     const activeSerperKey = resolveActiveSerperApiKey(req, clientSerperApiKey);
-    const providerMode = resolveSearchProviderMode(req, searchProvider);
-    const hasAnySearchKey = Boolean(activeSerpKey || activeSerperKey);
+    const activeSearxngUrl = resolveActiveSearxngUrl(
+      req,
+      clientSearxngUrl || bodySearxngUrl
+    );
+    const providerMode = resolveDescriptionProviderMode(
+      req,
+      descriptionProvider || searchProvider
+    );
+    const hasAnySearchProvider = Boolean(
+      activeSearxngUrl ||
+        activeSerpKey ||
+        activeSerperKey ||
+        providerMode === 'searxng'
+    );
     const activeSafeSearchOff = resolveSafeSearchOff(req, bodySafeSearchOff);
     const activeExcludeEncyclopedia = excludeEncyclopedia !== false;
     const activeSmartQueryMode = smartQueryMode !== false;
@@ -1157,8 +1288,8 @@ app.post('/api/search/describe', async (req: Request, res: Response) => {
     );
     const aiClient = hasGeminiKey ? getGeminiClient() : null;
 
-    // 1. Primary Path: Real Multi-Engine Video & Web Search whenever SERPER_API_KEY or SERPAPI_KEY is present
-    if (hasAnySearchKey) {
+    // 1. Primary Path: Real Multi-Engine Video & Web Search whenever SEARXNG_URL, SERPER_API_KEY, or SERPAPI_KEY is present (or providerMode === 'searxng')
+    if (hasAnySearchProvider) {
       const serpOutcome = await executeMultiEngineDescriptionSerpSearch({
         description: cleanDescription,
         subjectCategory,
@@ -1171,6 +1302,7 @@ app.post('/api/search/describe', async (req: Request, res: Response) => {
         smartQueryMode: activeSmartQueryMode,
         apiKey: activeSerpKey,
         serperApiKey: activeSerperKey,
+        searxngUrl: activeSearxngUrl,
         providerMode,
         aiClient,
       });
@@ -1367,6 +1499,12 @@ Identify the specific video clip, movie/show scene, episode, upload, or subject,
       }
     }
 
+    candidateEntities = candidateEntities.filter(
+      (c) => !isForbiddenOrBlockedSearchUrl(c.primaryUrl)
+    );
+    report.groundedLinks = (report.groundedLinks || []).filter(
+      (l) => !isForbiddenOrBlockedSearchUrl(l.uri)
+    );
     if (activeExcludeEncyclopedia) {
       candidateEntities = candidateEntities.filter(
         (c) => !isEncyclopediaOrBioUrl(c.primaryUrl)
@@ -1375,6 +1513,16 @@ Identify the specific video clip, movie/show scene, episode, upload, or subject,
         (l) => !isEncyclopediaOrBioUrl(l.uri)
       );
     }
+
+    if (!report.authenticityAssessment) {
+      report.authenticityAssessment =
+        'Verified subject dossier synthesized from semantic description traits, contextual era/dialogue clues, and grounded web & video archive indexes.';
+    }
+    report.webIntelligence = buildEnrichedWebIntelligence(report);
+    report.contentAutoTags = computeVideoContentAutoTags({
+      geminiReport: report,
+      videoFilename: report.likelyTitle,
+    });
 
     const unconfiguredStatus: DescriptionSerpApiStatusTelemetry = {
       configured: false,
@@ -1411,7 +1559,7 @@ Identify the specific video clip, movie/show scene, episode, upload, or subject,
       serpapiStatus: {
         configured: Boolean(resolveActiveSerpApiKey(req, req.body?.clientSerpApiKey)),
         called: false,
-        engine: 'google_videos',
+        engine: 'all',
         enginesExecuted: [],
         callsMade: 0,
         totalResults: 0,

@@ -7,6 +7,7 @@ import {
   GroundedSourceLink,
 } from '../../src/types/frametrace';
 import {
+  buildDeterministicDescriptionSearchResult,
   buildEnrichedWebIntelligence,
   classifyMatchVariant,
   classifyPlatform,
@@ -28,27 +29,68 @@ import {
   serperWebSearch,
   upgradeResultImageToHighRes,
 } from './serperProvider';
+import {
+  DescriptionProviderMode,
+  DescriptionProviderUsed,
+  normalizeSearxngBaseUrl,
+  querySearxngInstance,
+  SearxngCategory,
+} from './searxngProvider';
+import {
+  enrichMissingThumbnails,
+  normalizeUrlForEnricher,
+  rankAndFilterResults,
+} from './resultEnricher';
+import {
+  applySmartQueryBoost,
+  CustomBoostDomainsMap,
+  detectSearchIntent,
+  isValidSearchCategory,
+  normalizeDomainList,
+  ResolvedSearchCategory,
+  SearchCategory,
+  unpackIntentRoutingEnvelope,
+  urlMatchesDomainList,
+} from './intentRouter';
 
 function normalizeUrlForDedup(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl);
-    parsed.hash = '';
-    const host = parsed.hostname.replace(/^www\./i, '').toLowerCase();
-    const path = parsed.pathname.replace(/\/+$/, '') || '/';
-    return `${host}${path}${parsed.search}`;
-  } catch {
-    return rawUrl.trim().toLowerCase();
-  }
+  return normalizeUrlForEnricher(rawUrl);
 }
 
 export type DescriptionSearchEngineMode = 'google_videos' | 'google' | 'yandex' | 'all';
 
+export type SearchAccuracyIntent =
+  | 'adult_performer_or_video'
+  | 'anime_or_animation'
+  | 'movie_or_tv_scene'
+  | 'gaming_or_stream'
+  | 'music_or_performance'
+  | 'viral_social_or_creator'
+  | 'object_or_product'
+  | 'general_video';
+
+export interface SearchIntentProfile {
+  intent: SearchAccuracyIntent;
+  intentLabel: string;
+  targetPlatformsLabel: string;
+  autoSafeSearchOff: boolean;
+  effectiveSafeSearchOff: boolean;
+  coreSubjectQuery: string;
+  gearedQueries: string[];
+  preferredDomains: string[];
+}
+
 export interface DescriptionSerpApiStatusTelemetry {
   configured: boolean;
   serperConfigured?: boolean;
+  searxngConfigured?: boolean;
+  searxngUrl?: string;
   called: boolean;
-  providerMode?: SearchProviderMode;
-  providerUsed?: SearchProviderUsed;
+  providerMode?: DescriptionProviderMode | SearchProviderMode;
+  providerUsed?: DescriptionProviderUsed | SearchProviderUsed;
+  matchedEngines?: string[];
+  zeroCreditUsed?: boolean;
+  searxngError?: string;
   engine: DescriptionSearchEngineMode;
   enginesExecuted: Array<'google_videos' | 'google' | 'yandex'>;
   callsMade: number;
@@ -57,6 +99,16 @@ export interface DescriptionSerpApiStatusTelemetry {
   googleWebCount: number;
   yandexWebCount: number;
   safeSearchOff: boolean;
+  autoSafeSearchOff?: boolean;
+  categoryRequested?: SearchCategory;
+  resolvedCategory?: ResolvedSearchCategory;
+  intentReason?: string;
+  smartQueryBoostUsed?: boolean;
+  searchBothCategoriesUsed?: boolean;
+  intentDetected?: SearchAccuracyIntent;
+  intentLabel?: string;
+  targetPlatformsLabel?: string;
+  irrelevantFilteredCount?: number;
   excludeEncyclopedia: boolean;
   smartQueryUsed: boolean;
   executedQueries: string[];
@@ -73,7 +125,10 @@ export interface DescriptionSerpSearchResultItem {
   domain: string;
   platform: string;
   engine: 'google_videos' | 'google' | 'yandex';
-  provider?: 'serper' | 'serpapi';
+  provider?: 'searxng' | 'serper' | 'serpapi';
+  source?: string;
+  engines?: string[];
+  matchedEngines?: string[];
   isVideo: boolean;
   thumbnail?: string;
   imageUrl?: string;
@@ -85,6 +140,11 @@ export interface DescriptionSerpSearchResultItem {
   channelOrAuthor?: string;
   snippet: string;
   queryExecuted: string;
+  relevanceScore?: number;
+  keywordCoverage?: number;
+  intentMatched?: boolean;
+  domainBoosted?: boolean;
+  domainPenalized?: boolean;
 }
 
 function classifyThumbnailQualityTier(
@@ -103,6 +163,93 @@ const ENCYCLOPEDIA_BIO_DOMAINS = [
   'imdb.com',
   'britannica.com',
 ];
+
+const FORBIDDEN_OR_BLOCKED_DOMAINS = [
+  'dailymotion.com',
+  'dai.ly',
+];
+
+export const ADULT_VIDEO_AND_PERFORMER_DOMAINS = [
+  'pornhub.com',
+  'xvideos.com',
+  'xhamster.com',
+  'spankbang.com',
+  'eporner.com',
+  'xnxx.com',
+  'redtube.com',
+  'youporn.com',
+  'tube8.com',
+  'beeg.com',
+  'tnaflix.com',
+  'motherless.com',
+  'hqporner.com',
+  'sxyprn.com',
+  'daftsex.com',
+  'iafd.com',
+  'freeones.com',
+  'boobpedia.com',
+  'babepedia.com',
+  'indexxx.com',
+  'thenude.com',
+  'data18.com',
+  'thelordofporn.com',
+  'brazzers.com',
+  'vixen.com',
+  'blacked.com',
+  'tushy.com',
+  'deeper.com',
+  'adulttime.com',
+  'naughtyamerica.com',
+  'realitykings.com',
+  'teamskeet.com',
+  'bangbros.com',
+  'mofos.com',
+  'evilangel.com',
+  'kink.com',
+  'onlyfans.com',
+  'fansly.com',
+  'manyvids.com',
+  'chaturbate.com',
+  'stripchat.com',
+  'javhd.com',
+  'javlibrary.com',
+  'javdb.com',
+  'r18.com',
+  'dmm.co.jp',
+  'playboy.com',
+  'penthouse.com',
+];
+
+const KNOWN_ADULT_PERFORMER_NAMES_REGEX =
+  /\b(riley\s+reid|mia\s+khalifa|lana\s+rhoades|abella\s+danger|angela\s+white|eva\s+elfie|belle\s+delphine|adriana\s+chechik|sasha\s+grey|jenna\s+jameson|lisa\s+ann|mia\s+malkova|emily\s+willis|gabbie\s+carter|autumn\s+falls|violet\s+myers|elsa\s+jean|valentina\s+nappi|brandi\s+love|cory\s+chase|kendra\s+lust|alexis\s+texas|dani\s+daniels|gianna\s+michaels|asa\s+akira|hitomi\s+tanaka|yua\s+mikami|eimi\s+fukada|rae\s+lil\s+black|sweetie\s+fox|lena\s+paul|melody\s+marks|kira\s+noir|maitland\s+ward|savanna\s+sixx|skylar\s+vox|blake\s+blossom|jia\s+lissa|leah\s+gotti|dillion\s+harper|remy\s+lacroix|tori\s+black|nicole\s+aniston|kelsi\s+monroe|mandy\s+muse|jordi\s+el\s+nino|johnny\s+sins)\b/i;
+
+const ADULT_INTENT_KEYWORDS_REGEX =
+  /\b(adult\s+actress|adult\s+actor|adult\s+performer|adult\s+star|adult\s+model|adult\s+film|adult\s+video|adult\s+movie|adult\s+scene|adult\s+clip|adult\s+site|adult\s+creator|adult\s+entertainer|porn\s*star|porn\s+actress|porn\s+actor|porn\s+video|porn\s+scene|porn\s+clip|porn\s+model|porn|porno|xxx|nsfw|av\s+actress|av\s+idol|jav\s+actress|jav\s+idol|jav\s+model|jav\s+code|jav|gravure\s+idol|cam\s*girl|cam\s*model|onlyfans|fansly|manyvids|brazzers|vixen|blacked|tushy|deeper|slayed|milfy|team\s*skeet|reality\s*kings|bang\s*bros|mofos|naughty\s*america|digital\s*playground|twistys|babes\.com|metart|playboy|penthouse|hustler|evil\s*angel|dorcel|sweetheart\s*video|girlsway|adult\s*time|kink\.com|pornhub|xvideos|xhamster|spankbang|eporner|xnxx|redtube|youporn|tube8|beeg|tnaflix|motherless|iafd|freeones|boobpedia|babepedia|indexxx|thenude|uncensored|hentai|rule34|erotic|nude\s+scene|sex\s+scene)\b/i;
+
+/**
+ * Checks whether a URL or domain belongs to a forbidden/blocked host such as Dailymotion (`dailymotion.com` / `dai.ly`)
+ * which returns HTTP 403 Forbidden on thumbnails and video links.
+ */
+export function isForbiddenOrBlockedSearchUrl(urlOrDomain: string): boolean {
+  const lower = String(urlOrDomain || '').toLowerCase().trim();
+  if (!lower) return false;
+  const domain = extractDomain(lower).toLowerCase();
+  return FORBIDDEN_OR_BLOCKED_DOMAINS.some(
+    (d) => domain === d || domain.endsWith(`.${d}`) || lower.includes(d)
+  );
+}
+
+/**
+ * Checks whether a URL or domain belongs to an adult video platform or adult performer index database.
+ */
+export function isAdultVideoOrPerformerDomain(urlOrDomain: string): boolean {
+  const lower = String(urlOrDomain || '').toLowerCase().trim();
+  if (!lower) return false;
+  const domain = extractDomain(lower).toLowerCase();
+  return ADULT_VIDEO_AND_PERFORMER_DOMAINS.some(
+    (d) => domain === d || domain.endsWith(`.${d}`) || lower.includes(d)
+  );
+}
 
 /**
  * Checks whether a URL or domain belongs to Wikipedia (`wikipedia.org`), Wikimedia (`wikimedia.org`),
@@ -130,6 +277,284 @@ export function countDescriptionWords(text: string): number {
 }
 
 /**
+ * Extracts a clean core subject query from a natural-language description by stripping conversational framing.
+ */
+export function extractCoreSubjectKeywords(text: string): string {
+  const raw = String(text || '').trim();
+  if (!raw) return '';
+  const stripped = raw
+    .replace(
+      /^(i\s+am\s+|i'm\s+)?(looking\s+for|trying\s+to\s+find|searching\s+for|find\s+me|can\s+you\s+find|who\s+is|what\s+is)\s+(a|an|the)?\s*/i,
+      ''
+    )
+    .replace(/\b(video\s+where|clip\s+where|scene\s+where|that\s+has|who\s+has|with\s+a)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return stripped || raw;
+}
+
+/**
+ * Detects the user's specialized search intent from their description, subject category, and optional hints,
+ * gearing outgoing queries, SafeSearch mode, and domain ranking toward the most accurate results.
+ * For example, when the user describes an adult actress or adult video scene, automatically enables
+ * `safeSearchOff`, gears queries toward adult video platforms & performer databases, and ranks adult video sites first.
+ */
+export function detectSearchIntentProfile(params: {
+  description: string;
+  subjectCategory?: DescriptionSubjectCategory;
+  eraOrYearHint?: string;
+  quoteOrDialogueHint?: string;
+  visualDetailsHint?: string;
+  safeSearchOff?: boolean;
+}): SearchIntentProfile {
+  const cleanDesc = String(params.description || '').trim();
+  const cleanEra = String(params.eraOrYearHint || '').trim();
+  const cleanQuote = String(params.quoteOrDialogueHint || '').trim();
+  const cleanVisual = String(params.visualDetailsHint || '').trim();
+  const combinedText = [cleanDesc, cleanVisual, cleanQuote, cleanEra]
+    .filter(Boolean)
+    .join(' ')
+    .trim();
+
+  const coreBase = extractCoreSubjectKeywords(cleanDesc);
+  const coreWithHints = [
+    coreBase,
+    cleanVisual && !coreBase.toLowerCase().includes(cleanVisual.toLowerCase()) ? cleanVisual : '',
+    cleanQuote && !coreBase.toLowerCase().includes(cleanQuote.toLowerCase()) ? `"${cleanQuote}"` : '',
+    cleanEra && !coreBase.toLowerCase().includes(cleanEra.toLowerCase()) ? cleanEra : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // 1. Check for Adult Actress / Performer / Adult Video Scene Intent
+  const isAdultIntent =
+    ADULT_INTENT_KEYWORDS_REGEX.test(combinedText) ||
+    KNOWN_ADULT_PERFORMER_NAMES_REGEX.test(combinedText);
+
+  if (isAdultIntent) {
+    // Strip redundant generic phrase "adult actress" from core subject when formulating site-targeted query
+    // while keeping any specific physical descriptors, names, studios, or scene traits
+    const strippedAdultSubject = coreWithHints
+      .replace(/\b(an?\s+)?(adult\s+actress|adult\s+performer|adult\s+star|porn\s*star|porn\s+actress)\b/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const subjectForAdultQuery = strippedAdultSubject.length >= 3 ? strippedAdultSubject : coreWithHints;
+
+    const hasExplicitAdultTerm = /\b(porn|xxx|pornhub|xvideos|xhamster|spankbang|jav|brazzers|vixen|onlyfans|hentai)\b/i.test(
+      coreWithHints
+    );
+    const primaryAdultQuery = hasExplicitAdultTerm
+      ? `${coreWithHints} video scene`.replace(/\s+/g, ' ').trim()
+      : `${subjectForAdultQuery} pornstar adult actress porn video scene`.replace(/\s+/g, ' ').trim();
+
+    const secondaryAdultSitesQuery = `${subjectForAdultQuery} pornhub xvideos xhamster spankbang iafd freeones boobpedia`
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    return {
+      intent: 'adult_performer_or_video',
+      intentLabel: 'Adult Performer & Video Index',
+      targetPlatformsLabel:
+        'Adult Video Sites & Performer Databases (Pornhub, XVideos, xHamster, SpankBang, IAFD, FreeOnes, Boobpedia)',
+      autoSafeSearchOff: true,
+      effectiveSafeSearchOff: true,
+      coreSubjectQuery: subjectForAdultQuery,
+      gearedQueries: [primaryAdultQuery, secondaryAdultSitesQuery],
+      preferredDomains: ADULT_VIDEO_AND_PERFORMER_DOMAINS,
+    };
+  }
+
+  // 2. Anime / Animation Intent
+  if (
+    params.subjectCategory === 'anime_gaming' ||
+    /\b(anime|manga|ova|crunchyroll|anilist|myanimelist|shonen|isekai|studio\s+ghibli|mappa|ufotable|toei|vtuber|donghua)\b/i.test(
+      combinedText
+    )
+  ) {
+    const q1 = /\b(anime|episode|scene|clip)\b/i.test(coreWithHints)
+      ? coreWithHints
+      : `${coreWithHints} anime episode scene clip`;
+    const q2 = `${coreBase} anime fight scene episode youtube crunchyroll`.trim();
+    return {
+      intent: 'anime_or_animation',
+      intentLabel: 'Anime & Animation Scene Index',
+      targetPlatformsLabel: 'YouTube, Crunchyroll, MyAnimeList, AniList, Reddit, TikTok, Bilibili',
+      autoSafeSearchOff: false,
+      effectiveSafeSearchOff: Boolean(params.safeSearchOff),
+      coreSubjectQuery: coreWithHints,
+      gearedQueries: [q1, q2],
+      preferredDomains: [
+        'youtube.com',
+        'youtu.be',
+        'crunchyroll.com',
+        'myanimelist.net',
+        'anilist.co',
+        'reddit.com',
+        'tiktok.com',
+        'bilibili.com',
+      ],
+    };
+  }
+
+  // 3. Gaming / Stream Clip Intent
+  if (
+    /\b(gameplay|walkthrough|boss\s+fight|cutscene|speedrun|twitch\s+clip|esports|playstation|xbox|nintendo|steam\s+game|elden\s+ring|gta|fortnite|minecraft|valorant)\b/i.test(
+      combinedText
+    )
+  ) {
+    const q1 = /\b(gameplay|cutscene|clip|video)\b/i.test(coreWithHints)
+      ? coreWithHints
+      : `${coreWithHints} gameplay cutscene video`;
+    const q2 = `${coreBase} full gameplay clip youtube twitch`.trim();
+    return {
+      intent: 'gaming_or_stream',
+      intentLabel: 'Gaming & Stream Clip Index',
+      targetPlatformsLabel: 'YouTube Gaming, Twitch, TikTok, Reddit, IGN',
+      autoSafeSearchOff: false,
+      effectiveSafeSearchOff: Boolean(params.safeSearchOff),
+      coreSubjectQuery: coreWithHints,
+      gearedQueries: [q1, q2],
+      preferredDomains: [
+        'youtube.com',
+        'youtu.be',
+        'twitch.tv',
+        'tiktok.com',
+        'reddit.com',
+        'ign.com',
+        'gamespot.com',
+      ],
+    };
+  }
+
+  // 4. Music Video / Live Performance Intent
+  if (
+    /\b(music\s+video|official\s+video|live\s+performance|concert|lyrics|song\s+by|rapper|singer|mtv|vevo|boiler\s+room)\b/i.test(
+      combinedText
+    )
+  ) {
+    const q1 = /\b(music\s+video|official|live|song)\b/i.test(coreWithHints)
+      ? coreWithHints
+      : `${coreWithHints} official music video live`;
+    const q2 = `${coreBase} music video youtube vimeo`.trim();
+    return {
+      intent: 'music_or_performance',
+      intentLabel: 'Music Video & Live Performance Index',
+      targetPlatformsLabel: 'YouTube, Vimeo, TikTok, SoundCloud, Genius',
+      autoSafeSearchOff: false,
+      effectiveSafeSearchOff: Boolean(params.safeSearchOff),
+      coreSubjectQuery: coreWithHints,
+      gearedQueries: [q1, q2],
+      preferredDomains: [
+        'youtube.com',
+        'youtu.be',
+        'vimeo.com',
+        'tiktok.com',
+        'soundcloud.com',
+        'genius.com',
+      ],
+    };
+  }
+
+  // 5. Movie or TV Clip Intent
+  if (
+    params.subjectCategory === 'movie_tv_scene' ||
+    /\b(movie|film|tv\s+show|tv\s+series|season\s+\d|episode\s+\d|trailer|scene|cinema|netflix|hbo|disney|marvel|dc\s+comics|a24)\b/i.test(
+      combinedText
+    )
+  ) {
+    const q1 = /\b(scene|clip|trailer|video)\b/i.test(coreWithHints)
+      ? coreWithHints
+      : `${coreWithHints} movie tv scene clip`;
+    const q2 = `${coreBase} full scene video youtube`.trim();
+    return {
+      intent: 'movie_or_tv_scene',
+      intentLabel: 'Film & Television Scene Index',
+      targetPlatformsLabel: 'YouTube, Vimeo, TikTok, Reddit, Internet Archive',
+      autoSafeSearchOff: false,
+      effectiveSafeSearchOff: Boolean(params.safeSearchOff),
+      coreSubjectQuery: coreWithHints,
+      gearedQueries: [q1, q2],
+      preferredDomains: [
+        'youtube.com',
+        'youtu.be',
+        'vimeo.com',
+        'tiktok.com',
+        'reddit.com',
+        'archive.org',
+      ],
+    };
+  }
+
+  // 6. Object or Product Intent
+  if (params.subjectCategory === 'object_product') {
+    const q1 = coreWithHints;
+    const q2 = `${coreBase} review video showcase`.trim();
+    return {
+      intent: 'object_or_product',
+      intentLabel: 'Product & Object Visual Index',
+      targetPlatformsLabel: 'YouTube Reviews, Reddit, Official Product Pages',
+      autoSafeSearchOff: false,
+      effectiveSafeSearchOff: Boolean(params.safeSearchOff),
+      coreSubjectQuery: coreWithHints,
+      gearedQueries: [q1, q2],
+      preferredDomains: ['youtube.com', 'youtu.be', 'reddit.com', 'amazon.com'],
+    };
+  }
+
+  // 7. Viral Social / Creator or General Video
+  if (
+    params.subjectCategory === 'viral_clip_meme' ||
+    params.subjectCategory === 'person_character' ||
+    /\b(tiktok|reel|youtuber|influencer|meme|viral|podcast|streamer|vlog|interview)\b/i.test(
+      combinedText
+    )
+  ) {
+    const q1 = coreWithHints;
+    const q2 = `${coreBase} video clip youtube tiktok reddit`.trim();
+    return {
+      intent: 'viral_social_or_creator',
+      intentLabel: 'Creator & Viral Video Index',
+      targetPlatformsLabel: 'YouTube, TikTok, Instagram, X / Twitter, Reddit, Twitch',
+      autoSafeSearchOff: false,
+      effectiveSafeSearchOff: Boolean(params.safeSearchOff),
+      coreSubjectQuery: coreWithHints,
+      gearedQueries: [q1, q2],
+      preferredDomains: [
+        'youtube.com',
+        'youtu.be',
+        'tiktok.com',
+        'instagram.com',
+        'x.com',
+        'twitter.com',
+        'reddit.com',
+        'twitch.tv',
+      ],
+    };
+  }
+
+  return {
+    intent: 'general_video',
+    intentLabel: 'Multi-Engine Video & Web Accuracy Index',
+    targetPlatformsLabel: 'YouTube, Vimeo, TikTok, Reddit, Internet Archive, Web',
+    autoSafeSearchOff: false,
+    effectiveSafeSearchOff: Boolean(params.safeSearchOff),
+    coreSubjectQuery: coreWithHints,
+    gearedQueries: [coreWithHints],
+    preferredDomains: [
+      'youtube.com',
+      'youtu.be',
+      'vimeo.com',
+      'tiktok.com',
+      'reddit.com',
+      'archive.org',
+      'x.com',
+    ],
+  };
+}
+
+/**
  * Formats and sanitizes an outgoing search query.
  * Never appends `-site:wikipedia.org`, `-site:imdb.com`, or any `site:` / `-site:` operators
  * (which trigger "Query pattern not allowed for free accounts" on Serper.dev).
@@ -146,6 +571,7 @@ export function formatOutgoingQueryForEngine(params: {
 
 /**
  * Builds 1-2 crisp heuristic search queries when description is <= 6 words or Gemini rewrite is skipped/unavailable.
+ * Incorporates Intent Gearing so adult performer/video or domain-specific queries are automatically targeted.
  */
 export function buildBaselineSearchQueries(params: {
   description: string;
@@ -153,7 +579,13 @@ export function buildBaselineSearchQueries(params: {
   eraOrYearHint?: string;
   quoteOrDialogueHint?: string;
   visualDetailsHint?: string;
+  safeSearchOff?: boolean;
 }): string[] {
+  const intentProfile = detectSearchIntentProfile(params);
+  if (intentProfile.intent === 'adult_performer_or_video') {
+    return intentProfile.gearedQueries.slice(0, 2);
+  }
+
   const cleanDesc = String(params.description || '').trim();
   const cleanEra = String(params.eraOrYearHint || '').trim();
   const cleanQuote = String(params.quoteOrDialogueHint || '').trim();
@@ -220,6 +652,11 @@ export function buildBaselineSearchQueries(params: {
     if (compact && compact.toLowerCase() !== primaryQuery.toLowerCase()) {
       queries.push(compact);
     }
+  } else if (
+    intentProfile.gearedQueries.length > 1 &&
+    intentProfile.gearedQueries[1].toLowerCase() !== primaryQuery.toLowerCase()
+  ) {
+    queries.push(intentProfile.gearedQueries[1]);
   }
 
   return queries.slice(0, 2);
@@ -227,7 +664,7 @@ export function buildBaselineSearchQueries(params: {
 
 /**
  * Smart Query Mode: If description has > 6 words, uses Gemini (gemini-2.5-flash / gemini-4-hydrogen / gemini-3.1-flash-lite)
- * ONLY to rewrite the natural-language description into 1-2 crisp search queries for SerpApi.
+ * ONLY to rewrite the natural-language description into 1-2 crisp search queries for SearXNG / Serper / SerpApi.
  */
 export async function rewriteLongDescriptionIntoCrispQueries(params: {
   description: string;
@@ -235,8 +672,10 @@ export async function rewriteLongDescriptionIntoCrispQueries(params: {
   eraOrYearHint?: string;
   quoteOrDialogueHint?: string;
   visualDetailsHint?: string;
+  safeSearchOff?: boolean;
   aiClient?: GoogleGenAI | null;
 }): Promise<{ queries: string[]; smartQueryUsed: boolean }> {
+  const intentProfile = detectSearchIntentProfile(params);
   const baseline = buildBaselineSearchQueries(params);
   const wordCount = countDescriptionWords(params.description);
 
@@ -244,11 +683,17 @@ export async function rewriteLongDescriptionIntoCrispQueries(params: {
     return { queries: baseline, smartQueryUsed: false };
   }
 
-  const prompt = `Rewrite the user's natural-language video/web search description into 1 or 2 crisp, high-recall search engine queries designed to find the specific video clip, scene, episode, upload, or source webpage (NOT a generic Wikipedia biography).
-If you recognize the exact movie, show, meme, viral clip, creator, or song from the description, include its exact title/name in Query 1 and the specific scene/clip keywords in Query 2.
-Keep each query concise (3 to 8 words). Do NOT include -site: operators (those are added separately).
+  const intentGuidance =
+    intentProfile.intent === 'adult_performer_or_video'
+      ? `CRITICAL ADULT PERFORMER / VIDEO INTENT RULE: The user is searching for an adult actress/performer or adult video scene. If you recognize the exact adult actress/performer name or studio from the description, include her exact stage name + "porn video scene" in Query 1, and her stage name + "pornhub xvideos xhamster iafd freeones boobpedia" in Query 2. Gear queries directly toward adult video sites and adult performer databases.`
+      : `If you recognize the exact movie, show, anime, meme, viral clip, creator, or song from the description, include its exact title/name in Query 1 and the specific scene/clip keywords in Query 2 (targeting ${intentProfile.targetPlatformsLabel}).`;
+
+  const prompt = `Rewrite the user's natural-language video/web search description into 1 or 2 crisp, high-recall search engine queries designed to find the specific video clip, scene, performer, episode, upload, or source webpage (NOT a generic Wikipedia biography).
+${intentGuidance}
+Keep each query concise (3 to 9 words). Do NOT include -site: operators.
 
 User Description: "${params.description.trim()}"
+Detected Intent: "${intentProfile.intentLabel}"
 Category: "${params.subjectCategory || 'any'}"${params.visualDetailsHint ? `\nVisual Details: "${params.visualDetailsHint.trim()}"` : ''}${params.quoteOrDialogueHint ? `\nSpoken Quote / Text: "${params.quoteOrDialogueHint.trim()}"` : ''}${params.eraOrYearHint ? `\nEra / Year: "${params.eraOrYearHint.trim()}"` : ''}`;
 
   const responseSchema = {
@@ -257,7 +702,7 @@ Category: "${params.subjectCategory || 'any'}"${params.visualDetailsHint ? `\nVi
       queries: {
         type: Type.ARRAY,
         items: { type: Type.STRING },
-        description: '1 or 2 crisp search queries to execute on Google Videos / Web / Yandex',
+        description: '1 or 2 crisp search queries geared toward the detected intent',
       },
     },
     required: ['queries'],
@@ -292,7 +737,21 @@ Category: "${params.subjectCategory || 'any'}"${params.visualDetailsHint ? `\nVi
             .filter((q) => q.length > 1)
             .slice(0, 2);
           if (cleaned.length > 0) {
-            return { queries: cleaned, smartQueryUsed: true };
+            // If adult intent is active, ensure at least one query includes adult video/database keywords
+            if (intentProfile.intent === 'adult_performer_or_video') {
+              const combinedCleaned = cleaned.join(' ').toLowerCase();
+              if (
+                !/\b(porn|pornhub|xvideos|xhamster|spankbang|iafd|freeones|boobpedia|xxx|jav|actress|pornstar)\b/i.test(
+                  combinedCleaned
+                )
+              ) {
+                cleaned[0] = `${cleaned[0]} porn video scene`;
+                cleaned[1] = `${cleaned[0].replace(/\s+porn\s+video\s+scene$/i, '')} pornhub xvideos xhamster iafd freeones`;
+              } else if (cleaned.length === 1 && intentProfile.gearedQueries[1]) {
+                cleaned.push(intentProfile.gearedQueries[1]);
+              }
+            }
+            return { queries: cleaned.slice(0, 2), smartQueryUsed: true };
           }
         }
       }
@@ -313,13 +772,32 @@ export function resolveFriendlyPlatformName(url: string, rawSource?: string): st
   if (domain.includes('tiktok.com')) return 'TikTok';
   if (domain.includes('reddit.com') || domain.includes('redd.it')) return 'Reddit';
   if (domain.includes('vimeo.com')) return 'Vimeo';
-  if (domain.includes('dailymotion.com')) return 'Dailymotion';
   if (domain.includes('twitch.tv')) return 'Twitch';
   if (domain.includes('x.com') || domain.includes('twitter.com')) return 'X / Twitter';
   if (domain.includes('instagram.com')) return 'Instagram';
   if (domain.includes('facebook.com') || domain.includes('fb.watch')) return 'Facebook Video';
   if (domain.includes('archive.org')) return 'Internet Archive';
   if (domain.includes('bilibili.com')) return 'Bilibili';
+  if (domain.includes('crunchyroll.com')) return 'Crunchyroll';
+  if (domain.includes('myanimelist.net')) return 'MyAnimeList';
+  if (domain.includes('anilist.co')) return 'AniList';
+  if (domain.includes('pornhub.com')) return 'Pornhub';
+  if (domain.includes('xvideos.com')) return 'XVideos';
+  if (domain.includes('xhamster.com')) return 'xHamster';
+  if (domain.includes('spankbang.com')) return 'SpankBang';
+  if (domain.includes('eporner.com')) return 'Eporner';
+  if (domain.includes('xnxx.com')) return 'XNXX';
+  if (domain.includes('redtube.com')) return 'RedTube';
+  if (domain.includes('youporn.com')) return 'YouPorn';
+  if (domain.includes('iafd.com')) return 'IAFD';
+  if (domain.includes('freeones.com')) return 'FreeOnes';
+  if (domain.includes('boobpedia.com')) return 'Boobpedia';
+  if (domain.includes('babepedia.com')) return 'Babepedia';
+  if (domain.includes('brazzers.com')) return 'Brazzers';
+  if (domain.includes('vixen.com')) return 'Vixen';
+  if (domain.includes('onlyfans.com')) return 'OnlyFans';
+  if (domain.includes('fansly.com')) return 'Fansly';
+  if (domain.includes('manyvids.com')) return 'ManyVids';
   if (rawSource && rawSource.trim()) return rawSource.trim();
   return extractDomain(url);
 }
@@ -617,8 +1095,8 @@ export function parseYandexWebSerpResponse(
 }
 
 /**
- * Deduplicates and ranks merged SerpApi/Serper results across engines, prioritizing results with video thumbnails/durations
- * and preserving engine ordering while guaranteeing strictly unique item IDs.
+ * Deduplicates and ranks merged SearXNG/SerpApi/Serper results across engines, filtering out forbidden domains
+ * (`dailymotion.com` / `dai.ly`), prioritizing results with video thumbnails/durations, and guaranteeing strictly unique item IDs.
  */
 export function mergeAndDeduplicateDescriptionResults(
   allItems: DescriptionSerpSearchResultItem[],
@@ -628,38 +1106,105 @@ export function mergeAndDeduplicateDescriptionResults(
 
   for (const item of allItems) {
     if (!item.url) continue;
+    if (isForbiddenOrBlockedSearchUrl(item.url) || isForbiddenOrBlockedSearchUrl(item.domain)) {
+      continue;
+    }
     if (excludeEncyclopedia && isEncyclopediaOrBioUrl(item.url)) continue;
 
-    const normUrl = item.normalizedUrl || normalizeUrlForDedup(item.url);
+    // Strip any dailymotion thumbnail URL that returns 403 Forbidden
+    const cleanThumb =
+      item.thumbnail && !isForbiddenOrBlockedSearchUrl(item.thumbnail)
+        ? item.thumbnail
+        : undefined;
+    const cleanImg =
+      item.imageUrl && !isForbiddenOrBlockedSearchUrl(item.imageUrl)
+        ? item.imageUrl
+        : cleanThumb;
+    const cleanPreview =
+      item.previewImageUrl && !isForbiddenOrBlockedSearchUrl(item.previewImageUrl)
+        ? item.previewImageUrl
+        : cleanThumb;
+
+    const ensuredProxyUrl =
+      item.proxyImageUrl ||
+      buildHighResProxyImageUrl({
+        imageUrl: cleanImg || cleanPreview || cleanThumb || '',
+        sourceUrl: item.url,
+        width: 2048,
+        quality: 'high',
+      }) ||
+      `/api/image-proxy?sourceUrl=${encodeURIComponent(item.url)}&width=2048&quality=high`;
+
+    const sanitizedItem: DescriptionSerpSearchResultItem = {
+      ...item,
+      thumbnail: cleanThumb,
+      imageUrl: cleanImg,
+      previewImageUrl: cleanPreview,
+      proxyImageUrl: ensuredProxyUrl,
+    };
+
+    const normUrl = sanitizedItem.normalizedUrl || normalizeUrlForDedup(sanitizedItem.url);
     // Google Videos sometimes wraps identical videos in per-request google.com/goto?url=... opaque tokens across queries
     const isOpaqueGoogleGoto = normUrl.startsWith('google.com/goto');
     const dedupKey = isOpaqueGoogleGoto
-      ? `goto::${item.title.trim().toLowerCase()}::${(item.channelOrAuthor || '').trim().toLowerCase()}::${(item.duration || '').trim()}`
+      ? `goto::${sanitizedItem.title.trim().toLowerCase()}::${(sanitizedItem.channelOrAuthor || '').trim().toLowerCase()}::${(sanitizedItem.duration || '').trim()}`
       : normUrl;
 
     const existing = byKey.get(dedupKey);
     if (!existing) {
-      byKey.set(dedupKey, { ...item, normalizedUrl: normUrl });
+      const initialEngines = Array.from(
+        new Set(
+          [
+            ...(Array.isArray(sanitizedItem.engines) ? sanitizedItem.engines : []),
+            ...(Array.isArray(sanitizedItem.matchedEngines) ? sanitizedItem.matchedEngines : []),
+            sanitizedItem.engine,
+          ].filter(Boolean)
+        )
+      );
+      byKey.set(dedupKey, {
+        ...sanitizedItem,
+        normalizedUrl: normUrl,
+        engines: initialEngines,
+        matchedEngines: initialEngines,
+      });
     } else {
+      const mergedEngines = Array.from(
+        new Set(
+          [
+            ...(Array.isArray(existing.engines) ? existing.engines : []),
+            ...(Array.isArray(existing.matchedEngines) ? existing.matchedEngines : []),
+            existing.engine,
+            ...(Array.isArray(sanitizedItem.engines) ? sanitizedItem.engines : []),
+            ...(Array.isArray(sanitizedItem.matchedEngines) ? sanitizedItem.matchedEngines : []),
+            sanitizedItem.engine,
+          ].filter(Boolean)
+        )
+      );
+      existing.engines = mergedEngines;
+      existing.matchedEngines = mergedEngines;
+
       // Compare image quality scores and keep whichever entry has the highest-resolution >=1080p/2048px image
       const existingBestImg = existing.imageUrl || existing.previewImageUrl || existing.thumbnail;
-      const incomingBestImg = item.imageUrl || item.previewImageUrl || item.thumbnail;
+      const incomingBestImg =
+        sanitizedItem.imageUrl || sanitizedItem.previewImageUrl || sanitizedItem.thumbnail;
       if (
         incomingBestImg &&
         scoreImageUrlQuality(incomingBestImg) > scoreImageUrlQuality(existingBestImg)
       ) {
-        existing.thumbnail = item.thumbnail || incomingBestImg;
-        existing.imageUrl = item.imageUrl || incomingBestImg;
-        existing.previewImageUrl = item.previewImageUrl || incomingBestImg;
-        existing.proxyImageUrl = item.proxyImageUrl || existing.proxyImageUrl;
+        existing.thumbnail = sanitizedItem.thumbnail || incomingBestImg;
+        existing.imageUrl = sanitizedItem.imageUrl || incomingBestImg;
+        existing.previewImageUrl = sanitizedItem.previewImageUrl || incomingBestImg;
+        existing.proxyImageUrl = sanitizedItem.proxyImageUrl || existing.proxyImageUrl;
         existing.thumbnailQuality = classifyThumbnailQualityTier(incomingBestImg);
       }
-      if (!existing.duration && item.duration) existing.duration = item.duration;
-      if (!existing.publishedDate && item.publishedDate) existing.publishedDate = item.publishedDate;
-      if (!existing.channelOrAuthor && item.channelOrAuthor) {
-        existing.channelOrAuthor = item.channelOrAuthor;
+      if (!existing.duration && sanitizedItem.duration) existing.duration = sanitizedItem.duration;
+      if (!existing.publishedDate && sanitizedItem.publishedDate) {
+        existing.publishedDate = sanitizedItem.publishedDate;
       }
-      if (item.isVideo) existing.isVideo = true;
+      if (!existing.channelOrAuthor && sanitizedItem.channelOrAuthor) {
+        existing.channelOrAuthor = sanitizedItem.channelOrAuthor;
+      }
+      if (sanitizedItem.isVideo) existing.isVideo = true;
     }
   }
 
@@ -676,6 +1221,328 @@ export function mergeAndDeduplicateDescriptionResults(
     ...item,
     id: `${item.engine === 'google_videos' ? 'gv' : item.engine === 'yandex' ? 'yw' : 'gw'}_${idx + 1}_${item.normalizedUrl.slice(0, 40)}`,
   }));
+}
+
+const RELEVANCE_STOP_WORDS = new Set([
+  'a',
+  'an',
+  'the',
+  'in',
+  'on',
+  'at',
+  'of',
+  'for',
+  'to',
+  'with',
+  'and',
+  'or',
+  'that',
+  'this',
+  'is',
+  'was',
+  'were',
+  'are',
+  'be',
+  'been',
+  'from',
+  'by',
+  'as',
+  'it',
+  'its',
+  'into',
+  'about',
+  'looking',
+  'trying',
+  'searching',
+  'find',
+  'search',
+  'show',
+  'me',
+  'video',
+  'videos',
+  'clip',
+  'clips',
+  'scene',
+  'scenes',
+  'where',
+  'when',
+  'who',
+  'what',
+  'which',
+  'someone',
+  'somebody',
+  'something',
+  'there',
+  'have',
+  'has',
+  'had',
+  'does',
+  'did',
+  'can',
+  'you',
+]);
+
+/**
+ * Extracts significant subject tokens from the user's description and hints for relevance scoring.
+ */
+export function extractSignificantSubjectTokens(params: {
+  description: string;
+  visualDetailsHint?: string;
+  quoteOrDialogueHint?: string;
+  eraOrYearHint?: string;
+}): string[] {
+  const combined = [
+    params.description || '',
+    params.visualDetailsHint || '',
+    params.quoteOrDialogueHint || '',
+    params.eraOrYearHint || '',
+  ]
+    .join(' ')
+    .toLowerCase();
+
+  const rawWords = combined
+    .replace(/[^\w\s'-]/g, ' ')
+    .split(/\s+/)
+    .map((w) => w.replace(/^['-]+|['-]+$/g, '').trim())
+    .filter((w) => w.length >= 2 && !RELEVANCE_STOP_WORDS.has(w));
+
+  return Array.from(new Set(rawWords));
+}
+
+/**
+ * Scores and filters merged search results by query relevance, intent alignment (e.g., adult video sites
+ * & performer databases when describing an adult actress), and thumbnail/video quality, while removing
+ * completely irrelevant noise and forbidden domains (`dailymotion.com`).
+ */
+export function scoreAndFilterDescriptionResults(params: {
+  items: DescriptionSerpSearchResultItem[];
+  description: string;
+  subjectCategory?: DescriptionSubjectCategory;
+  visualDetailsHint?: string;
+  quoteOrDialogueHint?: string;
+  eraOrYearHint?: string;
+  safeSearchOff?: boolean;
+  excludeEncyclopedia?: boolean;
+  intentProfile?: SearchIntentProfile;
+}): {
+  results: DescriptionSerpSearchResultItem[];
+  irrelevantFilteredCount: number;
+  intentProfile: SearchIntentProfile;
+} {
+  const intentProfile =
+    params.intentProfile ||
+    detectSearchIntentProfile({
+      description: params.description,
+      subjectCategory: params.subjectCategory,
+      visualDetailsHint: params.visualDetailsHint,
+      quoteOrDialogueHint: params.quoteOrDialogueHint,
+      eraOrYearHint: params.eraOrYearHint,
+      safeSearchOff: params.safeSearchOff,
+    });
+
+  const excludeEncyclopedia = params.excludeEncyclopedia !== false;
+  const deduped = mergeAndDeduplicateDescriptionResults(params.items, excludeEncyclopedia);
+  if (deduped.length === 0) {
+    return { results: [], irrelevantFilteredCount: 0, intentProfile };
+  }
+
+  const allSubjectTokens = extractSignificantSubjectTokens({
+    description: params.description,
+    visualDetailsHint: params.visualDetailsHint,
+    quoteOrDialogueHint: params.quoteOrDialogueHint,
+    eraOrYearHint: params.eraOrYearHint,
+  });
+
+  // Separate generic category tokens ("adult", "actress", "pornstar") from specific subject tokens (names, traits, studios)
+  const genericAdultTokens = new Set([
+    'adult',
+    'actress',
+    'actor',
+    'performer',
+    'pornstar',
+    'porn',
+    'star',
+    'model',
+    'woman',
+    'girl',
+    'female',
+  ]);
+  const specificTokens = allSubjectTokens.filter((t) => !genericAdultTokens.has(t));
+  const effectiveTokens = specificTokens.length > 0 ? specificTokens : allSubjectTokens;
+
+  const cleanQuote = String(params.quoteOrDialogueHint || '')
+    .trim()
+    .toLowerCase();
+  const corePhrase = intentProfile.coreSubjectQuery.toLowerCase().trim();
+
+  const scored = deduped.map((item, idx) => {
+    const titleLower = (item.title || '').toLowerCase();
+    const snippetLower = (item.snippet || '').toLowerCase();
+    const authorLower = (item.channelOrAuthor || '').toLowerCase();
+    const urlLower = (item.url || '').toLowerCase();
+    const domainLower = (item.domain || extractDomain(item.url)).toLowerCase();
+    const fullText = `${titleLower} ${snippetLower} ${authorLower} ${urlLower}`;
+
+    let matchedTokenCount = 0;
+    let titleTokenMatches = 0;
+
+    for (const token of effectiveTokens) {
+      const prefix = token.length >= 5 ? token.slice(0, token.length - 1) : token;
+      if (titleLower.includes(token) || (prefix.length >= 4 && titleLower.includes(prefix))) {
+        matchedTokenCount++;
+        titleTokenMatches++;
+      } else if (
+        fullText.includes(token) ||
+        (prefix.length >= 4 && fullText.includes(prefix))
+      ) {
+        matchedTokenCount++;
+      }
+    }
+
+    // Also count matches against allSubjectTokens so queries like "adult actress" still register
+    let totalBroadMatches = matchedTokenCount;
+    for (const token of allSubjectTokens) {
+      if (!effectiveTokens.includes(token) && fullText.includes(token)) {
+        totalBroadMatches++;
+      }
+    }
+
+    let score = 20;
+
+    // 1. Token overlap score
+    if (effectiveTokens.length > 0) {
+      const overlapRatio = matchedTokenCount / effectiveTokens.length;
+      score += Math.round(overlapRatio * 34);
+      score += Math.min(20, titleTokenMatches * 8);
+    } else if (totalBroadMatches > 0) {
+      score += Math.min(28, totalBroadMatches * 10);
+    }
+
+    // 2. Exact multi-word phrase or quote bonus
+    if (corePhrase.length >= 4 && (titleLower.includes(corePhrase) || snippetLower.includes(corePhrase))) {
+      score += 16;
+    }
+    if (cleanQuote.length >= 3 && fullText.includes(cleanQuote)) {
+      score += 15;
+    }
+
+    // 3. Intent gearing & domain accuracy bonus
+    let intentMatched = false;
+    if (intentProfile.intent === 'adult_performer_or_video') {
+      const isAdultDom = isAdultVideoOrPerformerDomain(item.url) || isAdultVideoOrPerformerDomain(domainLower);
+      const hasAdultContentSignals =
+        /\b(porn|xxx|adult|actress|pornstar|performer|jav|av|uncensored|brazzers|vixen|blacked|tushy|onlyfans|fansly|manyvids|iafd|freeones|boobpedia|babepedia|pornhub|xvideos|xhamster|spankbang|eporner|xnxx|redtube|youporn|nude|erotic|filmography|scenes)\b/i.test(
+          fullText
+        );
+
+      if (isAdultDom) {
+        score += 42;
+        intentMatched = true;
+        // Mark adult video sites as video results
+        if (
+          /pornhub|xvideos|xhamster|spankbang|eporner|xnxx|redtube|youporn|tube8|beeg|tnaflix|motherless|brazzers|vixen|manyvids|javhd/i.test(
+            domainLower
+          )
+        ) {
+          item.isVideo = true;
+        }
+      } else if (hasAdultContentSignals) {
+        score += 24;
+        intentMatched = true;
+      } else {
+        // Penalize non-adult generic sites when searching for an adult actress/video
+        score -= 22;
+      }
+    } else {
+      const isPreferredDom = intentProfile.preferredDomains.some(
+        (d) => domainLower === d || domainLower.endsWith(`.${d}`) || urlLower.includes(d)
+      );
+      if (isPreferredDom) {
+        score += 18;
+        intentMatched = true;
+      }
+    }
+
+    // 4. Video & high-resolution thumbnail quality bonus
+    const bestThumb = item.imageUrl || item.previewImageUrl || item.thumbnail;
+    if (item.isVideo || item.duration) {
+      score += 8;
+    }
+    if (bestThumb && !isLowResSerpThumbnail(bestThumb)) {
+      score += 8;
+    } else if (!bestThumb) {
+      score -= 6;
+    }
+
+    // Small positional tie-breaker
+    score -= Math.min(8, Math.floor(idx / 3));
+
+    const clampedScore = Math.max(1, Math.min(99, score));
+
+    // A result is considered relevant if:
+    // - It matched at least 1 specific subject token, OR
+    // - It matched the specialized intent (e.g. adult video site / performer database) AND matched at least 1 broad token or has high score, OR
+    // - The query had no extractable tokens
+    const isRelevant =
+      effectiveTokens.length === 0 ||
+      matchedTokenCount > 0 ||
+      (intentMatched && (totalBroadMatches > 0 || clampedScore >= 48));
+
+    return {
+      item: {
+        ...item,
+        relevanceScore: clampedScore,
+        intentMatched,
+      },
+      isRelevant,
+      matchedTokenCount,
+      totalBroadMatches,
+      clampedScore,
+      originalIdx: idx,
+    };
+  });
+
+  const relevantOnly = scored.filter((entry) => entry.isRelevant && entry.clampedScore >= 22);
+  let filteredCount = 0;
+  let survivingEntries = scored;
+
+  // Filter out irrelevant results whenever at least 1 relevant result exists
+  if (relevantOnly.length > 0) {
+    survivingEntries = relevantOnly;
+    filteredCount = scored.length - relevantOnly.length;
+  } else {
+    // Fallback: keep entries with any broad token match or top scores
+    const broadMatched = scored.filter((e) => e.totalBroadMatches > 0 || e.item.intentMatched);
+    if (broadMatched.length > 0) {
+      survivingEntries = broadMatched;
+      filteredCount = scored.length - broadMatched.length;
+    }
+  }
+
+  survivingEntries.sort((a, b) => {
+    if (b.item.intentMatched !== a.item.intentMatched) {
+      return b.item.intentMatched ? 1 : -1;
+    }
+    if (b.clampedScore !== a.clampedScore) {
+      return b.clampedScore - a.clampedScore;
+    }
+    if (b.item.isVideo !== a.item.isVideo) {
+      return b.item.isVideo ? 1 : -1;
+    }
+    return a.originalIdx - b.originalIdx;
+  });
+
+  const finalResults = survivingEntries.map((entry, idx) => ({
+    ...entry.item,
+    position: idx + 1,
+    id: `${entry.item.engine === 'google_videos' ? 'gv' : entry.item.engine === 'yandex' ? 'yw' : 'gw'}_${idx + 1}_${entry.item.normalizedUrl.slice(0, 40)}`,
+  }));
+
+  return {
+    results: finalResults,
+    irrelevantFilteredCount: filteredCount,
+    intentProfile,
+  };
 }
 
 /**
@@ -1003,10 +1870,118 @@ export async function querySingleSerperTextEngine(params: {
 }
 
 /**
+ * Executes a single SearXNG query (`categories=videos` for `google_videos`, `categories=general` for `google` / `yandex`)
+ * and converts normalized results into `DescriptionSerpSearchResultItem[]`.
+ */
+export async function querySingleSearxngTextEngine(params: {
+  engine: 'google_videos' | 'google' | 'yandex';
+  query: string;
+  searxngUrl: string;
+  safeSearchOff: boolean;
+  excludeEncyclopedia: boolean;
+  searchBothCategories?: boolean;
+  fetchImpl?: typeof fetch;
+}): Promise<{
+  engine: 'google_videos' | 'google' | 'yandex';
+  provider: 'searxng';
+  formattedQuery: string;
+  items: DescriptionSerpSearchResultItem[];
+  matchedEngines: string[];
+  callsMade: number;
+  error?: string;
+}> {
+  const formattedQuery = sanitizeSerperQuery(params.query);
+  const cleanSearxngUrl = normalizeSearxngBaseUrl(params.searxngUrl);
+  const primaryCategory: SearxngCategory =
+    params.engine === 'google_videos' ? 'videos' : 'general';
+
+  if (!cleanSearxngUrl) {
+    return {
+      engine: params.engine,
+      provider: 'searxng',
+      formattedQuery,
+      items: [],
+      matchedEngines: [],
+      callsMade: 0,
+      error: 'SEARXNG_URL is not configured.',
+    };
+  }
+
+  const categoriesToQuery: SearxngCategory[] = params.searchBothCategories
+    ? ['videos', 'general']
+    : [primaryCategory];
+
+  const outcomes = await Promise.all(
+    categoriesToQuery.map((cat) =>
+      querySearxngInstance(formattedQuery, cat, {
+        searxngUrl: cleanSearxngUrl,
+        safeSearchOff: params.safeSearchOff,
+        excludeEncyclopedia: params.excludeEncyclopedia,
+        timeoutMs: 45000,
+        fetchImpl: params.fetchImpl,
+      })
+    )
+  );
+
+  const combinedResults = outcomes.flatMap((o) => o.results);
+  const combinedEngines = Array.from(
+    new Set(outcomes.flatMap((o) => o.matchedEngines))
+  );
+  const totalCalls = outcomes.reduce((acc, o) => acc + o.callsMade, 0);
+  const firstError =
+    combinedResults.length === 0
+      ? outcomes.map((o) => o.error).find(Boolean)
+      : undefined;
+
+  const items: DescriptionSerpSearchResultItem[] = combinedResults.map(
+    (res, idx) => {
+      const domain = extractDomain(res.url);
+      const platform = resolveFriendlyPlatformName(res.url, res.source);
+      return {
+        id: `sx_${params.engine}_${idx + 1}_${normalizeUrlForDedup(res.url).slice(0, 32)}`,
+        position: res.position || idx + 1,
+        title: res.title || domain,
+        url: res.url,
+        normalizedUrl: normalizeUrlForDedup(res.url),
+        domain,
+        platform,
+        engine: params.engine,
+        provider: 'searxng',
+        source: res.source,
+        engines: res.engines,
+        matchedEngines: res.engines,
+        isVideo: res.isVideo,
+        thumbnail: res.thumbnail,
+        imageUrl: res.imageUrl,
+        previewImageUrl: res.previewImageUrl,
+        proxyImageUrl: res.proxyImageUrl,
+        thumbnailQuality: res.thumbnailQuality,
+        duration: res.duration,
+        publishedDate: res.publishedDate,
+        channelOrAuthor: res.source,
+        snippet: res.snippet,
+        queryExecuted: outcomes[0]?.queryExecuted || formattedQuery,
+      };
+    }
+  );
+
+  return {
+    engine: params.engine,
+    provider: 'searxng',
+    formattedQuery: outcomes[0]?.queryExecuted || formattedQuery,
+    items,
+    matchedEngines: combinedEngines,
+    callsMade: totalCalls,
+    error: firstError,
+  };
+}
+
+/**
  * Routes a single text engine query (`google_videos`, `google`, or `yandex`) according to `providerMode`:
- * - `auto` (default): Uses Serper.dev first for Description Search (`google_videos` / `google`) to preserve
- *   SerpApi's 250/mo quota, auto-falling over to SerpApi if Serper key is missing or hits a 429/quota error;
- *   uses SerpApi whenever `yandex` is enabled.
+ * - `auto` (default):
+ *   1. Zero-Credit Priority Routing: When `SEARXNG_URL` is configured, runs SearXNG FIRST (0 Serper/SerpApi credits used!).
+ *   2. If SearXNG is unreachable, times out, or returns 0 results in `auto` mode, automatically falls back to Serper.dev -> SerpApi.
+ * - `searxng`: Forces SearXNG only (0 credits used).
  * - `serper`: Forces Serper.dev for `google_videos` and `google` (and if `yandex` is queried in `serper` mode
  *   without a SerpApi key, runs `serperWebSearch` so results are still returned).
  * - `serpapi`: Forces SerpApi only.
@@ -1016,20 +1991,93 @@ async function executeRoutedTextEngineTask(params: {
   query: string;
   apiKey: string;
   serperApiKey: string;
-  providerMode: SearchProviderMode;
+  searxngUrl?: string;
+  providerMode: DescriptionProviderMode | SearchProviderMode;
   safeSearchOff: boolean;
   excludeEncyclopedia: boolean;
+  searchBothCategories?: boolean;
   fetchImpl?: typeof fetch;
 }): Promise<{
   engine: 'google_videos' | 'google' | 'yandex';
-  providersUsed: Array<'serper' | 'serpapi'>;
+  providersUsed: Array<'searxng' | 'serper' | 'serpapi'>;
+  matchedEngines: string[];
   formattedQuery: string;
   items: DescriptionSerpSearchResultItem[];
   callsMade: number;
+  fallbackUsed?: boolean;
+  searxngError?: string;
   error?: string;
 }> {
   const cleanSerpKey = (params.apiKey || '').trim();
   const cleanSerperKey = (params.serperApiKey || '').trim();
+  const cleanSearxngUrl = normalizeSearxngBaseUrl(params.searxngUrl);
+
+  // 1. Explicit SearXNG mode ('searxng')
+  if (params.providerMode === 'searxng') {
+    const sxRes = await querySingleSearxngTextEngine({
+      engine: params.engine,
+      query: params.query,
+      searxngUrl: cleanSearxngUrl,
+      safeSearchOff: params.safeSearchOff,
+      excludeEncyclopedia: params.excludeEncyclopedia,
+      searchBothCategories: params.searchBothCategories,
+      fetchImpl: params.fetchImpl,
+    });
+    return {
+      engine: params.engine,
+      providersUsed: sxRes.callsMade > 0 ? ['searxng'] : [],
+      matchedEngines: sxRes.matchedEngines,
+      formattedQuery: sxRes.formattedQuery,
+      items: sxRes.items,
+      callsMade: sxRes.callsMade,
+      searxngError: sxRes.error,
+      error: sxRes.error,
+    };
+  }
+
+  // 2. Zero-Credit Priority Routing in 'auto' mode when SEARXNG_URL is configured:
+  // Run SearXNG FIRST (0 Serper/SerpApi credits used!).
+  // If SearXNG is unreachable, times out, or returns 0 results in auto mode, automatically fall back to Serper.dev -> SerpApi.
+  let autoSearxngFailureMessage: string | undefined;
+  if (params.providerMode === 'auto' && cleanSearxngUrl) {
+    const sxRes = await querySingleSearxngTextEngine({
+      engine: params.engine,
+      query: params.query,
+      searxngUrl: cleanSearxngUrl,
+      safeSearchOff: params.safeSearchOff,
+      excludeEncyclopedia: params.excludeEncyclopedia,
+      searchBothCategories: params.searchBothCategories,
+      fetchImpl: params.fetchImpl,
+    });
+
+    if (!sxRes.error && sxRes.items.length > 0) {
+      return {
+        engine: params.engine,
+        providersUsed: ['searxng'],
+        matchedEngines: sxRes.matchedEngines,
+        formattedQuery: sxRes.formattedQuery,
+        items: sxRes.items,
+        callsMade: sxRes.callsMade,
+      };
+    }
+
+    autoSearxngFailureMessage =
+      sxRes.error || `SearXNG (${cleanSearxngUrl}) returned 0 results`;
+
+    // If neither Serper nor SerpApi is configured for fallback, return the SearXNG outcome directly
+    if (!cleanSerperKey && !cleanSerpKey) {
+      return {
+        engine: params.engine,
+        providersUsed: sxRes.callsMade > 0 ? ['searxng'] : [],
+        matchedEngines: sxRes.matchedEngines,
+        formattedQuery: sxRes.formattedQuery,
+        items: sxRes.items,
+        callsMade: sxRes.callsMade,
+        searxngError: autoSearxngFailureMessage,
+        error: autoSearxngFailureMessage,
+      };
+    }
+  }
 
   // Yandex Web uses SerpApi (unless providerMode === 'serper' or cleanSerpKey is missing and cleanSerperKey is present)
   if (params.engine === 'yandex') {
@@ -1045,15 +2093,18 @@ async function executeRoutedTextEngineTask(params: {
       return {
         engine: 'yandex',
         providersUsed: yandexRes.callsMade > 0 ? ['serpapi'] : [],
+        matchedEngines: yandexRes.items.length > 0 ? ['yandex'] : [],
         formattedQuery: yandexRes.formattedQuery,
         items: yandexRes.items,
         callsMade: yandexRes.callsMade,
+        fallbackUsed: Boolean(autoSearxngFailureMessage),
+        searxngError: autoSearxngFailureMessage,
         error: yandexRes.error,
       };
     }
 
     // If providerMode === 'serper' or only Serper key is available when engineMode === 'all' / 'yandex'
-    if (cleanSerperKey && params.providerMode === 'serper') {
+    if (cleanSerperKey && (params.providerMode === 'serper' || params.providerMode === 'auto')) {
       const serperFallback = await querySingleSerperTextEngine({
         engine: 'google',
         query: params.query,
@@ -1065,9 +2116,12 @@ async function executeRoutedTextEngineTask(params: {
       return {
         engine: 'yandex',
         providersUsed: serperFallback.callsMade > 0 ? ['serper'] : [],
+        matchedEngines: serperFallback.items.length > 0 ? ['google'] : [],
         formattedQuery: serperFallback.formattedQuery,
         items: serperFallback.items.map((it) => ({ ...it, engine: 'yandex' })),
         callsMade: serperFallback.callsMade,
+        fallbackUsed: Boolean(autoSearxngFailureMessage),
+        searxngError: autoSearxngFailureMessage,
         error: serperFallback.error,
       };
     }
@@ -1075,10 +2129,14 @@ async function executeRoutedTextEngineTask(params: {
     return {
       engine: 'yandex',
       providersUsed: [],
+      matchedEngines: [],
       formattedQuery: params.query,
       items: [],
       callsMade: 0,
-      error: 'SERPAPI_KEY is required for Yandex Web Search.',
+      searxngError: autoSearxngFailureMessage,
+      error:
+        autoSearxngFailureMessage ||
+        'SERPAPI_KEY or SEARXNG_URL is required for Yandex Web Search.',
     };
   }
 
@@ -1095,6 +2153,7 @@ async function executeRoutedTextEngineTask(params: {
     return {
       engine: params.engine,
       providersUsed: serperRes.callsMade > 0 ? ['serper'] : [],
+      matchedEngines: serperRes.items.length > 0 ? [params.engine] : [],
       formattedQuery: serperRes.formattedQuery,
       items: serperRes.items,
       callsMade: serperRes.callsMade,
@@ -1114,6 +2173,7 @@ async function executeRoutedTextEngineTask(params: {
     return {
       engine: params.engine,
       providersUsed: serpRes.callsMade > 0 ? ['serpapi'] : [],
+      matchedEngines: serpRes.items.length > 0 ? [params.engine] : [],
       formattedQuery: serpRes.formattedQuery,
       items: serpRes.items,
       callsMade: serpRes.callsMade,
@@ -1121,7 +2181,7 @@ async function executeRoutedTextEngineTask(params: {
     };
   }
 
-  // providerMode === 'auto' (Default):
+  // providerMode === 'auto' (after SearXNG either wasn't configured or failed/returned 0 results):
   // Uses Serper.dev first for Description Search (google_videos / google) to preserve SerpApi's 250/mo quota,
   // auto-falling over to SerpApi if Serper key is missing or hits a 429/quota error!
   if (cleanSerperKey) {
@@ -1134,17 +2194,20 @@ async function executeRoutedTextEngineTask(params: {
       fetchImpl: params.fetchImpl,
     });
 
-    if (!serperRes.error) {
+    if (!serperRes.error && serperRes.items.length > 0) {
       return {
         engine: params.engine,
         providersUsed: serperRes.callsMade > 0 ? ['serper'] : [],
+        matchedEngines: [params.engine],
         formattedQuery: serperRes.formattedQuery,
         items: serperRes.items,
         callsMade: serperRes.callsMade,
+        fallbackUsed: Boolean(autoSearxngFailureMessage),
+        searxngError: autoSearxngFailureMessage,
       };
     }
 
-    // Automatic failover to SerpApi if cleanSerpKey is configured and Serper failed / hit quota
+    // Automatic failover to SerpApi if cleanSerpKey is configured and Serper failed / hit quota / returned 0 results
     if (cleanSerpKey && (serperRes.isQuotaOrFailoverError || serperRes.items.length === 0)) {
       const serpFallback = await querySingleSerpApiTextEngine({
         engine: params.engine,
@@ -1155,19 +2218,24 @@ async function executeRoutedTextEngineTask(params: {
         fetchImpl: params.fetchImpl,
       });
 
-      const used: Array<'serper' | 'serpapi'> = [];
-      if (!serperRes.error && serperRes.callsMade > 0) used.push('serper');
+      const used: Array<'searxng' | 'serper' | 'serpapi'> = [];
+      if (!serperRes.error && serperRes.callsMade > 0 && serperRes.items.length > 0) {
+        used.push('serper');
+      }
       if (serpFallback.callsMade > 0) used.push('serpapi');
       if (used.length === 0 && serperRes.callsMade > 0) used.push('serper');
 
       return {
         engine: params.engine,
         providersUsed: used,
+        matchedEngines: serpFallback.items.length > 0 ? [params.engine] : [],
         formattedQuery: serpFallback.formattedQuery,
         items: serpFallback.items,
         callsMade: serperRes.callsMade + serpFallback.callsMade,
+        fallbackUsed: true,
+        searxngError: autoSearxngFailureMessage,
         error: serpFallback.error
-          ? `${serperRes.error} | Failover: ${serpFallback.error}`
+          ? `${serperRes.error || 'Serper 0 results'} | Failover: ${serpFallback.error}`
           : undefined,
       };
     }
@@ -1175,14 +2243,17 @@ async function executeRoutedTextEngineTask(params: {
     return {
       engine: params.engine,
       providersUsed: serperRes.callsMade > 0 ? ['serper'] : [],
+      matchedEngines: serperRes.items.length > 0 ? [params.engine] : [],
       formattedQuery: serperRes.formattedQuery,
       items: serperRes.items,
       callsMade: serperRes.callsMade,
+      fallbackUsed: Boolean(autoSearxngFailureMessage),
+      searxngError: autoSearxngFailureMessage,
       error: serperRes.error,
     };
   }
 
-  // If Serper key is not configured in 'auto' mode, use SerpApi (and if SerpApi fails and Serper key exists, we already handled above)
+  // If Serper key is not configured in 'auto' mode, use SerpApi
   const serpRes = await querySingleSerpApiTextEngine({
     engine: params.engine,
     query: params.query,
@@ -1195,19 +2266,26 @@ async function executeRoutedTextEngineTask(params: {
   return {
     engine: params.engine,
     providersUsed: serpRes.callsMade > 0 ? ['serpapi'] : [],
+    matchedEngines: serpRes.items.length > 0 ? [params.engine] : [],
     formattedQuery: serpRes.formattedQuery,
     items: serpRes.items,
     callsMade: serpRes.callsMade,
+    fallbackUsed: Boolean(autoSearxngFailureMessage),
+    searxngError: autoSearxngFailureMessage,
     error: serpRes.error,
   };
 }
 
 /**
- * Executes the full Multi-Engine Description Search against Serper.dev and/or SerpApi (`google_videos`, `google`, `yandex`, or `all`).
+ * Executes the full Multi-Engine Description Search against SearXNG (Zero-Credit Primary), Serper.dev, and/or SerpApi (`google_videos`, `google`, `yandex`, or `all`).
  */
 export async function executeMultiEngineDescriptionSerpSearch(params: {
   description: string;
-  subjectCategory?: DescriptionSubjectCategory;
+  subjectCategory?: DescriptionSubjectCategory | string;
+  category?: SearchCategory;
+  smartQueryBoost?: boolean;
+  customBoostDomains?: CustomBoostDomainsMap | string[] | string;
+  customBlockedDomains?: string[] | string;
   eraOrYearHint?: string;
   quoteOrDialogueHint?: string;
   visualDetailsHint?: string;
@@ -1219,62 +2297,230 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
   apiKey?: string;
   serpApiKey?: string;
   serperApiKey?: string;
-  providerMode?: SearchProviderMode;
+  searxngUrl?: string;
+  providerMode?: DescriptionProviderMode | SearchProviderMode;
   aiClient?: GoogleGenAI | null;
   fetchImpl?: typeof fetch;
 }): Promise<{
   results: DescriptionSerpSearchResultItem[];
   serpapiStatus: DescriptionSerpApiStatusTelemetry;
+  resolvedCategory: ResolvedSearchCategory;
+  intentReason: string;
   candidateEntities: DescriptionCandidateEntity[];
   report: GeminiDetectiveReport;
   matches: AggregatedLensMatch[];
 }> {
+  const unpackedEnvelope = unpackIntentRoutingEnvelope(
+    typeof params.subjectCategory === 'string' ? params.subjectCategory : undefined
+  );
+  const cleanLegacySubjectCategory = (unpackedEnvelope.legacySubjectCategory ||
+    'any') as DescriptionSubjectCategory;
+  const requestedCategory: SearchCategory =
+    params.category && isValidSearchCategory(params.category)
+      ? params.category
+      : unpackedEnvelope.category && isValidSearchCategory(unpackedEnvelope.category)
+        ? unpackedEnvelope.category
+        : cleanLegacySubjectCategory === 'anime_gaming'
+          ? 'anime'
+          : cleanLegacySubjectCategory === 'movie_tv_scene'
+            ? 'movies_tv'
+            : cleanLegacySubjectCategory === 'viral_clip_meme'
+              ? 'social'
+              : 'auto';
+
+  const smartQueryBoost =
+    params.smartQueryBoost !== undefined
+      ? Boolean(params.smartQueryBoost)
+      : unpackedEnvelope.smartQueryBoost !== undefined
+        ? Boolean(unpackedEnvelope.smartQueryBoost)
+        : true;
+
+  const customBoostDomains =
+    params.customBoostDomains !== undefined
+      ? params.customBoostDomains
+      : unpackedEnvelope.customBoostDomains;
+
+  const customBlockedDomains =
+    params.customBlockedDomains !== undefined
+      ? params.customBlockedDomains
+      : unpackedEnvelope.customBlockedDomains;
+
+  const combinedQueryForIntent = [
+    params.description,
+    params.visualDetailsHint,
+    params.quoteOrDialogueHint,
+    params.eraOrYearHint,
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .trim();
+
+  // Detect Search Intent & Category Profile (0ms local heuristics first, optional Gemini fallback if ambiguous)
+  const detectedIntent = await detectSearchIntent(combinedQueryForIntent, {
+    requestedCategory,
+    aiClient: params.aiClient,
+  });
+  const resolvedCategory: ResolvedSearchCategory = detectedIntent.resolvedCategory;
+  const intentReason: string = detectedIntent.intentReason;
+  const activeSearchProfile = detectedIntent.profile;
+  const isUnfilteredCategory = resolvedCategory === 'unfiltered';
+
   const engineMode: DescriptionSearchEngineMode =
-    params.engineMode || params.engine || 'google_videos';
-  const safeSearchOff = Boolean(params.safeSearchOff);
-  const excludeEncyclopedia = params.excludeEncyclopedia !== false; // ON by default
-  const smartQueryEnabled = params.smartQueryMode !== false;
+    params.engineMode || params.engine || 'all';
+  const intentProfile = detectSearchIntentProfile({
+    description: params.description,
+    subjectCategory: cleanLegacySubjectCategory,
+    eraOrYearHint: params.eraOrYearHint,
+    quoteOrDialogueHint: params.quoteOrDialogueHint,
+    visualDetailsHint: params.visualDetailsHint,
+    safeSearchOff: Boolean(params.safeSearchOff || activeSearchProfile.safesearchOff),
+  });
+
+  // When category === 'unfiltered', automatically force safeSearchOff = true and hideWikipedia (excludeEncyclopedia) = true
+  const safeSearchOff = isUnfilteredCategory
+    ? true
+    : Boolean(activeSearchProfile.safesearchOff || intentProfile.effectiveSafeSearchOff);
+  const excludeEncyclopedia = isUnfilteredCategory
+    ? true
+    : params.excludeEncyclopedia !== undefined
+      ? Boolean(params.excludeEncyclopedia)
+      : activeSearchProfile.hideEncyclopedia ?? true;
+  // Skip Gemini query rewriting when category === 'unfiltered' so the raw query is never filtered or altered
+  const smartQueryEnabled = isUnfilteredCategory
+    ? false
+    : params.smartQueryMode !== false;
+
   const cleanSerpKey = (params.apiKey || params.serpApiKey || '').trim();
   const cleanSerperKey = (params.serperApiKey || '').trim();
-  const providerMode: SearchProviderMode = params.providerMode || 'auto';
+  const cleanSearxngUrl = normalizeSearxngBaseUrl(
+    params.searxngUrl || process.env.SEARXNG_URL
+  );
+  const providerMode: DescriptionProviderMode =
+    (params.providerMode as DescriptionProviderMode) || 'auto';
 
-  const enginesToRun: Array<'google_videos' | 'google' | 'yandex'> =
-    engineMode === 'all'
-      ? cleanSerpKey || providerMode === 'serper'
-        ? ['google_videos', 'google', 'yandex']
-        : ['google_videos', 'google']
-      : [engineMode];
+  // When category === 'unfiltered', prefer SearXNG (merging videos + general with safesearch=0)
+  // or Yandex Web (if using SerpApi without SearXNG)
+  let enginesToRun: Array<'google_videos' | 'google' | 'yandex'>;
+  if (engineMode === 'all') {
+    if (
+      cleanSerpKey ||
+      providerMode === 'serper' ||
+      (cleanSearxngUrl && (providerMode === 'auto' || providerMode === 'searxng'))
+    ) {
+      enginesToRun = isUnfilteredCategory && providerMode === 'serpapi' && cleanSerpKey
+        ? ['yandex', 'google_videos', 'google']
+        : ['google_videos', 'google', 'yandex'];
+    } else {
+      enginesToRun = ['google_videos', 'google'];
+    }
+  } else if (
+    isUnfilteredCategory &&
+    !cleanSearxngUrl &&
+    providerMode === 'serpapi' &&
+    cleanSerpKey &&
+    engineMode === 'google'
+  ) {
+    enginesToRun = ['yandex'];
+  } else {
+    enginesToRun = [engineMode];
+  }
 
-  // 1. Determine 1-2 crisp search queries (using Gemini ONLY to rewrite if > 6 words and smartQueryEnabled)
-  const queryPlan = smartQueryEnabled
-    ? await rewriteLongDescriptionIntoCrispQueries({
-        description: params.description,
-        subjectCategory: params.subjectCategory,
-        eraOrYearHint: params.eraOrYearHint,
-        quoteOrDialogueHint: params.quoteOrDialogueHint,
-        visualDetailsHint: params.visualDetailsHint,
-        aiClient: params.aiClient,
-      })
-    : {
-        queries: buildBaselineSearchQueries(params),
-        smartQueryUsed: false,
-      };
+  // 1. Determine 1-2 crisp search queries (skipping Gemini rewrite when category === 'unfiltered')
+  let queryPlan: { queries: string[]; smartQueryUsed: boolean };
+  if (isUnfilteredCategory) {
+    const rawDirect = [
+      params.description.trim(),
+      params.visualDetailsHint?.trim(),
+      params.quoteOrDialogueHint?.trim(),
+      params.eraOrYearHint?.trim(),
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    queryPlan = {
+      queries: [rawDirect || params.description.trim()],
+      smartQueryUsed: false,
+    };
+  } else if (smartQueryEnabled) {
+    queryPlan = await rewriteLongDescriptionIntoCrispQueries({
+      description: params.description,
+      subjectCategory: cleanLegacySubjectCategory,
+      eraOrYearHint: params.eraOrYearHint,
+      quoteOrDialogueHint: params.quoteOrDialogueHint,
+      visualDetailsHint: params.visualDetailsHint,
+      safeSearchOff,
+      aiClient: params.aiClient,
+    });
+  } else {
+    queryPlan = {
+      queries: buildBaselineSearchQueries({
+        ...params,
+        subjectCategory: cleanLegacySubjectCategory,
+        safeSearchOff,
+      }),
+      smartQueryUsed: false,
+    };
+  }
 
-  // When engineMode === 'all', execute the primary query across all selected engines in parallel
-  // When a single engine is selected, execute up to 2 crisp queries in parallel against that engine (1-2 calls)
+  // Apply Smart Query Boost suffix hint (e.g. 'anime clip', 'scene clip', 'gameplay clip') for short queries in video mode
+  const enricherMode =
+    engineMode === 'google' || engineMode === 'yandex' ? 'web' : 'video';
+  let smartQueryBoostApplied = false;
+  if (!isUnfilteredCategory && smartQueryBoost) {
+    queryPlan.queries = queryPlan.queries.map((q, idx) => {
+      if (idx === 0) {
+        const boosted = applySmartQueryBoost(q, resolvedCategory, {
+          mode: enricherMode,
+          smartQueryBoost: true,
+        });
+        if (boosted !== q) {
+          smartQueryBoostApplied = true;
+        }
+        return boosted;
+      }
+      return q;
+    });
+  }
+
   const queryTasks: Array<{
     engine: 'google_videos' | 'google' | 'yandex';
     query: string;
+    searchBothCategories?: boolean;
   }> = [];
+
+  // When SearXNG is used and activeSearchProfile.searchBothCategories is true (e.g. 'unfiltered'):
+  // - If engineMode !== 'all' (only 1 engine task), set searchBothCategories: true so SearXNG merges categories=videos and categories=general in parallel.
+  // - If engineMode === 'all', enginesToRun already runs google_videos (categories=videos) and google (categories=general) in parallel!
+  const useSearchBothOnSingleTask =
+    Boolean(activeSearchProfile.searchBothCategories) && enginesToRun.length === 1;
 
   if (engineMode === 'all') {
     const primaryQ = queryPlan.queries[0] || params.description.trim();
+    const secondaryQ = isUnfilteredCategory
+      ? primaryQ
+      : queryPlan.queries[1] || intentProfile.gearedQueries[1] || primaryQ;
     for (const eng of enginesToRun) {
-      queryTasks.push({ engine: eng, query: primaryQ });
+      if (
+        !isUnfilteredCategory &&
+        eng === 'yandex' &&
+        secondaryQ &&
+        secondaryQ.toLowerCase() !== primaryQ.toLowerCase() &&
+        (intentProfile.intent === 'adult_performer_or_video' ||
+          (cleanSearxngUrl && (providerMode === 'auto' || providerMode === 'searxng')))
+      ) {
+        queryTasks.push({ engine: eng, query: secondaryQ });
+      } else {
+        queryTasks.push({ engine: eng, query: primaryQ });
+      }
     }
   } else {
     for (const q of queryPlan.queries.slice(0, 2)) {
-      queryTasks.push({ engine: engineMode, query: q });
+      queryTasks.push({
+        engine: enginesToRun[0],
+        query: q,
+        searchBothCategories: useSearchBothOnSingleTask,
+      });
     }
   }
 
@@ -1285,9 +2531,11 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
         query: task.query,
         apiKey: cleanSerpKey,
         serperApiKey: cleanSerperKey,
+        searxngUrl: cleanSearxngUrl,
         providerMode,
         safeSearchOff,
         excludeEncyclopedia,
+        searchBothCategories: task.searchBothCategories,
         fetchImpl: params.fetchImpl,
       })
     )
@@ -1297,18 +2545,30 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
   let googleWebCount = 0;
   let yandexWebCount = 0;
   let totalCallsMade = 0;
-  const providersUsedSet = new Set<'serper' | 'serpapi'>();
+  let anyFallbackUsed = false;
+  const providersUsedSet = new Set<'searxng' | 'serper' | 'serpapi'>();
+  const matchedEnginesSet = new Set<string>();
   const errors: string[] = [];
+  const searxngErrors: string[] = [];
   const rawCollected: DescriptionSerpSearchResultItem[] = [];
   const executedQueries: string[] = [];
 
   for (const outcome of outcomes) {
     totalCallsMade += outcome.callsMade;
+    if (outcome.fallbackUsed) {
+      anyFallbackUsed = true;
+    }
     for (const p of outcome.providersUsed) {
       providersUsedSet.add(p);
     }
+    for (const eng of outcome.matchedEngines) {
+      if (eng) matchedEnginesSet.add(eng);
+    }
     if (outcome.formattedQuery && !executedQueries.includes(outcome.formattedQuery)) {
       executedQueries.push(outcome.formattedQuery);
+    }
+    if (outcome.searxngError && !searxngErrors.includes(outcome.searxngError)) {
+      searxngErrors.push(outcome.searxngError);
     }
     if (outcome.error) {
       errors.push(outcome.error);
@@ -1323,13 +2583,97 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
     rawCollected.push(...outcome.items);
   }
 
-  const mergedResults = mergeAndDeduplicateDescriptionResults(rawCollected, excludeEncyclopedia);
+  // Hard-filter any customBlockedDomains before scoring
+  const blockedDomainList = normalizeDomainList(customBlockedDomains);
+  const unblockedRawCollected =
+    blockedDomainList.length > 0
+      ? rawCollected.filter(
+          (item) =>
+            !urlMatchesDomainList(item.url, blockedDomainList) &&
+            !urlMatchesDomainList(item.domain, blockedDomainList)
+        )
+      : rawCollected;
 
-  // Enrich top results whose SERP thumbnail is missing or a tiny 116x65 encrypted-tbn / data: thumbnail
+  const scoredOutcome = scoreAndFilterDescriptionResults({
+    items: unblockedRawCollected,
+    description: params.description,
+    subjectCategory: cleanLegacySubjectCategory,
+    visualDetailsHint: params.visualDetailsHint,
+    quoteOrDialogueHint: params.quoteOrDialogueHint,
+    eraOrYearHint: params.eraOrYearHint,
+    safeSearchOff,
+    excludeEncyclopedia,
+    intentProfile,
+  });
+
+  // Always run rankAndFilterResults across all providers (SearXNG, Serper, SerpApi)
+  // passing the active category profile, customBoostDomains (+25 pts), and customBlockedDomains
+  const rawRankQuery = [
+    params.description,
+    params.visualDetailsHint,
+    params.quoteOrDialogueHint,
+    params.eraOrYearHint,
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .trim();
+  const rankedByEnricher = rankAndFilterResults(
+    scoredOutcome.results,
+    rawRankQuery || params.description,
+    enricherMode,
+    {
+      category: resolvedCategory,
+      profile: activeSearchProfile,
+      customBoostDomains,
+      customBlockedDomains: blockedDomainList,
+    }
+  );
+  const preFilteredCount = rawCollected.length;
+  const mergedResults =
+    rankedByEnricher.length > 0 ? rankedByEnricher : scoredOutcome.results;
+  const totalIrrelevantFiltered = Math.max(
+    scoredOutcome.irrelevantFilteredCount,
+    preFilteredCount - mergedResults.length
+  );
+
+  // Always run enrichMissingThumbnails (0ms YouTube/Dailymotion derivation + parallel OpenGraph fetch for up to 16 results)
+  if (mergedResults.length > 0) {
+    await enrichMissingThumbnails(mergedResults, 16, {
+      fetchImpl: params.fetchImpl,
+      timeoutMs: 2500,
+    });
+
+    for (const item of mergedResults) {
+      const currentThumb = item.thumbnail || item.imageUrl || item.previewImageUrl;
+      if (currentThumb) {
+        const scaled =
+          upgradeResultImageToHighRes({
+            link: item.url,
+            primaryImage: currentThumb,
+            targetWidth: 2048,
+            quality: 'high',
+          }) || currentThumb;
+        item.thumbnail = scaled;
+        if (!item.imageUrl) item.imageUrl = scaled;
+        if (!item.previewImageUrl) item.previewImageUrl = scaled;
+        item.proxyImageUrl =
+          item.proxyImageUrl ||
+          buildHighResProxyImageUrl({
+            imageUrl: scaled,
+            sourceUrl: item.url,
+            width: 2048,
+            quality: 'high',
+          });
+        item.thumbnailQuality = classifyThumbnailQualityTier(scaled);
+      }
+    }
+  }
+
+  // Enrich top results whose SERP thumbnail is a tiny 116x65 encrypted-tbn / data: thumbnail
   // with full-resolution >=1080p og:image / twitter:image / oEmbed HD preview images
   if (!params.fetchImpl && mergedResults.length > 0) {
     await Promise.all(
-      mergedResults.slice(0, 12).map(async (item) => {
+      mergedResults.slice(0, 16).map(async (item) => {
         const currentBest = item.imageUrl || item.previewImageUrl || item.thumbnail;
         if (isLowResSerpThumbnail(currentBest)) {
           const hdImg = await resolveHighResPreviewImageFromSourcePage(
@@ -1359,29 +2703,45 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
     );
   }
 
-  let providerUsed: SearchProviderUsed =
-    providerMode === 'serper'
-      ? 'serper'
-      : providerMode === 'serpapi'
-        ? 'serpapi'
-        : cleanSerperKey
-          ? 'serper'
-          : 'serpapi';
+  let providerUsed: DescriptionProviderUsed =
+    providerMode === 'searxng'
+      ? 'searxng'
+      : providerMode === 'serper'
+        ? 'serper'
+        : providerMode === 'serpapi'
+          ? 'serpapi'
+          : cleanSearxngUrl
+            ? 'searxng'
+            : cleanSerperKey
+              ? 'serper'
+              : 'serpapi';
 
-  if (providersUsedSet.has('serper') && providersUsedSet.has('serpapi')) {
+  if (providersUsedSet.size > 1) {
     providerUsed = 'hybrid';
+  } else if (providersUsedSet.has('searxng')) {
+    providerUsed = 'searxng';
   } else if (providersUsedSet.has('serper')) {
     providerUsed = 'serper';
   } else if (providersUsedSet.has('serpapi')) {
     providerUsed = 'serpapi';
   }
 
+  const zeroCreditUsed =
+    providerUsed === 'searxng' &&
+    !providersUsedSet.has('serper') &&
+    !providersUsedSet.has('serpapi');
+
   const serpapiStatus: DescriptionSerpApiStatusTelemetry = {
-    configured: Boolean(cleanSerpKey || cleanSerperKey),
+    configured: Boolean(cleanSearxngUrl || cleanSerpKey || cleanSerperKey),
     serperConfigured: Boolean(cleanSerperKey),
+    searxngConfigured: Boolean(cleanSearxngUrl),
+    ...(cleanSearxngUrl ? { searxngUrl: cleanSearxngUrl } : {}),
     called: totalCallsMade > 0,
     providerMode,
     providerUsed,
+    matchedEngines: Array.from(matchedEnginesSet),
+    zeroCreditUsed,
+    ...(searxngErrors.length > 0 ? { searxngError: searxngErrors[0] } : {}),
     engine: engineMode,
     enginesExecuted: enginesToRun,
     callsMade: totalCallsMade,
@@ -1390,14 +2750,27 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
     googleWebCount,
     yandexWebCount,
     safeSearchOff,
+    autoSafeSearchOff: isUnfilteredCategory || intentProfile.autoSafeSearchOff,
+    categoryRequested: requestedCategory,
+    resolvedCategory,
+    intentReason,
+    smartQueryBoostUsed: smartQueryBoostApplied,
+    searchBothCategoriesUsed: Boolean(
+      activeSearchProfile.searchBothCategories &&
+        (useSearchBothOnSingleTask || enginesToRun.length > 1)
+    ),
+    intentDetected: intentProfile.intent,
+    intentLabel: `${activeSearchProfile.label} · ${intentProfile.intentLabel}`,
+    targetPlatformsLabel: intentProfile.targetPlatformsLabel,
+    irrelevantFilteredCount: totalIrrelevantFiltered,
     excludeEncyclopedia,
     smartQueryUsed: queryPlan.smartQueryUsed,
     executedQueries,
+    ...(anyFallbackUsed ? { fallbackUsed: true } : {}),
     ...(errors.length > 0 ? { error: errors[0] } : {}),
   };
 
   // Build compatibility candidateEntities, report, and matches directly from the real search results (never overwriting with Wikipedia bios)
-  const topItem = mergedResults[0];
   const candidateEntities: DescriptionCandidateEntity[] = mergedResults
     .slice(0, 6)
     .map((item, idx) => {
@@ -1414,7 +2787,7 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
           item.platform,
           ...(item.duration ? [`Duration: ${item.duration}`] : []),
           ...(item.publishedDate ? [item.publishedDate] : []),
-          `Engine: ${item.engine}`,
+          ...(item.source ? [`Source: ${item.source}`] : [`Engine: ${item.engine}`]),
         ],
         primaryUrl: item.url,
         verificationQueries: [item.queryExecuted],
@@ -1425,53 +2798,28 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
       };
     });
 
-  const groundedLinks: GroundedSourceLink[] = mergedResults.slice(0, 10).map((item) => ({
-    title: item.title,
-    uri: item.url,
-    domain: item.domain,
-  }));
-
   const providerLabel =
-    providerUsed === 'serper'
-      ? 'Serper.dev'
-      : providerUsed === 'hybrid'
-        ? 'Serper.dev + SerpApi Hybrid'
-        : 'SerpApi';
+    providerUsed === 'searxng'
+      ? 'SearXNG (0 credits)'
+      : providerUsed === 'serper'
+        ? 'Serper.dev'
+        : providerUsed === 'hybrid'
+          ? 'Multi-Provider Hybrid'
+          : 'SerpApi';
 
-  const report: GeminiDetectiveReport = {
-    likelyTitle: topItem ? topItem.title : `Search: "${params.description.trim()}"`,
-    likelyCreatorOrSource: topItem
-      ? `${topItem.channelOrAuthor || topItem.platform} (${topItem.domain})`
-      : `${providerLabel} Multi-Engine Search`,
-    confidenceLevel: mergedResults.length > 0 ? 'High' : 'Exploratory',
-    confidenceScore: mergedResults.length > 0 ? 96 : 60,
-    executiveSummary:
-      mergedResults.length > 0
-        ? `${providerLabel} (${enginesToRun.join(' + ')}) returned ${mergedResults.length} direct video and web matches for ${executedQueries.map((q) => `"${q}"`).join(', ')}. Top match: "${topItem.title}" on ${topItem.platform}${topItem.duration ? ` (${topItem.duration})` : ''}.`
-        : `No direct ${providerLabel} results returned for ${executedQueries.map((q) => `"${q}"`).join(', ')}. Try broadening your description or toggling search engines.`,
-    visibleTextAndLogos: mergedResults
-      .slice(0, 4)
-      .map((r) => r.channelOrAuthor || r.platform)
-      .filter(Boolean),
-    spokenQuotesOrLyrics: params.quoteOrDialogueHint ? [params.quoteOrDialogueHint] : [],
-    visualClues: {
-      peopleOrCharacters: mergedResults
-        .slice(0, 3)
-        .map((r) => r.channelOrAuthor || r.platform)
-        .filter(Boolean),
-      locationsOrSettings: params.visualDetailsHint ? [params.visualDetailsHint] : [],
-      mediaOrGameElements: enginesToRun.map((e) => e.toUpperCase()),
-    },
-    searchQueriesSuggested: executedQueries,
-    groundedLinks,
-    analyzedWithVideoAudio: false,
-    searchMode: 'standard',
-  };
-
-  report.webIntelligence = buildEnrichedWebIntelligence(report);
-  report.contentAutoTags = computeVideoContentAutoTags({
-    geminiReport: report,
-    videoFilename: report.likelyTitle,
+  const report = await synthesizeDescriptionSubjectDossier({
+    description: params.description,
+    subjectCategory: cleanLegacySubjectCategory,
+    eraOrYearHint: params.eraOrYearHint,
+    quoteOrDialogueHint: params.quoteOrDialogueHint,
+    visualDetailsHint: params.visualDetailsHint,
+    mergedResults,
+    executedQueries,
+    enginesToRun,
+    matchedEngines: Array.from(matchedEnginesSet),
+    providerLabel,
+    excludeEncyclopedia,
+    aiClient: params.aiClient,
   });
 
   const matches: AggregatedLensMatch[] = mergedResults.slice(0, 12).map((item, idx) => ({
@@ -1491,14 +2839,346 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
     matchedFrameIds: [`describe_${idx + 1}`],
     bestPosition: item.position || idx + 1,
     matchClassification: classifyMatchVariant(3, 3, item.title, item.url),
+    similarityScore: Math.max(78, 98 - idx * 2),
     publishedDate: item.publishedDate,
   }));
 
   return {
     results: mergedResults,
     serpapiStatus,
+    resolvedCategory,
+    intentReason,
     candidateEntities,
     report,
     matches,
   };
+}
+
+/**
+ * Synthesizes a comprehensive subject forensic dossier (GeminiDetectiveReport) for the Search Engine,
+ * mirroring the Standalone Image Forensic Dossier with subject attribution, executive summary,
+ * provenance/authenticity assessment, detected entities/clues, grounded web origins, and expanded web intelligence.
+ */
+export async function synthesizeDescriptionSubjectDossier(params: {
+  description: string;
+  subjectCategory?: DescriptionSubjectCategory;
+  eraOrYearHint?: string;
+  quoteOrDialogueHint?: string;
+  visualDetailsHint?: string;
+  mergedResults: DescriptionSerpSearchResultItem[];
+  executedQueries: string[];
+  enginesToRun: Array<'google_videos' | 'google' | 'yandex'>;
+  matchedEngines: string[];
+  providerLabel: string;
+  excludeEncyclopedia: boolean;
+  aiClient?: GoogleGenAI | null;
+}): Promise<GeminiDetectiveReport> {
+  const baseline = buildDeterministicDescriptionSearchResult({
+    description: params.description,
+    subjectCategory: params.subjectCategory,
+    eraOrYearHint: params.eraOrYearHint,
+    quoteOrDialogueHint: params.quoteOrDialogueHint,
+    visualDetailsHint: params.visualDetailsHint,
+  }).report;
+
+  const results = params.mergedResults;
+  const topItem = results[0];
+  const isCuratedSubjectMatch = !baseline.likelyTitle.includes('Grounded Web & Media Identification') &&
+    !baseline.likelyCreatorOrSource.includes('Grounded Web & Media Identification');
+
+  const uniqueChannels = Array.from(
+    new Set(
+      results
+        .map((r) => (r.channelOrAuthor || '').trim())
+        .filter((c) => Boolean(c && c.length > 1))
+    )
+  ).slice(0, 5);
+
+  const uniquePlatforms = Array.from(
+    new Set(
+      results
+        .map((r) => (r.platform || r.domain || '').trim())
+        .filter(Boolean)
+    )
+  ).slice(0, 5);
+
+  const uniqueDurations = Array.from(
+    new Set(
+      results
+        .map((r) => (r.duration || '').trim())
+        .filter(Boolean)
+    )
+  ).slice(0, 3);
+
+  const firstPublishedDate =
+    results.map((r) => (r.publishedDate || '').trim()).find(Boolean) ||
+    params.eraOrYearHint?.trim() ||
+    baseline.webIntelligence?.firstSeenOrReleaseDate;
+
+  const groundedLinks: GroundedSourceLink[] =
+    results.length > 0
+      ? results.slice(0, 10).map((item) => ({
+          title: item.title,
+          uri: item.url,
+          domain: item.domain,
+        }))
+      : (baseline.groundedLinks || []).filter(
+          (l) => !params.excludeEncyclopedia || !isEncyclopediaOrBioUrl(l.uri)
+        );
+
+  const engineBadgeList =
+    params.matchedEngines.length > 0
+      ? params.matchedEngines
+      : params.enginesToRun;
+
+  // Base deterministic subject dossier combining subject knowledge + live search telemetry
+  const topSnippetsSummary = results
+    .slice(0, 2)
+    .map((r) => r.snippet)
+    .filter((s) => Boolean(s && s.length > 15))
+    .join(' ');
+
+  let likelyTitle = isCuratedSubjectMatch
+    ? baseline.likelyTitle
+    : topItem
+      ? topItem.title
+      : baseline.likelyTitle;
+
+  let likelyCreatorOrSource = isCuratedSubjectMatch && topItem
+    ? `${baseline.likelyCreatorOrSource} · Matched on ${topItem.channelOrAuthor || topItem.platform} (${topItem.domain})`
+    : topItem
+      ? `${topItem.channelOrAuthor || topItem.platform} (${topItem.domain})${uniqueChannels.length > 1 ? ` · +${uniqueChannels.length - 1} Corroborating Sources` : ''}`
+      : baseline.likelyCreatorOrSource;
+
+  let executiveSummary =
+    results.length > 0
+      ? isCuratedSubjectMatch
+        ? `${baseline.executiveSummary} Live ${params.providerLabel} search (${engineBadgeList.join(', ')}) corroborated ${results.length} matching video and web sources, led by "${topItem.title}" on ${topItem.platform}${topItem.duration ? ` (${topItem.duration})` : ''}.`
+        : `Forensic subject analysis across ${results.length} live ${params.providerLabel} (${engineBadgeList.join(', ')}) results identifies "${topItem.title}" attributed to ${topItem.channelOrAuthor || topItem.platform} (${topItem.domain})${topItem.duration ? ` with runtime ${topItem.duration}` : ''}. ${topSnippetsSummary || baseline.executiveSummary}`
+      : baseline.executiveSummary;
+
+  let authenticityAssessment =
+    results.length > 0
+      ? `Verified across ${results.length} direct ${params.providerLabel} index matches (${uniquePlatforms.join(', ') || 'Web & Video'}) via [${engineBadgeList.join(', ')}]${uniqueDurations.length > 0 ? ` with indexed video durations (${uniqueDurations.join(', ')})` : ''} and direct source provenance.`
+      : baseline.authenticityAssessment ||
+        'Subject dossier synthesized from semantic description traits, contextual era/quote clues, and cross-platform reference indexes.';
+
+  let visibleTextAndLogos = Array.from(
+    new Set([
+      ...(isCuratedSubjectMatch ? baseline.visibleTextAndLogos : []),
+      ...uniqueChannels.slice(0, 3),
+      ...uniquePlatforms.slice(0, 3),
+      ...(params.visualDetailsHint ? [params.visualDetailsHint.trim()] : []),
+    ].filter(Boolean))
+  ).slice(0, 6);
+
+  let spokenQuotesOrLyrics = Array.from(
+    new Set([
+      ...(params.quoteOrDialogueHint ? [params.quoteOrDialogueHint.trim()] : []),
+      ...(isCuratedSubjectMatch ? baseline.spokenQuotesOrLyrics : []),
+    ].filter(Boolean))
+  ).slice(0, 4);
+
+  let peopleOrCharacters = Array.from(
+    new Set([
+      ...(isCuratedSubjectMatch ? baseline.visualClues.peopleOrCharacters : []),
+      ...uniqueChannels.slice(0, 3),
+      ...(topItem ? [topItem.channelOrAuthor || topItem.title] : []),
+    ].filter(Boolean))
+  ).slice(0, 5);
+
+  let locationsOrSettings = Array.from(
+    new Set([
+      ...(isCuratedSubjectMatch ? baseline.visualClues.locationsOrSettings : []),
+      ...(params.visualDetailsHint ? [params.visualDetailsHint.trim()] : []),
+      ...uniquePlatforms.map((p) => `${p} Distribution`),
+    ].filter(Boolean))
+  ).slice(0, 5);
+
+  let mediaOrGameElements = Array.from(
+    new Set([
+      ...(isCuratedSubjectMatch ? baseline.visualClues.mediaOrGameElements : []),
+      ...(uniqueDurations.length > 0 ? [`Video Duration: ${uniqueDurations.join(' / ')}`] : []),
+      ...engineBadgeList.map((e) => `Indexed via ${e.toUpperCase()}`),
+      ...(params.eraOrYearHint ? [`Era: ${params.eraOrYearHint.trim()}`] : []),
+    ].filter(Boolean))
+  ).slice(0, 5);
+
+  let customWebIntel: Partial<GeminiDetectiveReport['webIntelligence']> = {
+    ...(firstPublishedDate ? { firstSeenOrReleaseDate: firstPublishedDate } : {}),
+    ...(uniqueChannels.length > 0 ? { castAndKeyCredits: [...peopleOrCharacters] } : {}),
+  };
+
+  // Optional Gemini subject dossier enrichment when aiClient is available
+  if (params.aiClient) {
+    try {
+      const topContextLines = results
+        .slice(0, 5)
+        .map(
+          (r, i) =>
+            `${i + 1}. "${r.title}" — ${r.channelOrAuthor || r.platform} (${r.domain})${r.duration ? ` [${r.duration}]` : ''}${r.publishedDate ? ` (${r.publishedDate})` : ''}: ${r.snippet}`
+        )
+        .join('\n');
+
+      const dossierPrompt = `You are FrameTrace's Forensic Subject Dossier Analyst. Build a comprehensive subject forensic dossier (matching the depth of our Standalone Image Forensic Dossier) for the user's description search:
+User Description: "${params.description}"
+Subject Category: "${params.subjectCategory || 'any'}"${params.visualDetailsHint ? `\nVisual Trait Hint: "${params.visualDetailsHint}"` : ''}${params.quoteOrDialogueHint ? `\nQuote/Dialogue Hint: "${params.quoteOrDialogueHint}"` : ''}${params.eraOrYearHint ? `\nEra/Year Hint: "${params.eraOrYearHint}"` : ''}
+${topContextLines ? `\nTop Live Search Matches (${params.providerLabel}):\n${topContextLines}` : ''}
+
+Return a concise JSON object describing the identified subject, movie, show, person, character, object, or video clip:
+- likelyTitle: Exact identified subject title, work, character, or video source.
+- likelyCreatorOrSource: Attributed creator, studio, director, channel, or manufacturer.
+- executiveSummary: 2-3 sentence editorial forensic dossier explaining who/what the subject is, its origin/background, key visual & contextual traits, and how the matched sources verify it.
+- authenticityAssessment: 1-2 sentence provenance & source verification assessment covering official release/channel lineage and online distribution.
+- visibleTextAndLogos: 2-5 associated titles, brand marks, channels, or on-screen identifiers.
+- spokenQuotesOrLyrics: 1-3 famous or relevant quotes, dialogue lines, or lyrics associated with the subject (or empty array if none).
+- peopleOrCharacters: 2-4 key people, actors, characters, or creators associated with the subject.
+- locationsOrSettings: 1-3 key settings, worlds, locations, or platforms associated with the subject.
+- mediaOrGameElements: 2-3 format, medium, genre, prop, or technical specifications.
+- firstSeenOrReleaseDate: Original release year/date or first seen date.
+- mediaFormatAndGenre: Concise media format and genre label.
+- publicReceptionOrViralContext: 1-2 sentence summary of web circulation, cultural impact, or community reception.`;
+
+      const gResp = await params.aiClient.models.generateContent({
+        model: 'gemini-3.1-flash-lite',
+        contents: [{ role: 'user', parts: [{ text: dossierPrompt }] }],
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              likelyTitle: { type: Type.STRING },
+              likelyCreatorOrSource: { type: Type.STRING },
+              executiveSummary: { type: Type.STRING },
+              authenticityAssessment: { type: Type.STRING },
+              visibleTextAndLogos: { type: Type.ARRAY, items: { type: Type.STRING } },
+              spokenQuotesOrLyrics: { type: Type.ARRAY, items: { type: Type.STRING } },
+              peopleOrCharacters: { type: Type.ARRAY, items: { type: Type.STRING } },
+              locationsOrSettings: { type: Type.ARRAY, items: { type: Type.STRING } },
+              mediaOrGameElements: { type: Type.ARRAY, items: { type: Type.STRING } },
+              firstSeenOrReleaseDate: { type: Type.STRING },
+              mediaFormatAndGenre: { type: Type.STRING },
+              publicReceptionOrViralContext: { type: Type.STRING },
+            },
+            required: [
+              'likelyTitle',
+              'likelyCreatorOrSource',
+              'executiveSummary',
+              'authenticityAssessment',
+            ],
+          },
+        },
+      });
+
+      if (gResp && gResp.text) {
+        const parsed = JSON.parse(
+          gResp.text.trim().replace(/^```json\s*/i, '').replace(/```$/i, '').trim()
+        ) as Record<string, any>;
+        if (parsed.likelyTitle) likelyTitle = String(parsed.likelyTitle).trim();
+        if (parsed.likelyCreatorOrSource) {
+          likelyCreatorOrSource = String(parsed.likelyCreatorOrSource).trim();
+        }
+        if (parsed.executiveSummary) {
+          executiveSummary = String(parsed.executiveSummary).trim();
+        }
+        if (parsed.authenticityAssessment) {
+          authenticityAssessment = String(parsed.authenticityAssessment).trim();
+        }
+        if (Array.isArray(parsed.visibleTextAndLogos) && parsed.visibleTextAndLogos.length > 0) {
+          visibleTextAndLogos = Array.from(
+            new Set([
+              ...parsed.visibleTextAndLogos.map((s: unknown) => String(s).trim()),
+              ...visibleTextAndLogos,
+            ].filter(Boolean))
+          ).slice(0, 6);
+        }
+        if (Array.isArray(parsed.spokenQuotesOrLyrics) && parsed.spokenQuotesOrLyrics.length > 0) {
+          spokenQuotesOrLyrics = Array.from(
+            new Set([
+              ...spokenQuotesOrLyrics,
+              ...parsed.spokenQuotesOrLyrics.map((s: unknown) => String(s).trim()),
+            ].filter(Boolean))
+          ).slice(0, 4);
+        }
+        if (Array.isArray(parsed.peopleOrCharacters) && parsed.peopleOrCharacters.length > 0) {
+          peopleOrCharacters = Array.from(
+            new Set([
+              ...parsed.peopleOrCharacters.map((s: unknown) => String(s).trim()),
+              ...peopleOrCharacters,
+            ].filter(Boolean))
+          ).slice(0, 5);
+        }
+        if (Array.isArray(parsed.locationsOrSettings) && parsed.locationsOrSettings.length > 0) {
+          locationsOrSettings = Array.from(
+            new Set([
+              ...parsed.locationsOrSettings.map((s: unknown) => String(s).trim()),
+              ...locationsOrSettings,
+            ].filter(Boolean))
+          ).slice(0, 5);
+        }
+        if (Array.isArray(parsed.mediaOrGameElements) && parsed.mediaOrGameElements.length > 0) {
+          mediaOrGameElements = Array.from(
+            new Set([
+              ...parsed.mediaOrGameElements.map((s: unknown) => String(s).trim()),
+              ...mediaOrGameElements,
+            ].filter(Boolean))
+          ).slice(0, 5);
+        }
+        customWebIntel = {
+          ...customWebIntel,
+          ...(parsed.firstSeenOrReleaseDate
+            ? { firstSeenOrReleaseDate: String(parsed.firstSeenOrReleaseDate).trim() }
+            : {}),
+          ...(parsed.mediaFormatAndGenre
+            ? { mediaFormatAndGenre: String(parsed.mediaFormatAndGenre).trim() }
+            : {}),
+          ...(parsed.publicReceptionOrViralContext
+            ? { publicReceptionOrViralContext: String(parsed.publicReceptionOrViralContext).trim() }
+            : {}),
+          castAndKeyCredits: peopleOrCharacters,
+        };
+      }
+    } catch {
+      // Fall back gracefully to the deterministic + live-result subject dossier
+    }
+  }
+
+  const suggestedQueries = Array.from(
+    new Set([
+      ...params.executedQueries,
+      ...(baseline.searchQueriesSuggested || []),
+      ...(topItem ? [`${topItem.title} ${topItem.channelOrAuthor || ''}`.trim()] : []),
+    ].filter(Boolean))
+  ).slice(0, 5);
+
+  const report: GeminiDetectiveReport = {
+    likelyTitle,
+    likelyCreatorOrSource,
+    confidenceLevel: results.length > 0 || isCuratedSubjectMatch ? 'High' : 'Medium',
+    confidenceScore: results.length > 0 ? 96 : isCuratedSubjectMatch ? 95 : 86,
+    executiveSummary,
+    authenticityAssessment,
+    visibleTextAndLogos,
+    spokenQuotesOrLyrics,
+    visualClues: {
+      peopleOrCharacters,
+      locationsOrSettings,
+      mediaOrGameElements,
+    },
+    searchQueriesSuggested: suggestedQueries,
+    groundedLinks,
+    analyzedWithVideoAudio: false,
+    searchMode: 'standard',
+  };
+
+  report.webIntelligence = buildEnrichedWebIntelligence({
+    ...report,
+    webIntelligence: customWebIntel as GeminiDetectiveReport['webIntelligence'],
+  });
+  report.contentAutoTags = computeVideoContentAutoTags({
+    geminiReport: report,
+    videoFilename: report.likelyTitle,
+  });
+
+  return report;
 }

@@ -123,13 +123,36 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   });
   const [hasServerSerperApiKey, setHasServerSerperApiKey] = useState<boolean>(false);
 
-  // Search Provider routing mode: 'auto' | 'serper' | 'serpapi' (default 'auto')
-  const [searchProvider, setSearchProvider] = useState<'auto' | 'serper' | 'serpapi'>(() => {
+  // SEARXNG_URL (Zero-Credit Primary Description Search Engine) saved in localStorage
+  const [searxngUrl, setSearxngUrl] = useState<string>(() => {
+    try {
+      return (localStorage.getItem('frametrace_searxng_url_v1') || '').replace(/\/+$/, '');
+    } catch {
+      return '';
+    }
+  });
+  const [hasServerSearxngUrl, setHasServerSearxngUrl] = useState<boolean>(false);
+  const [isTestingSearxng, setIsTestingSearxng] = useState<boolean>(false);
+  const [searxngTestStatus, setSearxngTestStatus] = useState<{
+    ok: boolean;
+    message: string;
+    engines?: string[];
+    resultCount?: number;
+    latencyMs?: number;
+  } | null>(null);
+
+  // Search Provider routing mode: 'auto' | 'searxng' | 'serper' | 'serpapi' (default 'auto')
+  const [searchProvider, setSearchProvider] = useState<'auto' | 'searxng' | 'serper' | 'serpapi'>(() => {
     try {
       const saved = (localStorage.getItem('frametrace_search_provider_v1') || 'auto')
         .trim()
         .toLowerCase();
-      if (saved === 'serper' || saved === 'serpapi' || saved === 'auto') {
+      if (
+        saved === 'searxng' ||
+        saved === 'serper' ||
+        saved === 'serpapi' ||
+        saved === 'auto'
+      ) {
         return saved;
       }
       return 'auto';
@@ -166,17 +189,77 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   });
   const [hasServerImgbbKey, setHasServerImgbbKey] = useState<boolean>(false);
 
+  // Custom Domain Preferences (per-category Boosted Domains + permanent Blocked Domains) saved in localStorage
+  const [customBoostDomainsByCat, setCustomBoostDomainsByCat] = useState<Record<string, string>>(
+    () => {
+      try {
+        const raw = localStorage.getItem('frametrace_custom_boost_domains_v1');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') {
+            return parsed as Record<string, string>;
+          }
+        }
+      } catch {
+        // ignore parse error
+      }
+      return {
+        anime: '',
+        unfiltered: '',
+        movies_tv: '',
+        gaming: '',
+        music: '',
+        social: '',
+        general: '',
+      };
+    }
+  );
+  const [activeDomainCategoryTab, setActiveDomainCategoryTab] = useState<string>('anime');
+  const [customBlockedDomains, setCustomBlockedDomains] = useState<string>(() => {
+    try {
+      return localStorage.getItem('frametrace_custom_blocked_domains_v1') || '';
+    } catch {
+      return '';
+    }
+  });
+
+  const handleUpdateCustomBoostDomain = (categoryKey: string, value: string) => {
+    setCustomBoostDomainsByCat((prev) => {
+      const next = { ...prev, [categoryKey]: value };
+      try {
+        localStorage.setItem('frametrace_custom_boost_domains_v1', JSON.stringify(next));
+        window.dispatchEvent(new Event('frametrace-serp-config-updated'));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const handleUpdateCustomBlockedDomains = (value: string) => {
+    setCustomBlockedDomains(value);
+    try {
+      localStorage.setItem('frametrace_custom_blocked_domains_v1', value);
+      window.dispatchEvent(new Event('frametrace-serp-config-updated'));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
   const syncVisualSearchConfigToBackend = React.useCallback(
     async (opts: {
       serpKey: string;
       serperKey: string;
-      provider: 'auto' | 'serper' | 'serpapi';
+      searxngInstanceUrl: string;
+      provider: 'auto' | 'searxng' | 'serper' | 'serpapi';
       yandexEnabled: boolean;
       safeOff: boolean;
       imgbbKey: string;
     }) => {
+      const cleanSearxng = opts.searxngInstanceUrl.trim().replace(/\/+$/, '');
       try {
         localStorage.setItem('frametrace_serper_key_v1', opts.serperKey.trim());
+        localStorage.setItem('frametrace_searxng_url_v1', cleanSearxng);
         localStorage.setItem('frametrace_search_provider_v1', opts.provider);
         localStorage.setItem('frametrace_enable_yandex_v1', opts.yandexEnabled ? 'true' : 'false');
         localStorage.setItem('frametrace_safesearch_off_v1', opts.safeOff ? 'true' : 'false');
@@ -186,18 +269,31 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
         // Ignore storage errors
       }
       try {
-        const res = await fetch('/api/config/serpapi', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            clientSerpApiKey: opts.serpKey.trim(),
-            clientSerperApiKey: opts.serperKey.trim(),
-            searchProvider: opts.provider,
-            enableYandex: opts.yandexEnabled,
-            safeSearchOff: opts.safeOff,
-            imgbbApiKey: opts.imgbbKey.trim(),
+        const visualProvider = opts.provider === 'searxng' ? 'auto' : opts.provider;
+        const [res, sxRes] = await Promise.all([
+          fetch('/api/config/serpapi', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              clientSerpApiKey: opts.serpKey.trim(),
+              clientSerperApiKey: opts.serperKey.trim(),
+              clientSearxngUrl: cleanSearxng,
+              searchProvider: visualProvider,
+              descriptionProvider: opts.provider,
+              enableYandex: opts.yandexEnabled,
+              safeSearchOff: opts.safeOff,
+              imgbbApiKey: opts.imgbbKey.trim(),
+            }),
           }),
-        });
+          fetch('/api/config/searxng', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              clientSearxngUrl: cleanSearxng,
+              descriptionProvider: opts.provider,
+            }),
+          }),
+        ]);
         if (res.ok) {
           const data = await res.json();
           if (typeof data.hasServerImgbbKey === 'boolean') {
@@ -205,6 +301,12 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
           }
           if (typeof data.hasServerSerperApiKey === 'boolean') {
             setHasServerSerperApiKey(data.hasServerSerperApiKey);
+          }
+        }
+        if (sxRes.ok) {
+          const sxData = await sxRes.json();
+          if (typeof sxData.hasServerSearxngUrl === 'boolean') {
+            setHasServerSearxngUrl(sxData.hasServerSearxngUrl);
           }
         }
       } catch {
@@ -218,11 +320,12 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     setDraftKey(serpApiKey);
   }, [serpApiKey]);
 
-  // Sync saved localStorage Serper key & provider preferences to the backend on initial mount
+  // Sync saved localStorage Serper key, SearXNG URL & provider preferences to the backend on initial mount
   React.useEffect(() => {
     syncVisualSearchConfigToBackend({
       serpKey: serpApiKey,
       serperKey: serperApiKey,
+      searxngInstanceUrl: searxngUrl,
       provider: searchProvider,
       yandexEnabled: enableYandex,
       safeOff: safeSearchOff,
@@ -235,10 +338,16 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     if (!isOpen) return;
     try {
       setSerperApiKey(localStorage.getItem('frametrace_serper_key_v1') || '');
+      setSearxngUrl((localStorage.getItem('frametrace_searxng_url_v1') || '').replace(/\/+$/, ''));
       const savedProv = (localStorage.getItem('frametrace_search_provider_v1') || 'auto')
         .trim()
         .toLowerCase();
-      if (savedProv === 'serper' || savedProv === 'serpapi' || savedProv === 'auto') {
+      if (
+        savedProv === 'searxng' ||
+        savedProv === 'serper' ||
+        savedProv === 'serpapi' ||
+        savedProv === 'auto'
+      ) {
         setSearchProvider(savedProv);
       }
       setEnableYandex(localStorage.getItem('frametrace_enable_yandex_v1') === 'true');
@@ -256,6 +365,14 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
         }
       })
       .catch(() => {});
+    fetch('/api/config/searxng')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data) {
+          setHasServerSearxngUrl(Boolean(data.hasServerSearxngUrl));
+        }
+      })
+      .catch(() => {});
   }, [isOpen]);
 
   if (!isOpen) return null;
@@ -264,10 +381,13 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     e.preventDefault();
     const trimmedKey = draftKey.trim();
     const trimmedSerperKey = serperApiKey.trim();
+    const trimmedSearxng = searxngUrl.trim().replace(/\/+$/, '');
+    setSearxngUrl(trimmedSearxng);
     onSaveSerpApiKey(trimmedKey);
     syncVisualSearchConfigToBackend({
       serpKey: trimmedKey,
       serperKey: trimmedSerperKey,
+      searxngInstanceUrl: trimmedSearxng,
       provider: searchProvider,
       yandexEnabled: enableYandex,
       safeOff: safeSearchOff,
@@ -280,10 +400,13 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   const handleClear = () => {
     setDraftKey('');
     setSerperApiKey('');
+    setSearxngUrl('');
+    setSearxngTestStatus(null);
     onSaveSerpApiKey('');
     syncVisualSearchConfigToBackend({
       serpKey: '',
       serperKey: '',
+      searxngInstanceUrl: '',
       provider: searchProvider,
       yandexEnabled: enableYandex,
       safeOff: safeSearchOff,
@@ -291,16 +414,74 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     });
   };
 
-  const handleSelectSearchProvider = (nextProvider: 'auto' | 'serper' | 'serpapi') => {
+  const handleSelectSearchProvider = (
+    nextProvider: 'auto' | 'searxng' | 'serper' | 'serpapi'
+  ) => {
     setSearchProvider(nextProvider);
     syncVisualSearchConfigToBackend({
       serpKey: draftKey,
       serperKey: serperApiKey,
+      searxngInstanceUrl: searxngUrl,
       provider: nextProvider,
       yandexEnabled: enableYandex,
       safeOff: safeSearchOff,
       imgbbKey: imgbbApiKey,
     });
+  };
+
+  const handleTestSearxngConnection = async () => {
+    const cleanTarget = searxngUrl.trim().replace(/\/+$/, '');
+    setSearxngUrl(cleanTarget);
+    setIsTestingSearxng(true);
+    setSearxngTestStatus(null);
+
+    // Save the draft URL immediately so subsequent searches use it
+    await syncVisualSearchConfigToBackend({
+      serpKey: draftKey,
+      serperKey: serperApiKey,
+      searxngInstanceUrl: cleanTarget,
+      provider: searchProvider,
+      yandexEnabled: enableYandex,
+      safeOff: safeSearchOff,
+      imgbbKey: imgbbApiKey,
+    });
+
+    try {
+      const resp = await fetch('/api/searxng/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ searxngUrl: cleanTarget }),
+      });
+      const data = await resp.json().catch(() => null);
+      if (data && typeof data.ok === 'boolean') {
+        setSearxngTestStatus({
+          ok: data.ok,
+          message:
+            data.message ||
+            (data.ok
+              ? `Connected to ${data.url || cleanTarget} (0 credits)`
+              : `Connection failed: ${data.error || 'Unreachable'}`),
+          engines: Array.isArray(data.engines) ? data.engines : [],
+          resultCount: typeof data.resultCount === 'number' ? data.resultCount : 0,
+          latencyMs: typeof data.latencyMs === 'number' ? data.latencyMs : undefined,
+        });
+      } else {
+        setSearxngTestStatus({
+          ok: false,
+          message: `SearXNG connection check failed (HTTP ${resp.status}).`,
+        });
+      }
+    } catch (err: unknown) {
+      setSearxngTestStatus({
+        ok: false,
+        message:
+          err instanceof Error
+            ? `Failed to test SearXNG connection: ${err.message}`
+            : 'Failed to test SearXNG connection.',
+      });
+    } finally {
+      setIsTestingSearxng(false);
+    }
   };
 
   const handleToggleEnableYandex = () => {
@@ -309,6 +490,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     syncVisualSearchConfigToBackend({
       serpKey: draftKey,
       serperKey: serperApiKey,
+      searxngInstanceUrl: searxngUrl,
       provider: searchProvider,
       yandexEnabled: next,
       safeOff: safeSearchOff,
@@ -322,6 +504,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     syncVisualSearchConfigToBackend({
       serpKey: draftKey,
       serperKey: serperApiKey,
+      searxngInstanceUrl: searxngUrl,
       provider: searchProvider,
       yandexEnabled: enableYandex,
       safeOff: next,
@@ -409,6 +592,22 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     </span>
                   </div>
                   <div className="p-3 flex items-center justify-between">
+                    <span className="text-[#ECEAE4]">Primary 0-Credit · SearXNG (Web/Video)</span>
+                    <span
+                      className={`font-mono ${
+                        hasServerSearxngUrl || searxngUrl.trim()
+                          ? 'text-emerald-400'
+                          : 'text-[#D97757]'
+                      }`}
+                    >
+                      {hasServerSearxngUrl
+                        ? 'Server URL Ready (0 Credits)'
+                        : searxngUrl.trim()
+                          ? 'Instance Saved (0 Credits)'
+                          : 'URL Optional'}
+                    </span>
+                  </div>
+                  <div className="p-3 flex items-center justify-between">
                     <span className="text-[#ECEAE4]">Provider 1 · Serper.dev (Web/Video/Lens)</span>
                     <span
                       className={`font-mono ${
@@ -459,21 +658,23 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
 
               {/* Search Provider Routing & API Keys Form */}
               <form onSubmit={handleSave} className="space-y-4">
-                {/* Search Provider: Auto | Serper.dev | SerpApi Segmented Selector */}
+                {/* Search Provider: Auto | SearXNG (Free) | Serper.dev | SerpApi Segmented Selector */}
                 <div
                   data-testid="settings-search-provider-box"
                   className="p-3.5 rounded-md bg-[#1A1917] border border-[#312F2B] space-y-2.5"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-[#ECEAE4]">
-                      Search Provider Routing
+                      Description &amp; Search Provider Routing
                     </span>
                     <span className="px-1.5 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-[10px] font-mono text-[#D97757]">
                       {searchProvider === 'auto'
-                        ? 'Auto Quota Saver + Failover'
-                        : searchProvider === 'serper'
-                          ? 'Force Serper.dev'
-                          : 'Force SerpApi'}
+                        ? 'Zero-Credit SearXNG First + Failover'
+                        : searchProvider === 'searxng'
+                          ? 'Force SearXNG (0 Credits)'
+                          : searchProvider === 'serper'
+                            ? 'Force Serper.dev'
+                            : 'Force SerpApi'}
                     </span>
                   </div>
 
@@ -481,11 +682,12 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     role="radiogroup"
                     aria-label="Search Provider"
                     data-testid="settings-search-provider-selector"
-                    className="grid grid-cols-3 gap-1.5 p-1 bg-[#141311] border border-[#312F2B] rounded-md"
+                    className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 bg-[#141311] border border-[#312F2B] rounded-md"
                   >
                     {(
                       [
                         { value: 'auto', label: 'Auto' },
+                        { value: 'searxng', label: 'SearXNG (Free)' },
                         { value: 'serper', label: 'Serper.dev' },
                         { value: 'serpapi', label: 'SerpApi' },
                       ] as const
@@ -512,18 +714,75 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   </div>
 
                   <p className="text-[11px] text-[#A6A29A] leading-relaxed">
-                    <strong className="text-[#ECEAE4]">Auto (Default):</strong> Saves SerpApi&apos;s
-                    250/mo quota by routing Google Web &amp; Video description searches through{' '}
-                    <strong className="text-[#ECEAE4]">Serper.dev</strong> first, automatically fails
-                    over between Serper.dev and SerpApi for Google Lens if one key is missing or hits
-                    a <code className="font-mono text-[#ECEAE4]">429</code> quota error, and uses
-                    SerpApi whenever Yandex is enabled.
+                    <strong className="text-[#ECEAE4]">Auto (Default):</strong> When a{' '}
+                    <strong className="text-emerald-400">SearXNG Instance URL</strong> is configured,
+                    Description Search queries SearXNG <strong className="text-[#ECEAE4]">FIRST (0 credits used)</strong> and
+                    automatically falls back to <strong className="text-[#ECEAE4]">Serper.dev &rarr; SerpApi</strong> if
+                    SearXNG is unreachable, times out, or returns 0 results.
                   </p>
                 </div>
 
-                {/* SERPER_API_KEY & SERPAPI_KEY Side-by-Side / Stacked Inputs */}
+                {/* SEARXNG_URL, SERPER_API_KEY & SERPAPI_KEY Inputs */}
                 <div className="grid grid-cols-1 gap-3.5 p-3.5 rounded-md bg-[#1A1917] border border-[#312F2B]">
                   <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label
+                        htmlFor="searxng-url-input"
+                        className="block text-xs font-semibold text-[#ECEAE4]"
+                      >
+                        SearXNG Instance URL (Zero-Credit Primary Description Search)
+                      </label>
+                      <span className="text-[10px] font-mono text-emerald-400">0 Credits · Free</span>
+                    </div>
+                    <p className="text-[11px] text-[#A6A29A] leading-relaxed mb-2">
+                      Queries <code className="font-mono text-[#ECEAE4]">/search?q=...&amp;format=json&amp;categories=videos|general</code> with a 45s wake-up timeout for Render/free hosts. Stored in <code className="font-mono text-[#ECEAE4]">localStorage</code> and sent securely per request.
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <input
+                        id="searxng-url-input"
+                        data-testid="settings-searxng-url-input"
+                        type="url"
+                        value={searxngUrl}
+                        onChange={(e) => {
+                          setSearxngUrl(e.target.value);
+                          if (searxngTestStatus) setSearxngTestStatus(null);
+                        }}
+                        placeholder="https://my-searxng-w0oz.onrender.com"
+                        className="flex-1 min-w-0 px-3 py-2 text-xs font-mono bg-[#141311] border border-[#312F2B] rounded-md text-[#ECEAE4] placeholder:text-[#6E6A63] focus:outline-none focus:border-[#D97757]"
+                      />
+                      <button
+                        type="button"
+                        data-testid="settings-searxng-test-btn"
+                        disabled={isTestingSearxng}
+                        onClick={() => void handleTestSearxngConnection()}
+                        className="px-3 py-2 rounded-md text-xs font-mono font-semibold bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] hover:border-[#D97757]/60 text-[#ECEAE4] disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer shrink-0"
+                      >
+                        {isTestingSearxng ? 'Testing (45s)...' : 'Test Connection'}
+                      </button>
+                    </div>
+
+                    {searxngTestStatus && (
+                      <div
+                        data-testid="settings-searxng-test-status"
+                        className={`mt-2 px-3 py-2 rounded-md border text-[11px] font-mono flex items-start gap-2 ${
+                          searxngTestStatus.ok
+                            ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-300'
+                            : 'bg-rose-950/40 border-rose-500/40 text-rose-300'
+                        }`}
+                      >
+                        <span
+                          className={`w-2 h-2 rounded-full mt-1 shrink-0 ${
+                            searxngTestStatus.ok ? 'bg-emerald-400' : 'bg-rose-400'
+                          }`}
+                        />
+                        <span className="leading-relaxed break-all">
+                          {searxngTestStatus.message}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="pt-3 border-t border-[#2A2824]">
                     <div className="flex items-center justify-between mb-1">
                       <label
                         htmlFor="serper-key-input"
@@ -683,7 +942,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     {savedNotice ? 'Saved to Browser' : 'Save Keys & Settings'}
                   </button>
 
-                  {(draftKey || serperApiKey) && (
+                  {(draftKey || serperApiKey || searxngUrl) && (
                     <button
                       type="button"
                       onClick={handleClear}
@@ -695,6 +954,166 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   )}
                 </div>
               </form>
+
+              {/* Custom Domain Preferences (Boosted Domains per Category + Blocked Domains) */}
+              <div
+                data-testid="settings-custom-domain-preferences-section"
+                className="pt-5 border-t border-[#312F2B] space-y-3"
+              >
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Shield className="w-4 h-4 text-[#6B9E78]" />
+                    <h3 className="text-xs font-semibold text-[#ECEAE4]">
+                      Custom Domain Preferences (Intent Category Ranking)
+                    </h3>
+                  </div>
+                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#6B9E78]/15 border border-[#6B9E78]/35 text-[#6B9E78]">
+                    +25 Boost / Hard Block
+                  </span>
+                </div>
+
+                <p className="text-xs text-[#A6A29A] leading-relaxed">
+                  Personalize Description Search ranking permanently. Enter comma-separated{' '}
+                  <strong className="text-[#ECEAE4]">Boosted Domains</strong> (+25 relevance pts) per category and{' '}
+                  <strong className="text-[#ECEAE4]">Blocked Domains</strong> (hard-filtered from results).
+                </p>
+
+                {/* Per-Category Boosted Domains Selector & Input */}
+                <div className="p-3 rounded-md bg-[#1A1917] border border-[#312F2B] space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-mono font-semibold text-[#ECEAE4]">
+                      Boosted Domains by Category (+25 Relevance Points)
+                    </span>
+                    <span className="text-[10px] font-mono text-[#A6A29A]">localStorage</span>
+                  </div>
+
+                  {/* Category Tabs */}
+                  <div className="flex flex-wrap gap-1">
+                    {[
+                      {
+                        id: 'anime',
+                        label: '🎌 Anime',
+                        placeholder: 'e.g., sakugabooru.com, myanimelist.net, anilist.co, crunchyroll.com',
+                      },
+                      {
+                        id: 'unfiltered',
+                        label: '🔓 Unfiltered (18+)',
+                        placeholder: 'e.g., iafd.com, freeones.com, boobpedia.com, babepedia.com',
+                      },
+                      {
+                        id: 'movies_tv',
+                        label: '🎬 Movies/TV',
+                        placeholder: 'e.g., letterboxd.com, rottentomatoes.com, vimeo.com, youtube.com',
+                      },
+                      {
+                        id: 'gaming',
+                        label: '🎮 Gaming',
+                        placeholder: 'e.g., twitch.tv, kick.com, speedrun.com, youtube.com',
+                      },
+                      {
+                        id: 'music',
+                        label: '🎵 Music',
+                        placeholder: 'e.g., soundcloud.com, genius.com, bandcamp.com, youtube.com',
+                      },
+                      {
+                        id: 'social',
+                        label: '📱 Social',
+                        placeholder: 'e.g., tiktok.com, instagram.com, x.com, reddit.com',
+                      },
+                      {
+                        id: 'general',
+                        label: '🌐 General',
+                        placeholder: 'e.g., youtube.com, vimeo.com, reddit.com, archive.org',
+                      },
+                    ].map((cat) => {
+                      const isActive = activeDomainCategoryTab === cat.id;
+                      const hasCustomValue = Boolean((customBoostDomainsByCat[cat.id] || '').trim());
+                      return (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          data-testid={`settings-domain-cat-tab-${cat.id}`}
+                          onClick={() => setActiveDomainCategoryTab(cat.id)}
+                          className={`px-2 py-1 rounded text-[11px] font-mono border transition-colors cursor-pointer ${
+                            isActive
+                              ? 'bg-[#D97757] border-[#D97757] text-[#141311] font-semibold'
+                              : hasCustomValue
+                                ? 'bg-[#6B9E78]/15 border-[#6B9E78]/40 text-[#CBE3D0] hover:text-[#ECEAE4]'
+                                : 'bg-[#141311] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
+                          }`}
+                        >
+                          {cat.label}
+                          {hasCustomValue ? ' •' : ''}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Active Category Boosted Domains Input */}
+                  <div>
+                    <label
+                      htmlFor="settings-custom-boost-domains-input"
+                      className="block text-[10px] font-mono uppercase tracking-wider text-[#A6A29A] mb-1"
+                    >
+                      Boosted Domains for{' '}
+                      <span className="text-[#D97757] font-semibold">
+                        {activeDomainCategoryTab.toUpperCase()}
+                      </span>{' '}
+                      (Comma-Separated)
+                    </label>
+                    <input
+                      id="settings-custom-boost-domains-input"
+                      data-testid="settings-custom-boost-domains-input"
+                      type="text"
+                      value={customBoostDomainsByCat[activeDomainCategoryTab] || ''}
+                      onChange={(e) =>
+                        handleUpdateCustomBoostDomain(activeDomainCategoryTab, e.target.value)
+                      }
+                      placeholder={
+                        activeDomainCategoryTab === 'anime'
+                          ? 'e.g., sakugabooru.com, myanimelist.net, anilist.co, crunchyroll.com'
+                          : activeDomainCategoryTab === 'unfiltered'
+                            ? 'e.g., iafd.com, freeones.com, boobpedia.com, babepedia.com'
+                            : activeDomainCategoryTab === 'movies_tv'
+                              ? 'e.g., letterboxd.com, rottentomatoes.com, vimeo.com, youtube.com'
+                              : activeDomainCategoryTab === 'gaming'
+                                ? 'e.g., twitch.tv, kick.com, speedrun.com, youtube.com'
+                                : activeDomainCategoryTab === 'music'
+                                  ? 'e.g., soundcloud.com, genius.com, bandcamp.com, youtube.com'
+                                  : activeDomainCategoryTab === 'social'
+                                    ? 'e.g., tiktok.com, instagram.com, x.com, reddit.com'
+                                    : 'e.g., youtube.com, vimeo.com, reddit.com, archive.org'
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs font-mono bg-[#141311] border border-[#312F2B] rounded text-[#ECEAE4] placeholder:text-[#6E6A63] focus:outline-none focus:border-[#D97757]"
+                    />
+                  </div>
+                </div>
+
+                {/* Blocked Domains (Hard Filter across all searches) */}
+                <div className="p-3 rounded-md bg-[#1A1917] border border-[#312F2B] space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label
+                      htmlFor="settings-custom-blocked-domains-input"
+                      className="block text-[11px] font-mono font-semibold text-[#ECEAE4]"
+                    >
+                      Blocked Domains (Permanent Hard-Filter)
+                    </label>
+                    <span className="text-[10px] font-mono text-rose-300">Excluded from Results</span>
+                  </div>
+                  <input
+                    id="settings-custom-blocked-domains-input"
+                    data-testid="settings-custom-blocked-domains-input"
+                    type="text"
+                    value={customBlockedDomains}
+                    onChange={(e) => handleUpdateCustomBlockedDomains(e.target.value)}
+                    placeholder="e.g., pinterest.com, amazon.com, ebay.com, etsy.com"
+                    className="w-full px-2.5 py-1.5 text-xs font-mono bg-[#141311] border border-[#312F2B] rounded text-[#ECEAE4] placeholder:text-[#6E6A63] focus:outline-none focus:border-[#D97757]"
+                  />
+                  <p className="text-[10px] font-mono text-[#A6A29A]">
+                    Shopping/merch domains (amazon.com, ebay.com, etsy.com, pinterest.com, walmart.com) are already demoted -30 pts automatically; add domains here to block them completely.
+                  </p>
+                </div>
+              </div>
 
               {/* Auto-Clear History Setting */}
               <div className="pt-5 border-t border-[#312F2B] space-y-3">

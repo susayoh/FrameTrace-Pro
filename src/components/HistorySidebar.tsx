@@ -17,6 +17,7 @@ interface HistorySidebarProps {
   isCollapsed: boolean;
   onToggleCollapse: () => void;
   onSelectHistoryItem: (item: SearchHistoryItem) => void;
+  onDeleteHistoryItem?: (id: string) => void;
   onClearHistory: () => void;
   onDownloadSessionJson: () => void;
   activeHistoryId: string | null;
@@ -34,6 +35,7 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
   isCollapsed,
   onToggleCollapse,
   onSelectHistoryItem,
+  onDeleteHistoryItem,
   onClearHistory,
   onDownloadSessionJson,
   activeHistoryId,
@@ -191,7 +193,7 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
                     data-history-id={item.id}
                     data-active={isActive ? 'true' : 'false'}
                     onClick={handleActivateItem}
-                    className={`p-3.5 transition-colors cursor-pointer ${
+                    className={`p-3.5 transition-colors cursor-pointer group ${
                       isActive
                         ? 'bg-[#22211E] border-l-2 border-l-[#D97757]'
                         : 'hover:bg-[#1A1917]'
@@ -248,11 +250,13 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
                       <p className="text-xs text-[#A6A29A] line-clamp-2 leading-relaxed">
                         {item.summary}
                       </p>
+                    </button>
 
-                      <div className="pt-1 flex items-center justify-between gap-2">
-                        <span className="text-[10px] font-mono text-[#A6A29A]">
-                          {item.frameCount} {item.frameCount === 1 ? 'frame' : 'frames'}
-                        </span>
+                    <div className="pt-2 flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-mono text-[#A6A29A]">
+                        {item.frameCount} {item.frameCount === 1 ? 'frame' : 'frames'}
+                      </span>
+                      <div className="flex items-center gap-1.5">
                         <span
                           className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold ${
                             isActive
@@ -262,8 +266,23 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
                         >
                           {isActive ? 'Active Result' : 'View Search Result →'}
                         </span>
+                        {onDeleteHistoryItem && (
+                          <button
+                            type="button"
+                            data-testid={`history-delete-trace-btn-${itemIdx}`}
+                            aria-label={`Delete trace ${item.videoFilename}`}
+                            title="Delete this trace from history"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteHistoryItem(item.id);
+                            }}
+                            className="p-1 rounded bg-[#1A1917] hover:bg-rose-500/15 border border-[#312F2B] hover:border-rose-500/40 text-[#A6A29A] hover:text-rose-300 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )}
                       </div>
-                    </button>
+                    </div>
 
                     {item.topLinks.length > 0 && (
                       <div

@@ -662,19 +662,13 @@ export function upgradeResultImageToHighRes(
     }
   }
 
-  // If the target link is a Dailymotion video and the chosen thumbnail is low-res or missing, use Dailymotion's HD thumbnail
-  const dmId = extractDailymotionVideoId(link);
-  if (dmId && (!chosen || isLowResSerpThumbnail(chosen))) {
-    return `https://www.dailymotion.com/thumbnail/video/${dmId}`;
-  }
-
   return chosen || fallback;
 }
 
 const resolvedHighResOgImageCache = new Map<string, string>();
 
 /**
- * Fetches a high-resolution preview image (`og:image`, `twitter:image`, or oEmbed HD thumbnail)
+ * Fetches a high-resolution preview image (`og:image`, `twitter:image`, JSON-LD `thumbnailUrl`, `<video poster>`, or oEmbed HD thumbnail)
  * for non-YouTube result URLs when the search engine only returned a tiny 116x65 `encrypted-tbn`
  * or `data:image/` SERP thumbnail.
  */
@@ -686,16 +680,15 @@ export async function resolveHighResPreviewImageFromSourcePage(
   const targetUrl = String(rawTargetUrl || '').trim();
   if (!targetUrl || !targetUrl.startsWith('http')) return null;
 
+  // Skip Dailymotion URLs because dailymotion.com returns 403 Forbidden
+  if (/dailymotion\.com|dai\.ly/i.test(targetUrl)) {
+    return null;
+  }
+
   // Fast path 1: YouTube video
   const ytId = extractYouTubeVideoId(targetUrl) || extractYouTubeVideoId(existingThumb || '');
   if (ytId) {
     return `https://i.ytimg.com/vi/${ytId}/maxresdefault.jpg`;
-  }
-
-  // Fast path 2: Dailymotion video
-  const dmId = extractDailymotionVideoId(targetUrl);
-  if (dmId) {
-    return `https://www.dailymotion.com/thumbnail/video/${dmId}`;
   }
 
   // If existingThumb is already a real high-res image (not empty, not data:, not encrypted-tbn), upgrade and return it
@@ -713,7 +706,7 @@ export async function resolveHighResPreviewImageFromSourcePage(
     const parsedUrl = new URL(targetUrl);
     const host = parsedUrl.hostname.toLowerCase().replace(/^www\./, '');
 
-    // Fast path 3: Vimeo oEmbed HD thumbnail
+    // Fast path 2: Vimeo oEmbed HD thumbnail
     if (host === 'vimeo.com' || host.endsWith('.vimeo.com')) {
       const oembedUrl = `https://vimeo.com/api/oembed.json?url=${encodeURIComponent(targetUrl)}`;
       const resp = await fetchImpl(oembedUrl, {
@@ -733,7 +726,7 @@ export async function resolveHighResPreviewImageFromSourcePage(
       }
     }
 
-    // Fast path 4: TikTok oEmbed HD thumbnail
+    // Fast path 3: TikTok oEmbed HD thumbnail
     if (host === 'tiktok.com' || host.endsWith('.tiktok.com')) {
       const oembedUrl = `https://www.tiktok.com/oembed?url=${encodeURIComponent(targetUrl)}`;
       const resp = await fetchImpl(oembedUrl, {
@@ -749,16 +742,18 @@ export async function resolveHighResPreviewImageFromSourcePage(
       }
     }
 
-    // Fast path 5: Fetch HTML <head> for og:image / twitter:image
+    // Fast path 4: Fetch HTML <head> / initial body for og:image, twitter:image, itemprop="thumbnailUrl", JSON-LD thumbnailUrl, or video poster
     const htmlResp = await fetchImpl(targetUrl, {
       method: 'GET',
       headers: {
         'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        Accept: 'text/html,application/xhtml+xml',
-        Range: 'bytes=0-65535',
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+        Referer: `${parsedUrl.origin}/`,
+        Range: 'bytes=0-98304',
       },
-      signal: AbortSignal.timeout(2400),
+      signal: AbortSignal.timeout(2800),
     });
 
     if (!htmlResp.ok && htmlResp.status !== 206) {
@@ -772,28 +767,38 @@ export async function resolveHighResPreviewImageFromSourcePage(
       return null;
     }
 
-    const htmlSlice = (await htmlResp.text()).slice(0, 65535);
+    const htmlSlice = (await htmlResp.text()).slice(0, 98304);
     const metaPatterns = [
       /<meta[^>]+property=["']og:image:secure_url["'][^>]+content=["']([^"']+)["']/i,
       /<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image:secure_url["']/i,
+      /<meta[^>]+property=["']og:image:url["'][^>]+content=["']([^"']+)["']/i,
+      /<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image:url["']/i,
       /<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i,
       /<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i,
       /<meta[^>]+name=["']twitter:image:src["'][^>]+content=["']([^"']+)["']/i,
       /<meta[^>]+content=["']([^"']+)["'][^>]+name=["']twitter:image:src["']/i,
       /<meta[^>]+name=["']twitter:image["'][^>]+content=["']([^"']+)["']/i,
       /<meta[^>]+content=["']([^"']+)["'][^>]+name=["']twitter:image["']/i,
+      /<meta[^>]+itemprop=["']thumbnailUrl["'][^>]+content=["']([^"']+)["']/i,
+      /<meta[^>]+content=["']([^"']+)["'][^>]+itemprop=["']thumbnailUrl["']/i,
+      /<meta[^>]+itemprop=["']image["'][^>]+content=["']([^"']+)["']/i,
+      /<meta[^>]+content=["']([^"']+)["'][^>]+itemprop=["']image["']/i,
       /<link[^>]+rel=["']image_src["'][^>]+href=["']([^"']+)["']/i,
+      /<video[^>]+poster=["']([^"']+)["']/i,
+      /data-poster=["']([^"']+)["']/i,
+      /"thumbnailUrl"\s*:\s*"(https?:\\?\/\\?\/[^"]+)"/i,
     ];
 
     for (const regex of metaPatterns) {
       const m = htmlSlice.match(regex);
       if (m?.[1]) {
         const rawCandidate = m[1]
+          .replace(/\\\//g, '/')
           .replace(/&amp;/g, '&')
           .trim();
-        if (!rawCandidate) continue;
+        if (!rawCandidate || rawCandidate.startsWith('data:')) continue;
         const resolvedUrl = new URL(rawCandidate, targetUrl).toString();
-        if (resolvedUrl.startsWith('http')) {
+        if (resolvedUrl.startsWith('http') && !/dailymotion\.com|dai\.ly/i.test(resolvedUrl)) {
           const upgraded = upgradeResultImageToHighRes({
             link: targetUrl,
             primaryImage: resolvedUrl,
@@ -1383,16 +1388,39 @@ export async function proxyAndUpgradeRemoteImage(params: {
 
   let lastError = 'Failed to fetch image from upstream provider.';
   for (const candidateUrl of candidatesToTry) {
+    if (/dailymotion\.com|dai\.ly/i.test(candidateUrl)) {
+      continue;
+    }
     try {
-      const resp = await fetchFn(candidateUrl, {
+      let resp = await fetchFn(candidateUrl, {
         method: 'GET',
         headers: {
           'User-Agent':
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
           Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9',
         },
         signal: AbortSignal.timeout(10000),
       });
+
+      if ((resp.status === 403 || resp.status === 401) && (sourceUrl || candidateUrl)) {
+        try {
+          const refOrigin = new URL(sourceUrl || candidateUrl).origin;
+          resp = await fetchFn(candidateUrl, {
+            method: 'GET',
+            headers: {
+              'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+              Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+              'Accept-Language': 'en-US,en;q=0.9',
+              Referer: `${refOrigin}/`,
+            },
+            signal: AbortSignal.timeout(8000),
+          });
+        } catch {
+          // ignore referer retry error
+        }
+      }
 
       if (!resp.ok) {
         lastError = `Upstream returned HTTP ${resp.status}`;

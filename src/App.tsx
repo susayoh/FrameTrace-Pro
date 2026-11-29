@@ -966,16 +966,10 @@ export default function App() {
                   Array.isArray(item.topLinks)
               )
             : [];
-          if (validItems.length > 0) {
+          if (Array.isArray(parsed)) {
             const defaultSampleItem = buildDefaultSampleHistoryItem();
             const defaultArchivedItem = buildArchivedSecondaryTrace();
-            const hasSecondArchive = validItems.some(
-              (it) => it.id !== 'sample_trace_marvel_doomsday'
-            );
-            const rawItems = hasSecondArchive
-              ? validItems
-              : [...validItems, defaultArchivedItem];
-            const enrichedItems: SearchHistoryItem[] = rawItems.map((it: SearchHistoryItem): SearchHistoryItem => {
+            const enrichedItems: SearchHistoryItem[] = validItems.map((it: SearchHistoryItem): SearchHistoryItem => {
               if (it.id === 'sample_trace_marvel_doomsday') {
                 return {
                   ...defaultSampleItem,
@@ -3772,12 +3766,26 @@ export default function App() {
           isCollapsed={isSidebarCollapsed}
           onToggleCollapse={() => setIsSidebarCollapsed((prev) => !prev)}
           onSelectHistoryItem={handleSelectHistoryItem}
+          onDeleteHistoryItem={(idToDelete) => {
+            setHistory((prev) => {
+              const next = prev.filter((item) => item.id !== idToDelete);
+              if (activeHistoryId === idToDelete) {
+                setActiveHistoryId(next[0]?.id || null);
+              }
+              try {
+                localStorage.setItem(LOCAL_STORAGE_HISTORY_KEY, JSON.stringify(next));
+              } catch {
+                // ignore storage errors
+              }
+              return next;
+            });
+          }}
           onClearHistory={() => {
             setHistory([]);
             setActiveHistoryId(null);
             setRestoredHistoryNotice(null);
             try {
-              localStorage.removeItem(LOCAL_STORAGE_HISTORY_KEY);
+              localStorage.setItem(LOCAL_STORAGE_HISTORY_KEY, JSON.stringify([]));
             } catch {
               // ignore
             }

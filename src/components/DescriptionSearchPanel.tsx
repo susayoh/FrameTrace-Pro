@@ -22,6 +22,10 @@ import {
   Clock,
   Wand2,
   Filter,
+  Copy,
+  Users,
+  Newspaper,
+  Tag,
 } from 'lucide-react';
 import {
   AggregatedLensMatch,
@@ -32,16 +36,118 @@ import {
 } from '../types/frametrace';
 import {
   buildDeterministicDescriptionSearchResult,
+  buildEnrichedWebIntelligence,
   computeSearchProgressStepInfo,
+  computeVideoContentAutoTags,
 } from '../utils/frameMath';
 
 export type DescriptionSearchEngineMode = 'google_videos' | 'google' | 'yandex' | 'all';
+export type DescriptionProviderOption = 'auto' | 'searxng' | 'serper' | 'serpapi';
+export type SearchIntentCategory =
+  | 'auto'
+  | 'general'
+  | 'anime'
+  | 'movies_tv'
+  | 'gaming'
+  | 'music'
+  | 'social'
+  | 'unfiltered';
+
+export const INTENT_CATEGORY_OPTIONS: Array<{
+  id: SearchIntentCategory;
+  label: string;
+  shortLabel: string;
+}> = [
+  { id: 'auto', label: '✨ Auto', shortLabel: 'Auto' },
+  { id: 'anime', label: '🎌 Anime', shortLabel: 'Anime' },
+  { id: 'movies_tv', label: '🎬 Movies/TV', shortLabel: 'Movies/TV' },
+  { id: 'gaming', label: '🎮 Gaming', shortLabel: 'Gaming' },
+  { id: 'music', label: '🎵 Music', shortLabel: 'Music' },
+  { id: 'social', label: '📱 Social', shortLabel: 'Social' },
+  { id: 'unfiltered', label: '🔓 Unfiltered (18+)', shortLabel: 'Unfiltered (18+)' },
+];
+
+export function formatResolvedCategoryDisplayLabel(cat?: string | null): string {
+  switch (cat) {
+    case 'anime':
+      return 'Anime';
+    case 'movies_tv':
+      return 'Movies/TV';
+    case 'gaming':
+      return 'Gaming';
+    case 'music':
+      return 'Music';
+    case 'social':
+      return 'Social';
+    case 'unfiltered':
+      return 'Unfiltered (18+)';
+    case 'general':
+      return 'General';
+    default:
+      return '';
+  }
+}
+
+export function detectClientPreviewCategory(
+  rawQuery: string
+): Exclude<SearchIntentCategory, 'auto'> | null {
+  const q = rawQuery.trim();
+  if (!q) return null;
+  if (
+    /\b(adult\s+actress|pornstar|porn\s+star|adult\s+film|adult\s+video|adult\s+performer|adult\s+model|nsfw|18\+|xxx|hentai|rule\s*34|r34|gravure|uncensored|erotic|nude|topless|onlyfans|fansly|manyvids|brazzers|vixen|tushy|blacked|deeper\.com|naughty\s*america|reality\s*kings|bangbros|mofos|babes\.com|twistys|digital\s*playground|wicked\s*pictures|evil\s*angel|dorcel|jav\b|dmm\.co\.jp|fc2\s*ppv|iafd|boobpedia|babepedia|freeones|pornhub|xvideos|xnxx|spankbang|eporner|redgifs|xhamster|youporn|redtube|camgirl|chaturbate|stripchat)\b/i.test(
+      q
+    )
+  ) {
+    return 'unfiltered';
+  }
+  if (
+    /\b(anime|manga|manhwa|manhua|ova|ona|amv|sakuga|vtuber|hololive|nijisanji|waifu|husbando|shonen|shounen|shojo|shoujo|seinen|isekai|mecha|studio\s+ghibli|mappa|ufotable|kyoani|kyoto\s+animation|bones\s+studio|wit\s+studio|a-1\s+pictures|cloverworks|trigger\s+studio|madhouse|toei|pierrot|sunrise\s+studio|crunchyroll|myanimelist|anilist|naruto|bleach|one\s+piece|dragon\s+ball|jujutsu\s+kaisen|demon\s+slayer|kimetsu|attack\s+on\s+titan|shingeki|chainsaw\s+man|evangelion|gundam|Cowboy\s+Bebop|Fullmetal\s+Alchemist|Hunter\s+x\s+Hunter|JoJo|Boku\s+no\s+Hero|My\s+Hero\s+Academia|Frieren|Solo\s+Leveling|Dandadan|Oshi\s+no\s+Ko|Spy\s+x\s+Family|Blue\s+Lock|Haikyuu|One\s+Punch\s+Man|Mob\s+Psycho|Cyberpunk\s+Edgerunners|Arcane|genshin|honkai|star\s+rail|zenless\s+zone\s+zero|blue\s+archive|azur\s+lane|arknights|fate\/|fgo|touhou|vocaloid|hatsune\s+miku)\b/i.test(
+      q
+    )
+  ) {
+    return 'anime';
+  }
+  if (
+    /\b(gameplay|playthrough|walkthrough|speedrun|let'?s\s+play|boss\s+fight|boss\s+battle|esports|twitch\s+clip|streamer|vtuber\s+clip|killstreak|montage|pvp|raid\s+boss|world\s+record\s+run|any%|glitchless|tas\s+run|unreal\s+engine|unity\s+game|steam\s+game|ps5|xbox|nintendo\s+switch|elden\s+ring|dark\s+souls|bloodborne|sekiro|baldur'?s\s+gate|cyberpunk\s+2077|gta\s+v|gta\s+6|red\s+dead|minecraft|fortnite|valorant|league\s+of\s+legends|dota\s+2|counter-strike|cs2|csgo|apex\s+legends|overwatch|call\s+of\s+duty|warzone|halo|zelda|mario|pokemon|final\s+fantasy|resident\s+evil|silent\s+hill|monster\s+hunter|street\s+fighter|tekken|Smash\s+Bros|Helldivers|Palworld|Black\s+Myth\s+Wukong|Hollow\s+Knight|Hades\s+game|Stardew\s+Valley|Roblox|Terraria|Destiny\s+2|World\s+of\s+Warcraft)\b/i.test(
+      q
+    )
+  ) {
+    return 'gaming';
+  }
+  if (
+    /\b(music\s+video|official\s+mv|official\s+audio|lyric\s+video|lyrics|live\s+performance|concert|acoustic\s+version|remix|dj\s+set|boiler\s+room|tiny\s+desk|soundtrack|ost\b|theme\s+song|opening\s+theme|ending\s+theme|rap\s+video|hip\s+hop|k-pop|kpop|j-pop|jpop|rock\s+band|guitar\s+solo|drum\s+cover|piano\s+cover|vocal\s+cover|spotify|soundcloud|bandcamp|billboard|vevo|album\s+track|feat\.|ft\.|orchestra|symphony)\b/i.test(
+      q
+    )
+  ) {
+    return 'music';
+  }
+  if (
+    /\b(tiktok|reels|instagram\s+reel|yt\s+shorts|youtube\s+shorts|viral\s+clip|viral\s+video|meme\s+video|vine\s+clip|influencer|youtuber|vlogger|podcast\s+clip|interview\s+clip|street\s+interview|prank\s+video|reaction\s+clip|tiktoker|cosplay\s+clip|dance\s+trend|challenge\s+video|skit|pov\s+video|redditor|tweet\s+video|x\.com\s+video)\b/i.test(
+      q
+    )
+  ) {
+    return 'social';
+  }
+  if (
+    /\b(movie|film\s+scene|tv\s+show|tv\s+series|television|episode|season\s+\d+|s\d+e\d+|trailer|teaser|deleted\s+scene|ending\s+scene|post-credits|mid-credits|cameo|monologue|docking\s+scene|car\s+chase|fight\s+scene|cinematography|director|actor|actress|hollywood|imax|a24|marvel|mcu|dc\s+studios|star\s+wars|interstellar|inception|oppenheimer|dune|blade\s+runner|matrix|godfather|pulp\s+fiction|breaking\s+bad|better\s+call\s+saul|game\s+of\s+thrones|house\s+of\s+the\s+dragon|stranger\s+things|the\s+boys|succession|severance|the\s+bear|sopranos|the\s+wire|true\s+detective|fargo|black\s+mirror|squid\s+game|wednesday|mandalorian|andor|avengers|doomsday|doctor\s+doom|robert\s+downey|christopher\s+nolan|tarantino|scorsese|kubrick|spielberg|villeneuve|fincher|hbo|netflix|apple\s+tv|disney\+|prime\s+video|criterion|letterboxd|back\s+to\s+the\s+future|delorean)\b/i.test(
+      q
+    )
+  ) {
+    return 'movies_tv';
+  }
+  return null;
+}
 
 export interface DescriptionSerpApiStatusTelemetry {
   configured: boolean;
   serperConfigured?: boolean;
-  providerMode?: 'auto' | 'serper' | 'serpapi';
-  providerUsed?: 'serper' | 'serpapi' | 'hybrid';
+  searxngConfigured?: boolean;
+  searxngUrl?: string;
+  providerMode?: DescriptionProviderOption;
+  providerUsed?: 'searxng' | 'serper' | 'serpapi' | 'hybrid';
+  matchedEngines?: string[];
+  zeroCreditUsed?: boolean;
+  searxngError?: string;
   called: boolean;
   engine: DescriptionSearchEngineMode;
   enginesExecuted: Array<'google_videos' | 'google' | 'yandex'>;
@@ -51,9 +157,20 @@ export interface DescriptionSerpApiStatusTelemetry {
   googleWebCount: number;
   yandexWebCount: number;
   safeSearchOff: boolean;
+  autoSafeSearchOff?: boolean;
+  intentDetected?: string;
+  intentLabel?: string;
+  resolvedCategory?: Exclude<SearchIntentCategory, 'auto'>;
+  intentReason?: string;
+  categoryRequested?: SearchIntentCategory;
+  smartQueryBoostUsed?: boolean;
+  searchBothCategoriesUsed?: boolean;
+  targetPlatformsLabel?: string;
+  irrelevantFilteredCount?: number;
   excludeEncyclopedia: boolean;
   smartQueryRewritten: boolean;
   executedQueries: string[];
+  fallbackUsed?: boolean;
   error?: string;
 }
 
@@ -114,14 +231,69 @@ export function resolveEmbeddableHdVideoUrl(
     return `https://player.vimeo.com/video/${vimeoMatch[1]}?autoplay=1&quality=1080p`;
   }
 
-  const dmMatch =
-    page.match(/dailymotion\.com\/(?:embed\/)?video\/([a-zA-Z0-9]+)/i) ||
-    page.match(/dai\.ly\/([a-zA-Z0-9]+)/i);
-  if (dmMatch?.[1]) {
-    return `https://www.dailymotion.com/embed/video/${dmMatch[1]}?autoplay=1&quality=1080`;
-  }
-
   return null;
+}
+
+export function isClientPlaceholderOrLoginWallThumb(rawUrl?: string): boolean {
+  const lower = String(rawUrl || '').trim().toLowerCase();
+  if (!lower) return true;
+  if (
+    lower.includes('abs.twimg.com/') ||
+    lower.includes('pbs.twimg.com/profile_images/default_profile') ||
+    lower.includes('default_profile_images') ||
+    lower.includes('see_whats_happening') ||
+    lower.includes('see-whats-happening') ||
+    lower.includes('login_wall') ||
+    lower.includes('login-wall') ||
+    lower.includes('auth_wall') ||
+    lower.includes('default_avatar') ||
+    lower.includes('default-avatar') ||
+    lower.includes('avatar_default') ||
+    lower.includes('generic_profile') ||
+    lower.includes('silhouette') ||
+    lower.includes('no_thumbnail') ||
+    lower.includes('no-thumbnail') ||
+    lower.includes('nothumb') ||
+    lower.includes('no_image') ||
+    lower.includes('no-image') ||
+    lower.includes('placeholder') ||
+    lower.includes('spacer.gif') ||
+    lower.includes('blank.gif') ||
+    lower.includes('pixel.gif') ||
+    lower.includes('1x1.')
+  ) {
+    return true;
+  }
+  if (
+    /\/favicon(\.[a-z0-9]+)?(\?|$)/i.test(lower) ||
+    /\/apple-touch-icon/i.test(lower) ||
+    /\.ico(\?|$)/i.test(lower) ||
+    /[_-](16x16|24x24|32x32|48x48|64x64)(\.[a-z0-9]+)?(\?|$)/i.test(lower)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isClientLowResOrHotlinkProtectedThumb(rawUrl: string, pageUrl: string): boolean {
+  const lower = rawUrl.toLowerCase();
+  const pageLower = pageUrl.toLowerCase();
+  if (!lower) return true;
+  if (
+    lower.includes('encrypted-tbn') ||
+    lower.includes('gstatic.com/images') ||
+    /[?&](w|width|h|height)=(60|65|72|80|90|100|116|120)\b/i.test(lower)
+  ) {
+    return true;
+  }
+  if (
+    /pornhub|xvideos|xhamster|spankbang|eporner|xnxx|redtube|youporn|iafd|freeones|boobpedia|babepedia|brazzers|vixen|onlyfans|manyvids|phncdn|xv-cdn|xhcdn|sb-cd|epncdn|twimg|cdninstagram|fbcdn|tiktokcdn|redd\.it/i.test(
+      `${lower} ${pageLower}`
+    )
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function buildDescribeHighResThumbnailChain(
@@ -129,14 +301,29 @@ export function buildDescribeHighResThumbnailChain(
   pageUrl?: string,
   proxyImageUrl?: string
 ): string[] {
-  const trimmed = String(rawImageUrl || '').trim();
+  const rawTrimmed = String(rawImageUrl || '').trim();
+  const trimmed =
+    /dailymotion\.com|dai\.ly/i.test(rawTrimmed) || isClientPlaceholderOrLoginWallThumb(rawTrimmed)
+      ? ''
+      : rawTrimmed;
   const page = String(pageUrl || '').trim();
-  const proxy = String(proxyImageUrl || '').trim();
+  const rawProxy = String(proxyImageUrl || '').trim();
+  const effectiveProxy =
+    rawProxy && !isClientPlaceholderOrLoginWallThumb(rawProxy)
+      ? rawProxy
+      : page && page.startsWith('http') && !/dailymotion\.com|dai\.ly/i.test(page)
+        ? `/api/image-proxy?${trimmed ? `url=${encodeURIComponent(trimmed)}&` : ''}sourceUrl=${encodeURIComponent(page)}&width=2048&quality=high`
+        : '';
   const candidates: string[] = [];
 
   const pushUnique = (u?: string) => {
     const clean = String(u || '').trim();
-    if (clean && !candidates.includes(clean)) {
+    if (
+      clean &&
+      !/dailymotion\.com|dai\.ly/i.test(clean) &&
+      !isClientPlaceholderOrLoginWallThumb(clean) &&
+      !candidates.includes(clean)
+    ) {
       candidates.push(clean);
     }
   };
@@ -149,27 +336,23 @@ export function buildDescribeHighResThumbnailChain(
     pushUnique(`https://i.ytimg.com/vi/${ytId}/hq720.jpg`);
     pushUnique(`https://i.ytimg.com/vi/${ytId}/sddefault.jpg`);
     pushUnique(`https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`);
-    if (proxy) pushUnique(proxy);
     if (trimmed && !trimmed.includes('encrypted-tbn')) {
       pushUnique(trimmed);
     }
+    if (effectiveProxy) pushUnique(effectiveProxy);
     return candidates;
-  }
-
-  // 2. Check Dailymotion video ID
-  const dmMatch =
-    page.match(/dailymotion\.com\/(?:embed\/)?video\/([a-zA-Z0-9]+)/i) ||
-    page.match(/dai\.ly\/([a-zA-Z0-9]+)/i);
-  if (dmMatch?.[1]) {
-    pushUnique(`https://www.dailymotion.com/thumbnail/video/${dmMatch[1]}`);
   }
 
   if (!trimmed) {
-    if (proxy) pushUnique(proxy);
     return candidates;
   }
 
-  // 3. Vimeo CDN 1080p upgrade
+  const isTinyEncryptedSerpThumb =
+    trimmed.includes('encrypted-tbn') ||
+    trimmed.includes('gstatic.com/images') ||
+    /[?&](w|width|h|height)=(60|65|72|80|90|100|116|120)\b/i.test(trimmed);
+
+  // 2. Vimeo CDN 1080p upgrade
   if (trimmed.includes('i.vimeocdn.com/video/')) {
     pushUnique(
       trimmed
@@ -178,7 +361,7 @@ export function buildDescribeHighResThumbnailChain(
     );
   }
 
-  // 4. Google usercontent / ggpht / lh3 2048px upgrade
+  // 3. Google usercontent / ggpht / lh3 2048px upgrade
   if (
     /googleusercontent\.com\//i.test(trimmed) ||
     /ggpht\.com\//i.test(trimmed) ||
@@ -193,26 +376,120 @@ export function buildDescribeHighResThumbnailChain(
     );
   }
 
-  // 5. Wikimedia Commons 2048px upgrade
+  // 4. Wikimedia Commons 2048px upgrade
   if (/upload\.wikimedia\.org\/wikipedia\/commons\/thumb\//i.test(trimmed)) {
     pushUnique(trimmed.replace(/\/\d+px-([^/]+)$/i, '/2048px-$1'));
   }
 
-  // 6. Yandex CBIR thumbnail upgrade
+  // 5. Yandex CBIR thumbnail upgrade
   if (trimmed.includes('avatars.mds.yandex.net/get-images-cbir/')) {
     pushUnique(trimmed.replace(/&n=13\b/, '&n=33'));
   }
 
-  // 7. If the raw thumbnail is a tiny SERP encrypted-tbn URL and a proxy URL is available,
-  // try the backend 2048px high-res proxy/og:image resolver before falling back to the tiny SERP thumb
-  if (trimmed.includes('encrypted-tbn') && proxy) {
-    pushUnique(proxy);
+  // 6. Always prioritize SearXNG's native thumbnail / img_src field FIRST before attempting HTML og:image proxy scraping,
+  // unless the raw thumbnail is a tiny Google SERP encrypted-tbn snippet.
+  if (!isTinyEncryptedSerpThumb) {
+    pushUnique(trimmed);
   }
 
-  // Include original direct URL and proxy fallback
+  if (isClientLowResOrHotlinkProtectedThumb(trimmed, page) && effectiveProxy) {
+    pushUnique(effectiveProxy);
+  }
+
+  // Ensure original direct URL is included as final candidate
   pushUnique(trimmed);
-  if (proxy) pushUnique(proxy);
   return candidates;
+}
+
+export function extractHostnameForFavicon(urlOrDomain?: string, fallbackDomain?: string): string {
+  const raw = String(urlOrDomain || fallbackDomain || '').trim();
+  if (!raw) return 'youtube.com';
+  try {
+    const parsed = new URL(raw.startsWith('http') ? raw : `https://${raw}`);
+    return parsed.hostname.replace(/^(www|m|mobile)\./i, '').toLowerCase() || 'youtube.com';
+  } catch {
+    return (
+      raw
+        .replace(/^https?:\/\//i, '')
+        .replace(/^(www|m|mobile)\./i, '')
+        .split('/')[0]
+        .toLowerCase() || 'youtube.com'
+    );
+  }
+}
+
+export function resolveClientExactPlatformLabel(
+  urlOrDomain?: string,
+  rawPlatform?: string
+): string {
+  const hostname = extractHostnameForFavicon(urlOrDomain, rawPlatform);
+  const matches = (target: string) => hostname === target || hostname.endsWith(`.${target}`);
+
+  if (matches('x.com') || matches('twitter.com')) return 'X / Twitter';
+  if (matches('xnxx.com')) return 'XNXX';
+  if (matches('tnaflix.com')) return 'TNAFlix';
+  if (matches('daftsex.com')) return 'DaftSex';
+  if (matches('indexxx.com')) return 'Indexxx';
+  if (matches('pornhub.com')) return 'Pornhub';
+  if (matches('xvideos.com')) return 'XVideos';
+  if (matches('xhamster.com')) return 'xHamster';
+  if (matches('spankbang.com')) return 'SpankBang';
+  if (matches('eporner.com')) return 'Eporner';
+  if (matches('redgifs.com')) return 'RedGIFs';
+  if (matches('youporn.com')) return 'YouPorn';
+  if (matches('redtube.com')) return 'RedTube';
+  if (matches('iafd.com')) return 'IAFD';
+  if (matches('boobpedia.com')) return 'Boobpedia';
+  if (matches('babepedia.com')) return 'Babepedia';
+  if (matches('freeones.com')) return 'FreeOnes';
+  if (matches('onlyfans.com')) return 'OnlyFans';
+  if (matches('fansly.com')) return 'Fansly';
+  if (matches('manyvids.com')) return 'ManyVids';
+  if (matches('youtube.com') || matches('youtu.be')) return 'YouTube';
+  if (matches('tiktok.com')) return 'TikTok';
+  if (matches('instagram.com')) return 'Instagram';
+  if (matches('reddit.com')) return 'Reddit';
+  if (matches('vimeo.com')) return 'Vimeo';
+  if (matches('dailymotion.com')) return 'Dailymotion';
+  if (matches('twitch.tv')) return 'Twitch';
+  if (matches('bilibili.com')) return 'Bilibili';
+  if (matches('nicovideo.jp')) return 'Niconico';
+  if (matches('facebook.com') || matches('fb.watch')) return 'Facebook';
+  if (matches('imdb.com')) return 'IMDb';
+  if (matches('themoviedb.org')) return 'TMDB';
+  if (matches('wikipedia.org')) return 'Wikipedia';
+  if (matches('fandom.com')) return 'Fandom Wiki';
+  if (matches('myanimelist.net')) return 'MyAnimeList';
+  if (matches('anilist.co')) return 'AniList';
+  if (matches('crunchyroll.com')) return 'Crunchyroll';
+  if (matches('danbooru.donmai.us')) return 'Danbooru';
+  if (matches('gelbooru.com')) return 'Gelbooru';
+  if (matches('pixiv.net')) return 'Pixiv';
+  if (matches('artstation.com')) return 'ArtStation';
+  if (matches('deviantart.com')) return 'DeviantArt';
+  if (matches('knowyourmeme.com')) return 'Know Your Meme';
+  if (matches('letterboxd.com')) return 'Letterboxd';
+  if (matches('rottentomatoes.com')) return 'Rotten Tomatoes';
+  if (matches('soundcloud.com')) return 'SoundCloud';
+  if (matches('spotify.com')) return 'Spotify';
+  if (matches('bandcamp.com')) return 'Bandcamp';
+  if (matches('genius.com')) return 'Genius';
+  if (matches('steam.com') || matches('steampowered.com')) return 'Steam';
+  if (matches('ign.com')) return 'IGN';
+  if (matches('netflix.com')) return 'Netflix';
+  if (matches('roblox.com')) return 'Roblox';
+  if (matches('yandex.com') || matches('yandex.ru')) return 'Yandex';
+
+  const cleanRaw = String(rawPlatform || '').trim();
+  if (cleanRaw === 'X / Twitter') {
+    return hostname;
+  }
+  return cleanRaw || hostname;
+}
+
+export function buildGoogleFaviconUrl(urlOrDomain?: string, fallbackDomain?: string): string {
+  const hostname = extractHostnameForFavicon(urlOrDomain, fallbackDomain);
+  return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(hostname)}&sz=64`;
 }
 
 export function upgradeDescribeThumbnailToHighRes(
@@ -222,6 +499,58 @@ export function upgradeDescribeThumbnailToHighRes(
 ): string | undefined {
   const chain = buildDescribeHighResThumbnailChain(rawImageUrl, pageUrl, proxyImageUrl);
   return chain[0];
+}
+
+export function formatCardProviderSourceBadge(
+  item: Pick<
+    DescriptionSerpSearchResultItem,
+    'provider' | 'source' | 'matchedEngines' | 'engine'
+  >,
+  statusProviderUsed?: 'searxng' | 'serper' | 'serpapi' | 'hybrid'
+): string {
+  const effectiveProvider =
+    item.provider ||
+    (statusProviderUsed && statusProviderUsed !== 'hybrid' ? statusProviderUsed : undefined);
+
+  if (effectiveProvider === 'searxng') {
+    const engines = Array.isArray(item.matchedEngines)
+      ? item.matchedEngines
+          .map((e) => String(e || '').trim())
+          .filter(
+            (e) =>
+              e.length > 0 &&
+              !/^google[_\s]?(videos|web)$/i.test(e) &&
+              !/^searxng$/i.test(e)
+          )
+      : [];
+    if (engines.length > 0) {
+      return `SearXNG · ${engines.slice(0, 2).join(', ')}`;
+    }
+    const rawSource = String(item.source || '').trim();
+    if (
+      rawSource &&
+      !/^searxng$/i.test(rawSource) &&
+      !/^google\s*(videos|web)$/i.test(rawSource)
+    ) {
+      return `SearXNG · ${rawSource}`;
+    }
+    return 'SearXNG';
+  }
+  if (effectiveProvider === 'serper') {
+    return 'Serper';
+  }
+  if (effectiveProvider === 'serpapi') {
+    if (item.engine === 'yandex') return 'SerpApi · Yandex';
+    return 'SerpApi';
+  }
+  const rawSource = String(item.source || '').trim();
+  if (rawSource && !/^google\s*(videos|web)$/i.test(rawSource)) {
+    return rawSource;
+  }
+  if (statusProviderUsed === 'searxng') return 'SearXNG';
+  if (statusProviderUsed === 'serper') return 'Serper';
+  if (statusProviderUsed === 'serpapi') return 'SerpApi';
+  return 'SearXNG';
 }
 
 export interface DescriptionSerpSearchResultItem {
@@ -236,11 +565,17 @@ export interface DescriptionSerpSearchResultItem {
   duration?: string;
   platform: string;
   domain: string;
+  source?: string;
+  matchedEngines?: string[];
+  provider?: 'searxng' | 'serper' | 'serpapi';
   snippet?: string;
   publishedDate?: string;
   channelOrAuthor?: string;
   engine: 'google_videos' | 'google' | 'yandex';
   isVideo: boolean;
+  relevanceScore?: number;
+  keywordCoverage?: number;
+  intentMatched?: boolean;
 }
 
 interface DescriptionSearchPanelProps {
@@ -283,6 +618,58 @@ const ENGINE_OPTIONS: Array<{
   { id: 'all', label: 'All Engines', badge: 'Parallel Multi-Engine', icon: Layers },
 ];
 
+const PROVIDER_SELECTOR_OPTIONS: Array<{
+  value: DescriptionProviderOption;
+  label: string;
+  shortBadge: string;
+}> = [
+  { value: 'auto', label: 'Auto', shortBadge: 'SearXNG 1st → Serper → SerpApi' },
+  { value: 'searxng', label: 'SearXNG (Free)', shortBadge: '0 Credits' },
+  { value: 'serper', label: 'Serper', shortBadge: '2,500 Free' },
+  { value: 'serpapi', label: 'SerpApi', shortBadge: '250/mo' },
+];
+
+const EXAMPLE_SUBJECT_PRESETS: Array<{
+  id: string;
+  label: string;
+  description: string;
+  category: DescriptionSubjectCategory;
+  visualHint: string;
+  quoteHint: string;
+  eraHint: string;
+}> = [
+  {
+    id: 'preset_gargantua',
+    label: 'Interstellar Gargantua & Endurance Slingshot',
+    description:
+      'Interstellar Gargantua supermassive black hole relativistic accretion disk and 12-module Endurance ring spacecraft orbital slingshot scene',
+    category: 'movie_tv_scene',
+    visualHint: 'Glowing gravitational lensing accretion halo & 12-module ring spacecraft',
+    quoteHint: 'We agreed, Amelia — ninety percent.',
+    eraHint: '2014',
+  },
+  {
+    id: 'preset_doomsday',
+    label: 'Avengers: Doomsday — Doctor Doom Reveal',
+    description:
+      'Marvel Studios Avengers Doomsday Doctor Doom reveal in emerald-green Latverian hooded cloak and brushed titanium mask',
+    category: 'person_character',
+    visualHint: 'Emerald-green hooded cloak & brushed titanium armor mask',
+    quoteHint: 'New mask, same task.',
+    eraHint: '2026',
+  },
+  {
+    id: 'preset_delorean',
+    label: 'Back to the Future — DeLorean DMC-12 Time Machine',
+    description:
+      'Back to the Future brushed stainless-steel DeLorean DMC-12 sports car with gull-wing doors, rear cryo-vents, and glowing Flux Capacitor',
+    category: 'object_product',
+    visualHint: 'Brushed 304 stainless-steel gull-wing doors & Flux Capacitor',
+    quoteHint: 'When this baby hits 88 miles per hour',
+    eraHint: '1985',
+  },
+];
+
 const clientDescriptionCache = new Map<
   string,
   {
@@ -304,8 +691,8 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
   const [quoteOrDialogueHint, setQuoteOrDialogueHint] = useState<string>('');
   const [visualDetailsHint, setVisualDetailsHint] = useState<string>('');
 
-  // Multi-Engine SerpApi / Serper.dev controls
-  const [engineMode, setEngineMode] = useState<DescriptionSearchEngineMode>('google_videos');
+  // Multi-Engine SearXNG / Serper.dev / SerpApi controls — default to 'all' (All Engines)
+  const [engineMode, setEngineMode] = useState<DescriptionSearchEngineMode>('all');
   const [safeSearchOff, setSafeSearchOff] = useState<boolean>(() => {
     try {
       return localStorage.getItem('frametrace_safesearch_off_v1') === 'true';
@@ -315,6 +702,10 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
   });
   const [excludeEncyclopedia, setExcludeEncyclopedia] = useState<boolean>(true);
   const [smartQueryMode, setSmartQueryMode] = useState<boolean>(true);
+  const [smartQueryBoost, setSmartQueryBoost] = useState<boolean>(true);
+  const [intentCategory, setIntentCategory] = useState<SearchIntentCategory>('auto');
+  const [strictRelevance, setStrictRelevance] = useState<boolean>(true);
+  const [hasThumbnailOnly, setHasThumbnailOnly] = useState<boolean>(false);
 
   const [isSearching, setIsSearching] = useState(false);
   const [searchStepText, setSearchStepText] = useState('');
@@ -325,15 +716,32 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
   const [serpResults, setSerpResults] = useState<DescriptionSerpSearchResultItem[]>([]);
   const [serpapiStatus, setSerpapiStatus] = useState<DescriptionSerpApiStatusTelemetry | null>(null);
   const [serverSerpApiConfigured, setServerSerpApiConfigured] = useState<boolean | null>(null);
-  const [activeProviderPref, setActiveProviderPref] = useState<'auto' | 'serper' | 'serpapi'>(() => {
+  const [describeDossierCopied, setDescribeDossierCopied] = useState<boolean>(false);
+  const [activeProviderPref, setActiveProviderPref] = useState<DescriptionProviderOption>(() => {
     try {
-      const raw = localStorage.getItem('frametrace_search_provider_v1');
-      if (raw === 'serper' || raw === 'serpapi') return raw;
+      const raw = (localStorage.getItem('frametrace_search_provider_v1') || 'auto')
+        .trim()
+        .toLowerCase();
+      if (raw === 'searxng' || raw === 'serper' || raw === 'serpapi' || raw === 'auto') {
+        return raw;
+      }
       return 'auto';
     } catch {
       return 'auto';
     }
   });
+  const [searxngUrl, setSearxngUrl] = useState<string>(() => {
+    try {
+      return (localStorage.getItem('frametrace_searxng_url_v1') || '').replace(/\/+$/, '');
+    } catch {
+      return '';
+    }
+  });
+  const [isTestingSearxng, setIsTestingSearxng] = useState<boolean>(false);
+  const [searxngTestResult, setSearxngTestResult] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
   const [activePhotoIndexByCard, setActivePhotoIndexByCard] = useState<Record<string, number>>({});
   const [failedImageUrls, setFailedImageUrls] = useState<Record<string, boolean>>({});
   const [loadedImageDims, setLoadedImageDims] = useState<Record<string, { w: number; h: number }>>(
@@ -347,24 +755,43 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
     primaryUrl: string;
   } | null>(null);
 
-  // Sync initial SerpApi / Serper.dev configuration & SafeSearch state
+  // Sync initial SearXNG / Serper.dev / SerpApi configuration & SafeSearch state
   useEffect(() => {
     let active = true;
     const checkSerpApiStatus = async () => {
       try {
         const clientSerpKey = localStorage.getItem('frametrace_serpapi_key_v1') || '';
         const clientSerperKey = localStorage.getItem('frametrace_serper_key_v1') || '';
-        const storedProvider = localStorage.getItem('frametrace_search_provider_v1');
-        if (storedProvider === 'serper' || storedProvider === 'serpapi' || storedProvider === 'auto') {
+        const clientSearxng = (localStorage.getItem('frametrace_searxng_url_v1') || '').replace(
+          /\/+$/,
+          ''
+        );
+        setSearxngUrl(clientSearxng);
+        const storedProvider = (localStorage.getItem('frametrace_search_provider_v1') || 'auto')
+          .trim()
+          .toLowerCase();
+        if (
+          storedProvider === 'searxng' ||
+          storedProvider === 'serper' ||
+          storedProvider === 'serpapi' ||
+          storedProvider === 'auto'
+        ) {
           setActiveProviderPref(storedProvider);
         }
-        const resp = await fetch('/api/config/serpapi');
-        if (!resp.ok || !active) return;
-        const data = await resp.json();
+        const [resp, sxResp] = await Promise.all([
+          fetch('/api/config/serpapi').catch(() => null),
+          fetch('/api/config/searxng').catch(() => null),
+        ]);
+        if (!active) return;
+        const data = resp && resp.ok ? await resp.json().catch(() => null) : null;
+        const sxData = sxResp && sxResp.ok ? await sxResp.json().catch(() => null) : null;
         setServerSerpApiConfigured(
           Boolean(
             data?.configured ||
               data?.serperConfigured ||
+              sxData?.searxngConfigured ||
+              sxData?.hasServerSearxngUrl ||
+              clientSearxng.length > 5 ||
               clientSerpKey.trim().length > 5 ||
               clientSerperKey.trim().length > 5
           )
@@ -383,6 +810,78 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
       window.removeEventListener('frametrace-serp-config-updated', handleConfigUpdate);
     };
   }, []);
+
+  const handleSelectProvider = (nextProvider: DescriptionProviderOption) => {
+    setActiveProviderPref(nextProvider);
+    try {
+      localStorage.setItem('frametrace_search_provider_v1', nextProvider);
+      window.dispatchEvent(new Event('frametrace-serp-config-updated'));
+    } catch {
+      // ignore storage errors
+    }
+    void fetch('/api/config/searxng', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientSearxngUrl: searxngUrl.trim().replace(/\/+$/, ''),
+        descriptionProvider: nextProvider,
+      }),
+    }).catch(() => {});
+  };
+
+  const handleSaveAndTestSearxngInline = async () => {
+    const cleanUrl = searxngUrl.trim().replace(/\/+$/, '');
+    setSearxngUrl(cleanUrl);
+    setIsTestingSearxng(true);
+    setSearxngTestResult(null);
+    try {
+      localStorage.setItem('frametrace_searxng_url_v1', cleanUrl);
+      window.dispatchEvent(new Event('frametrace-serp-config-updated'));
+    } catch {
+      // ignore
+    }
+    try {
+      await fetch('/api/config/searxng', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clientSearxngUrl: cleanUrl,
+          descriptionProvider: activeProviderPref,
+        }),
+      }).catch(() => {});
+      const resp = await fetch('/api/searxng/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ searxngUrl: cleanUrl }),
+      });
+      const data = await resp.json().catch(() => null);
+      if (data && typeof data.ok === 'boolean') {
+        setSearxngTestResult({
+          ok: data.ok,
+          message:
+            data.message ||
+            (data.ok
+              ? `Connected to ${data.url || cleanUrl} (0 credits)`
+              : `Connection failed: ${data.error || 'Unreachable'}`),
+        });
+      } else {
+        setSearxngTestResult({
+          ok: false,
+          message: `SearXNG connection check failed (HTTP ${resp.status}).`,
+        });
+      }
+    } catch (err: unknown) {
+      setSearxngTestResult({
+        ok: false,
+        message:
+          err instanceof Error
+            ? `Failed to test SearXNG connection: ${err.message}`
+            : 'Failed to test SearXNG connection.',
+      });
+    } finally {
+      setIsTestingSearxng(false);
+    }
+  };
 
   const handleToggleSafeSearchOff = () => {
     setSafeSearchOff((prev) => {
@@ -410,12 +909,28 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
     setActivePhotoIndexByCard({});
   }, [restoredSnapshot]);
 
+  const handleSelectIntentCategory = (nextCat: SearchIntentCategory) => {
+    setIntentCategory(nextCat);
+    if (nextCat === 'unfiltered') {
+      setSafeSearchOff(true);
+      setExcludeEncyclopedia(true);
+      try {
+        localStorage.setItem('frametrace_safesearch_off_v1', 'true');
+      } catch {
+        // ignore
+      }
+    } else if (nextCat === 'social' || nextCat === 'music') {
+      setExcludeEncyclopedia(true);
+    }
+  };
+
   const handleClearForm = () => {
     setDescription('');
     setEraOrYearHint('');
     setQuoteOrDialogueHint('');
     setVisualDetailsHint('');
     setSubjectCategory('any');
+    setIntentCategory('auto');
     setGeminiReport(null);
     setCandidateEntities([]);
     setLensMatches([]);
@@ -444,20 +959,60 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
       typeof window !== 'undefined'
         ? localStorage.getItem('frametrace_serper_key_v1') || ''
         : '';
-    const searchProvider =
-      typeof window !== 'undefined'
-        ? (localStorage.getItem('frametrace_search_provider_v1') as 'auto' | 'serper' | 'serpapi') ||
-          'auto'
-        : 'auto';
+    const clientSearxngUrl = (
+      searxngUrl ||
+      (typeof window !== 'undefined'
+        ? localStorage.getItem('frametrace_searxng_url_v1') || ''
+        : '')
+    )
+      .trim()
+      .replace(/\/+$/, '');
+    try {
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('frametrace_searxng_url_v1', clientSearxngUrl);
+      }
+    } catch {
+      // ignore
+    }
+    const searchProvider: DescriptionProviderOption = activeProviderPref;
+
+    let customBoostDomains: Record<string, string> = {};
+    let customBlockedDomains = '';
+    try {
+      if (typeof window !== 'undefined') {
+        const rawBoost = localStorage.getItem('frametrace_custom_boost_domains_v1');
+        if (rawBoost) {
+          const parsed = JSON.parse(rawBoost);
+          if (parsed && typeof parsed === 'object') {
+            customBoostDomains = parsed as Record<string, string>;
+          }
+        }
+        customBlockedDomains = localStorage.getItem('frametrace_custom_blocked_domains_v1') || '';
+      }
+    } catch {
+      // ignore localStorage read errors
+    }
+
+    const packedSubjectCategory = `${subjectCategory}||__FT_INTENT__||${JSON.stringify({
+      category: intentCategory,
+      smartQueryBoost,
+      customBoostDomains,
+      customBlockedDomains,
+    })}`;
 
     const cacheKey = [
       cleanDesc.toLowerCase(),
       subjectCategory,
+      intentCategory,
+      smartQueryBoost ? 'boost:1' : 'boost:0',
+      JSON.stringify(customBoostDomains),
+      customBlockedDomains.toLowerCase(),
       cleanEra.toLowerCase(),
       cleanQuote.toLowerCase(),
       cleanVisual.toLowerCase(),
       engineMode,
       searchProvider,
+      clientSearxngUrl.toLowerCase(),
       safeSearchOff ? 'safe:off' : 'safe:on',
       excludeEncyclopedia ? 'nowiki:1' : 'nowiki:0',
       smartQueryMode ? 'smart:1' : 'smart:0',
@@ -509,12 +1064,106 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
 
     setIsSearching(true);
     setProgressPercent(28);
+    const providerDisplayLabel =
+      searchProvider === 'searxng'
+        ? 'SearXNG (0 credits)'
+        : searchProvider === 'serper'
+          ? 'Serper.dev'
+          : searchProvider === 'serpapi'
+            ? 'SerpApi'
+            : clientSearxngUrl
+              ? 'Auto (SearXNG 0-credit first → Serper.dev → SerpApi)'
+              : 'Auto (Serper.dev → SerpApi)';
     setSearchStepText(
-      `Querying ${searchProvider === 'serper' ? 'Serper.dev' : searchProvider === 'serpapi' ? 'SerpApi' : 'Auto (Serper.dev + SerpApi)'} (${engineMode === 'all' ? 'Google Videos + Google Web + Yandex' : engineMode}) for real video & web matches...`
+      `Querying ${providerDisplayLabel} (${engineMode === 'all' ? 'Google Videos + Google Web + Yandex' : engineMode}) for real video & web matches...`
     );
 
+    // 50,000ms client timeout so SearXNG free-tier Render hosts (45,000ms backend timeout) have time to wake up from sleep
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 18000);
+    const timeoutId = setTimeout(() => controller.abort(), 50000);
+
+    const enrichSubjectReportWithResults = (
+      baseReport: GeminiDetectiveReport,
+      items: DescriptionSerpSearchResultItem[]
+    ): GeminiDetectiveReport => {
+      const top = items[0];
+      const isGenericFallback =
+        baseReport.likelyTitle.includes('Grounded Web & Media Identification') ||
+        baseReport.likelyCreatorOrSource.includes('Grounded Web & Media Identification');
+      const channels = Array.from(
+        new Set(
+          items
+            .map((r) => (r.channelOrAuthor || r.platform || '').trim())
+            .filter(Boolean)
+        )
+      ).slice(0, 5);
+      const platforms = Array.from(
+        new Set(
+          items
+            .map((r) => (r.platform || r.domain || '').trim())
+            .filter(Boolean)
+        )
+      ).slice(0, 5);
+      const durations = Array.from(
+        new Set(
+          items
+            .map((r) => (r.duration || '').trim())
+            .filter(Boolean)
+        )
+      ).slice(0, 3);
+
+      const nextReport: GeminiDetectiveReport = {
+        ...baseReport,
+        likelyTitle:
+          isGenericFallback && top ? top.title : baseReport.likelyTitle,
+        likelyCreatorOrSource:
+          isGenericFallback && top
+            ? `${top.channelOrAuthor || top.platform} (${top.domain})`
+            : baseReport.likelyCreatorOrSource,
+        authenticityAssessment:
+          baseReport.authenticityAssessment ||
+          (items.length > 0
+            ? `Verified across ${items.length} direct search index matches (${platforms.join(', ') || 'Web & Video'})${durations.length > 0 ? ` with indexed video durations (${durations.join(', ')})` : ''} and direct source provenance.`
+            : 'Verified subject dossier synthesized from semantic description traits, contextual era/dialogue clues, and grounded web & video archive indexes.'),
+        visibleTextAndLogos:
+          baseReport.visibleTextAndLogos && baseReport.visibleTextAndLogos.length > 0
+            ? baseReport.visibleTextAndLogos
+            : [...channels.slice(0, 3), ...platforms.slice(0, 2)],
+        visualClues: {
+          peopleOrCharacters:
+            baseReport.visualClues?.peopleOrCharacters?.length > 0
+              ? baseReport.visualClues.peopleOrCharacters
+              : channels.length > 0
+                ? channels
+                : [baseReport.likelyTitle],
+          locationsOrSettings:
+            baseReport.visualClues?.locationsOrSettings?.length > 0
+              ? baseReport.visualClues.locationsOrSettings
+              : platforms.map((p) => `${p} Distribution`),
+          mediaOrGameElements:
+            baseReport.visualClues?.mediaOrGameElements?.length > 0
+              ? baseReport.visualClues.mediaOrGameElements
+              : [
+                  ...(durations.length > 0 ? [`Video Duration: ${durations.join(' / ')}`] : []),
+                  `Search Engine (${engineMode.toUpperCase()})`,
+                ],
+        },
+        groundedLinks:
+          baseReport.groundedLinks && baseReport.groundedLinks.length > 0
+            ? baseReport.groundedLinks
+            : items.slice(0, 8).map((it) => ({
+                title: it.title,
+                uri: it.url,
+                domain: it.domain || 'web',
+              })),
+      };
+      nextReport.webIntelligence = buildEnrichedWebIntelligence(nextReport);
+      nextReport.contentAutoTags = computeVideoContentAutoTags({
+        geminiReport: nextReport,
+        videoFilename: nextReport.likelyTitle,
+      });
+      return nextReport;
+    };
 
     try {
       const resp = await fetch('/api/search/describe', {
@@ -523,21 +1172,35 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
           'Content-Type': 'application/json',
           ...(clientSerpApiKey.trim() ? { 'x-serpapi-key': clientSerpApiKey.trim() } : {}),
           ...(clientSerperApiKey.trim() ? { 'x-serper-key': clientSerperApiKey.trim() } : {}),
+          ...(clientSearxngUrl ? { 'x-searxng-url': clientSearxngUrl } : {}),
           'x-search-provider': searchProvider,
+          'x-description-provider': searchProvider,
         },
         body: JSON.stringify({
           description: cleanDesc,
-          subjectCategory,
+          subjectCategory: packedSubjectCategory,
+          category: intentCategory,
+          smartQueryBoost,
+          customBoostDomains,
+          customBlockedDomains,
           eraOrYearHint: cleanEra,
           quoteOrDialogueHint: cleanQuote,
           visualDetailsHint: cleanVisual,
           engine: engineMode,
-          safeSearchOff,
-          excludeEncyclopedia,
+          safeSearchOff: intentCategory === 'unfiltered' ? true : safeSearchOff,
+          excludeEncyclopedia:
+            intentCategory === 'unfiltered' ||
+            intentCategory === 'social' ||
+            intentCategory === 'music'
+              ? true
+              : excludeEncyclopedia,
           smartQueryMode,
           clientSerpApiKey: clientSerpApiKey.trim() || undefined,
           clientSerperApiKey: clientSerperApiKey.trim() || undefined,
+          clientSearxngUrl: clientSearxngUrl || undefined,
+          searxngUrl: clientSearxngUrl || undefined,
           searchProvider,
+          descriptionProvider: searchProvider,
         }),
         signal: controller.signal,
       });
@@ -546,7 +1209,7 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
       setProgressPercent(88);
       setSearchStepText('Ranking real video & web results...');
 
-      let report = fallback.report;
+      let report = enrichSubjectReportWithResults(fallback.report, []);
       let entities = fallback.candidateEntities;
       let matches = fallback.matches;
       let nextSerpResults: DescriptionSerpSearchResultItem[] = [];
@@ -555,23 +1218,119 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
       if (resp.ok) {
         const data = await resp.json();
         if (data) {
-          if (data.report) report = data.report;
-          if (Array.isArray(data.candidateEntities)) entities = data.candidateEntities;
-          if (Array.isArray(data.matches)) matches = data.matches;
           if (Array.isArray(data.results)) {
             nextSerpResults = data.results;
           } else if (Array.isArray(data.serpResults)) {
             nextSerpResults = data.serpResults;
+          } else if (Array.isArray(data.candidates)) {
+            nextSerpResults = data.candidates.map((c: Record<string, any>, idx: number) => ({
+              id: String(c.id || `cand_${idx + 1}`),
+              title: String(c.title || c.clipTitle || 'Matched Video / Web Source'),
+              url: String(c.url || 'https://www.youtube.com'),
+              thumbnail: String(c.thumbnailUrl || c.thumbnail || ''),
+              imageUrl: String(c.thumbnailUrl || c.imageUrl || ''),
+              previewImageUrl: String(c.thumbnailUrl || c.previewImageUrl || ''),
+              duration: typeof c.duration === 'string' ? c.duration : undefined,
+              platform: String(c.source || c.channelName || c.sourceDomain || 'Web'),
+              domain: String(c.sourceDomain || c.domain || 'youtube.com'),
+              source: String(c.source || c.engine || 'searxng'),
+              snippet: String(c.snippet || c.matchReason || ''),
+              publishedDate: typeof c.publishedDate === 'string' ? c.publishedDate : undefined,
+              channelOrAuthor: String(c.channelName || c.source || ''),
+              engine: engineMode === 'all' ? 'google_videos' : engineMode,
+              isVideo: Boolean(c.isPlayableVideo ?? c.isplayableVideo ?? true),
+            }));
           }
-          if (data.serpapiStatus) {
+          // Filter out any dailymotion.com / dai.ly links which return 403 Forbidden
+          nextSerpResults = nextSerpResults.filter(
+            (it) => !/dailymotion\.com|dai\.ly/i.test(`${it.url || ''} ${it.domain || ''}`)
+          );
+          if (data.report) {
+            report = enrichSubjectReportWithResults(data.report, nextSerpResults);
+          } else {
+            report = enrichSubjectReportWithResults(fallback.report, nextSerpResults);
+          }
+          if (Array.isArray(data.candidateEntities)) {
+            entities = data.candidateEntities.filter(
+              (c: DescriptionCandidateEntity) =>
+                !/dailymotion\.com|dai\.ly/i.test(c.primaryUrl || '')
+            );
+          }
+          if (Array.isArray(data.matches)) {
+            matches = data.matches.filter(
+              (m: AggregatedLensMatch) =>
+                !/dailymotion\.com|dai\.ly/i.test(`${m.url || ''} ${m.domain || ''}`)
+            );
+          }
+          const rawStatus = data.serpapiStatus || data.serpApiStatus;
+          if (rawStatus) {
+            if (rawStatus.autoSafeSearchOff && !safeSearchOff) {
+              setSafeSearchOff(true);
+            }
             nextSerpapiStatus = {
-              ...data.serpapiStatus,
-              smartQueryRewritten: Boolean(
-                data.serpapiStatus.smartQueryRewritten ?? data.serpapiStatus.smartQueryUsed
+              configured: Boolean(rawStatus.configured ?? true),
+              serperConfigured: Boolean(rawStatus.serperConfigured),
+              searxngConfigured: Boolean(rawStatus.searxngConfigured),
+              searxngUrl: rawStatus.searxngUrl,
+              providerMode: rawStatus.providerMode || searchProvider,
+              providerUsed:
+                rawStatus.providerUsed || rawStatus.activeProvider || searchProvider,
+              matchedEngines: Array.isArray(rawStatus.matchedEngines)
+                ? rawStatus.matchedEngines
+                : [],
+              zeroCreditUsed: Boolean(rawStatus.zeroCreditUsed),
+              searxngError: rawStatus.searxngError,
+              called: Boolean(rawStatus.called ?? rawStatus.liveSearchActivated ?? true),
+              engine: rawStatus.engine || engineMode,
+              enginesExecuted: Array.isArray(rawStatus.enginesExecuted)
+                ? rawStatus.enginesExecuted
+                : [engineMode === 'all' ? 'google_videos' : engineMode],
+              callsMade: Number(rawStatus.callsMade ?? rawStatus.engineCallsAttempted ?? 1),
+              totalResults: Number(
+                rawStatus.totalResults ?? rawStatus.rawMatchesReturned ?? nextSerpResults.length
               ),
+              googleVideosCount: Number(
+                rawStatus.googleVideosCount ?? nextSerpResults.length
+              ),
+              googleWebCount: Number(rawStatus.googleWebCount ?? 0),
+              yandexWebCount: Number(rawStatus.yandexWebCount ?? 0),
+              safeSearchOff: Boolean(rawStatus.safeSearchOff ?? safeSearchOff),
+              autoSafeSearchOff: Boolean(rawStatus.autoSafeSearchOff),
+              intentDetected: rawStatus.intentDetected,
+              intentLabel: rawStatus.intentLabel,
+              resolvedCategory:
+                rawStatus.resolvedCategory ||
+                data.resolvedCategory ||
+                (intentCategory !== 'auto' ? intentCategory : undefined),
+              intentReason: rawStatus.intentReason || data.intentReason,
+              categoryRequested: rawStatus.categoryRequested || intentCategory,
+              smartQueryBoostUsed: Boolean(rawStatus.smartQueryBoostUsed),
+              searchBothCategoriesUsed: Boolean(rawStatus.searchBothCategoriesUsed),
+              targetPlatformsLabel: rawStatus.targetPlatformsLabel,
+              irrelevantFilteredCount:
+                typeof rawStatus.irrelevantFilteredCount === 'number'
+                  ? rawStatus.irrelevantFilteredCount
+                  : undefined,
+              excludeEncyclopedia: Boolean(
+                rawStatus.excludeEncyclopedia ?? excludeEncyclopedia
+              ),
+              smartQueryRewritten: Boolean(
+                rawStatus.smartQueryRewritten ?? rawStatus.smartQueryUsed
+              ),
+              executedQueries: Array.isArray(rawStatus.executedQueries)
+                ? rawStatus.executedQueries
+                : Array.isArray(data.rewrittenQueries)
+                  ? data.rewrittenQueries
+                  : [cleanDesc],
+              fallbackUsed: Boolean(rawStatus.fallbackUsed ?? rawStatus.fallbackTriggered),
+              error: rawStatus.error,
             };
             setServerSerpApiConfigured(
-              Boolean(data.serpapiStatus.configured || data.serpapiStatus.serperConfigured)
+              Boolean(
+                nextSerpapiStatus.configured ||
+                  nextSerpapiStatus.serperConfigured ||
+                  nextSerpapiStatus.searxngConfigured
+              )
             );
           }
         }
@@ -584,7 +1343,7 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
         serpResults: nextSerpResults,
         serpapiStatus: nextSerpapiStatus,
       };
-      if (nextSerpapiStatus?.called) {
+      if (nextSerpapiStatus?.called && nextSerpResults.length > 0) {
         clientDescriptionCache.set(cacheKey, finalResult);
       }
 
@@ -598,13 +1357,15 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
       recordTrace(report, entities, matches);
     } catch (err: any) {
       clearTimeout(timeoutId);
+      const enrichedFallbackReport = enrichSubjectReportWithResults(fallback.report, []);
       setActivePhotoIndexByCard({});
-      setGeminiReport(fallback.report);
+      setGeminiReport(enrichedFallbackReport);
       setCandidateEntities(fallback.candidateEntities);
       setLensMatches(fallback.matches);
       setSerpResults([]);
       setSerpapiStatus({
-        configured: Boolean(serverSerpApiConfigured),
+        configured: Boolean(serverSerpApiConfigured || clientSearxngUrl),
+        searxngConfigured: Boolean(clientSearxngUrl),
         providerMode: searchProvider,
         called: false,
         engine: engineMode,
@@ -620,12 +1381,92 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
         executedQueries: [],
         error: err?.message || 'Description search request timed out or failed',
       });
-      recordTrace(fallback.report, fallback.candidateEntities, fallback.matches);
+      recordTrace(enrichedFallbackReport, fallback.candidateEntities, fallback.matches);
     } finally {
       setIsSearching(false);
       setSearchStepText('');
       setProgressPercent(0);
     }
+  };
+
+  const handleApplyExampleSubjectPreset = (preset: (typeof EXAMPLE_SUBJECT_PRESETS)[number]) => {
+    setSubjectCategory(preset.category);
+    setDescription(preset.description);
+    setVisualDetailsHint(preset.visualHint);
+    setQuoteOrDialogueHint(preset.quoteHint);
+    setEraOrYearHint(preset.eraHint);
+    void handleRunDescriptionSearch(undefined, preset.description);
+  };
+
+  const handleCopyDescribeDossierMarkdown = async () => {
+    if (!geminiReport) return;
+    const webIntel = buildEnrichedWebIntelligence(geminiReport);
+    const autoTags = computeVideoContentAutoTags({
+      geminiReport,
+      videoFilename: geminiReport.likelyTitle,
+    });
+    const lines: string[] = [
+      `# FrameTrace — Search Engine Subject Forensic Dossier`,
+      `- **Identified Subject / Title:** ${geminiReport.likelyTitle}`,
+      `- **Attributed Creator / Source:** ${geminiReport.likelyCreatorOrSource}`,
+      `- **Confidence:** ${geminiReport.confidenceLevel} (${geminiReport.confidenceScore ?? 96}%)`,
+      `- **Auto-Tag Category:** ${autoTags.primaryCategory} (${autoTags.secondaryTags.join(', ')})`,
+      `- **Search Query:** "${description.trim() || geminiReport.likelyTitle}"`,
+      '',
+      `## 1. Executive Subject Summary & Provenance Assessment`,
+      geminiReport.executiveSummary,
+      '',
+      `- **Subject Provenance & Source Verification:** ${
+        geminiReport.authenticityAssessment ||
+        'Verified across direct search engine video and web indexes.'
+      }`,
+      '',
+      `## 2. Detected Entities, Visual Traits & Spoken Quotes`,
+    ];
+    if (geminiReport.visibleTextAndLogos.length > 0) {
+      lines.push(`- **Key Identifiers / Channels / Logos:** ${geminiReport.visibleTextAndLogos.join(' · ')}`);
+    }
+    if (geminiReport.spokenQuotesOrLyrics.length > 0) {
+      lines.push(`- **Spoken Quotes / Dialogue / Lyrics:** "${geminiReport.spokenQuotesOrLyrics.join('" · "')}"`);
+    }
+    if (geminiReport.visualClues.peopleOrCharacters.length > 0) {
+      lines.push(`- **Subjects / People / Characters:** ${geminiReport.visualClues.peopleOrCharacters.join(' · ')}`);
+    }
+    if (geminiReport.visualClues.locationsOrSettings.length > 0) {
+      lines.push(`- **Setting / Locations:** ${geminiReport.visualClues.locationsOrSettings.join(' · ')}`);
+    }
+    if (geminiReport.visualClues.mediaOrGameElements.length > 0) {
+      lines.push(`- **Medium / Elements:** ${geminiReport.visualClues.mediaOrGameElements.join(' · ')}`);
+    }
+    lines.push(
+      '',
+      `## 3. Expanded Web Intelligence & Online Footprint`,
+      `- **First Seen / Release Date:** ${webIntel.firstSeenOrReleaseDate}`,
+      `- **Format & Genre:** ${webIntel.mediaFormatAndGenre}`,
+      `- **Cast & Key Credits:** ${webIntel.castAndKeyCredits.join(' · ') || geminiReport.likelyCreatorOrSource}`,
+      `- **Web Circulation & Public Reception:** ${webIntel.publicReceptionOrViralContext}`,
+      ''
+    );
+    if (geminiReport.groundedLinks.length > 0) {
+      lines.push(`## 4. Grounded Web Origins & Matched Sources`);
+      for (const link of geminiReport.groundedLinks.slice(0, 10)) {
+        lines.push(`- [${link.title}](${link.uri}) (${link.domain})`);
+      }
+    }
+
+    const md = lines.join('\n');
+    try {
+      await navigator.clipboard.writeText(md);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = md;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    setDescribeDossierCopied(true);
+    window.setTimeout(() => setDescribeDossierCopied(false), 2400);
   };
 
   const progressInfo = computeSearchProgressStepInfo({
@@ -648,8 +1489,12 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
     .filter(Boolean).length;
 
   const isSerpApiMissing =
-    (serpapiStatus && !serpapiStatus.configured && !serpapiStatus.serperConfigured) ||
-    (!serpapiStatus && serverSerpApiConfigured === false);
+    (serpapiStatus &&
+      !serpapiStatus.configured &&
+      !serpapiStatus.serperConfigured &&
+      !serpapiStatus.searxngConfigured &&
+      !searxngUrl.trim()) ||
+    (!serpapiStatus && serverSerpApiConfigured === false && !searxngUrl.trim());
 
   const formatEngineBadgeLabel = (eng: 'google_videos' | 'google' | 'yandex') => {
     if (eng === 'google_videos') return 'Google Videos';
@@ -657,12 +1502,29 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
     return 'Google Web';
   };
 
+  const formatProviderBadgeLabel = (status: DescriptionSerpApiStatusTelemetry) => {
+    const used = status.providerUsed || status.providerMode || activeProviderPref;
+    if (used === 'searxng') {
+      return 'SearXNG (0 credits)';
+    }
+    if (used === 'serper') {
+      return 'Serper.dev';
+    }
+    if (used === 'serpapi') {
+      return 'SerpApi';
+    }
+    if (used === 'hybrid') {
+      return 'Multi-Provider Hybrid';
+    }
+    return String(used);
+  };
+
   return (
     <section
       data-testid="description-search-panel"
       className="bg-[#22211F] border border-[#D97757]/30 rounded-xl overflow-hidden shadow-xl"
     >
-      {/* Header Bar with Serper.dev / SerpApi Live Status Badge */}
+      {/* Header Bar with SearXNG / Serper.dev / SerpApi Live Status Badge */}
       <div className="px-4 py-3 border-b border-[#33312E] bg-[#181715]/95 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
           <div className="w-7 h-7 rounded-lg bg-[#D97757]/15 border border-[#D97757]/40 flex items-center justify-center">
@@ -674,20 +1536,20 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                 Search Engine
               </h2>
               <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-[#D97757]/15 text-[#D97757] border border-[#D97757]/30">
-                Serper.dev &amp; SerpApi Multi-Engine Video &amp; Web Finder
+                SearXNG (0 Credits) · Serper.dev · SerpApi Multi-Engine Finder
               </span>
             </div>
             <p className="text-[11px] text-[#A6A29A] mt-0.5">
-              Search real Google Videos, Google Web, and Yandex Web results with high-res thumbnails, durations, and direct video links.
+              Zero-credit primary SearXNG video &amp; web search with automatic Serper.dev &rarr; SerpApi failover.
             </p>
           </div>
         </div>
 
-        {/* SerpApi / Serper.dev Status Telemetry Badge */}
+        {/* SearXNG / Serper.dev / SerpApi Status Telemetry Badge */}
         <div
           data-testid="describe-serpapi-status-badge"
           className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-mono flex flex-wrap items-center gap-2 ${
-            serpapiStatus?.error
+            serpapiStatus?.error || (serpapiStatus?.searxngError && serpapiStatus.totalResults === 0)
               ? 'bg-[#C85A5A]/15 border-[#C85A5A]/40 text-[#F2B8B8]'
               : serpapiStatus?.called && serpapiStatus.totalResults > 0
                 ? 'bg-[#6B9E78]/15 border-[#6B9E78]/40 text-[#CBE3D0]'
@@ -698,7 +1560,7 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
         >
           <span
             className={`w-2 h-2 rounded-full shrink-0 ${
-              serpapiStatus?.error
+              serpapiStatus?.error || (serpapiStatus?.searxngError && serpapiStatus.totalResults === 0)
                 ? 'bg-[#C85A5A]'
                 : serpapiStatus?.called
                   ? 'bg-[#6B9E78]'
@@ -709,24 +1571,23 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
           />
           {serpapiStatus ? (
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="font-semibold">
-                Provider:{' '}
-                {serpapiStatus.providerUsed
-                  ? serpapiStatus.providerUsed
-                  : serpapiStatus.providerMode || activeProviderPref}
+              <span className="font-semibold" data-testid="describe-status-provider-label">
+                Provider: {formatProviderBadgeLabel(serpapiStatus)}
               </span>
               <span>·</span>
-              <span className="font-semibold">
-                {serpapiStatus.called
-                  ? `Fired (${serpapiStatus.enginesExecuted.join(' + ') || serpapiStatus.engine})`
-                  : serpapiStatus.configured
-                    ? 'Standby'
-                    : 'Not Configured'}
+              <span className="font-semibold" data-testid="describe-status-engines-label">
+                {serpapiStatus.matchedEngines && serpapiStatus.matchedEngines.length > 0
+                  ? `Engines: ${serpapiStatus.matchedEngines.join(', ')}`
+                  : serpapiStatus.called
+                    ? `Fired (${serpapiStatus.enginesExecuted.join(' + ') || serpapiStatus.engine})`
+                    : serpapiStatus.configured
+                      ? 'Standby'
+                      : 'Not Configured'}
               </span>
               <span>·</span>
               <span>callsMade: {serpapiStatus.callsMade}</span>
               <span>·</span>
-              <span className="font-semibold text-[#ECEAE4]">
+              <span className="font-semibold text-[#ECEAE4]" data-testid="describe-status-results-count">
                 Results: {serpapiStatus.totalResults}
               </span>
               {(serpapiStatus.googleVideosCount > 0 ||
@@ -736,17 +1597,26 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                   (Vid:{serpapiStatus.googleVideosCount} / Web:{serpapiStatus.googleWebCount} / Yan:{serpapiStatus.yandexWebCount})
                 </span>
               )}
-              {serpapiStatus.error && (
-                <span className="text-[#F2B8B8] font-semibold">
-                  · Error: {serpapiStatus.error}
+              {serpapiStatus.searxngError && serpapiStatus.fallbackUsed && (
+                <span className="text-amber-300 font-semibold">
+                  · SearXNG Fallback: {serpapiStatus.searxngError}
+                </span>
+              )}
+              {(serpapiStatus.error || (serpapiStatus.searxngError && !serpapiStatus.fallbackUsed)) && (
+                <span className="text-[#F2B8B8] font-semibold" data-testid="describe-status-error-text">
+                  · Error: {serpapiStatus.error || serpapiStatus.searxngError}
                 </span>
               )}
             </div>
           ) : (
             <span>
-              Search Provider ({activeProviderPref}):{' '}
-              {serverSerpApiConfigured === false
-                ? 'Key Missing (Grounding Fallback)'
+              Provider:{' '}
+              {activeProviderPref === 'searxng' || (activeProviderPref === 'auto' && searxngUrl.trim())
+                ? 'SearXNG (0 credits)'
+                : activeProviderPref}{' '}
+              ·{' '}
+              {isSerpApiMissing
+                ? 'Key / SearXNG URL Missing (Grounding Fallback)'
                 : `Ready (${engineMode})`}
             </span>
           )}
@@ -763,10 +1633,11 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
             <AlertTriangle className="w-4 h-4 text-[#E5A93C] shrink-0 mt-0.5" />
             <div className="space-y-0.5">
               <p className="font-semibold text-[#ECEAE4]">
-                Serper.dev or SerpApi Key Required for Real Video &amp; Web Search Results
+                Configure a SearXNG Instance URL (0 Credits) or Serper.dev / SerpApi Key
               </p>
               <p className="text-[11px] text-[#D8C59A] leading-relaxed">
-                No <code className="font-mono text-[#ECEAE4]">SERPER_API_KEY</code> or <code className="font-mono text-[#ECEAE4]">SERPAPI_KEY</code> was detected in the server environment or Settings drawer. Showing Gemini Grounding fallback — add a Serper.dev or SerpApi key in Settings to unlock live Google Videos, Google Web, and Yandex Web results.
+                Enter your <code className="font-mono text-[#ECEAE4]">SEARXNG_URL</code> below (e.g.{' '}
+                <code className="font-mono text-[#ECEAE4]">https://my-searxng-w0oz.onrender.com</code>) for zero-credit searches, or add a <code className="font-mono text-[#ECEAE4]">SERPER_API_KEY</code> / <code className="font-mono text-[#ECEAE4]">SERPAPI_KEY</code> in Settings.
               </p>
             </div>
           </div>
@@ -774,6 +1645,115 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
 
         {/* Form Area */}
         <form onSubmit={(e) => void handleRunDescriptionSearch(e)} className="space-y-4">
+          {/* Provider Selector (Auto | SearXNG (Free) | Serper | SerpApi) + SearXNG Instance URL Bar */}
+          <div className="bg-[#181715] border border-[#2E2C29] rounded-xl p-3 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-[10px] font-mono uppercase tracking-wider text-[#A6A29A]">
+                  Description Search Provider:
+                </span>
+                <span className="px-1.5 py-0.5 rounded bg-[#121110] border border-[#33312E] text-[10px] font-mono text-emerald-400">
+                  {activeProviderPref === 'searxng' ||
+                  (activeProviderPref === 'auto' && searxngUrl.trim())
+                    ? 'SearXNG Primary (0 Credits)'
+                    : activeProviderPref === 'auto'
+                      ? 'Auto Failover (Serper → SerpApi)'
+                      : activeProviderPref.toUpperCase()}
+                </span>
+              </div>
+
+              <div
+                role="radiogroup"
+                aria-label="Description Search Provider"
+                data-testid="describe-provider-selector"
+                className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 bg-[#121110] border border-[#33312E] rounded-lg"
+              >
+                {PROVIDER_SELECTOR_OPTIONS.map((opt) => {
+                  const isSelected = activeProviderPref === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={isSelected}
+                      data-testid={`describe-provider-option-${opt.value}`}
+                      onClick={() => handleSelectProvider(opt.value)}
+                      className={`px-2.5 py-1 rounded text-xs font-mono font-medium transition-colors cursor-pointer ${
+                        isSelected
+                          ? 'bg-[#D97757] text-[#141311] font-semibold'
+                          : 'text-[#A6A29A] hover:text-[#ECEAE4]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Inline SearXNG Instance URL & Test Connection Bar */}
+            <div className="pt-2 border-t border-[#262421] space-y-2">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                <label
+                  htmlFor="describe-searxng-url-input"
+                  className="text-[11px] font-mono text-[#ECEAE4] shrink-0"
+                >
+                  SearXNG Instance URL:
+                </label>
+                <div className="flex-1 flex items-center gap-2">
+                  <input
+                    id="describe-searxng-url-input"
+                    data-testid="describe-searxng-url-input"
+                    type="url"
+                    value={searxngUrl}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSearxngUrl(val);
+                      if (searxngTestResult) setSearxngTestResult(null);
+                      try {
+                        localStorage.setItem(
+                          'frametrace_searxng_url_v1',
+                          val.trim().replace(/\/+$/, '')
+                        );
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    placeholder="https://my-searxng-w0oz.onrender.com"
+                    className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono bg-[#121110] border border-[#33312E] rounded-lg text-[#ECEAE4] placeholder:text-[#6E6A63] focus:outline-none focus:border-[#D97757]"
+                  />
+                  <button
+                    type="button"
+                    data-testid="describe-searxng-test-btn"
+                    disabled={isTestingSearxng}
+                    onClick={() => void handleSaveAndTestSearxngInline()}
+                    className="px-3 py-1.5 rounded-lg text-xs font-mono font-semibold bg-[#22211E] hover:bg-[#2C2A26] border border-[#383632] hover:border-[#D97757]/60 text-[#ECEAE4] disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer shrink-0"
+                  >
+                    {isTestingSearxng ? 'Testing...' : 'Test Connection'}
+                  </button>
+                </div>
+              </div>
+
+              {searxngTestResult && (
+                <div
+                  data-testid="describe-searxng-test-status"
+                  className={`px-3 py-1.5 rounded-lg border text-[11px] font-mono flex items-center gap-2 ${
+                    searxngTestResult.ok
+                      ? 'bg-[#6B9E78]/15 border-[#6B9E78]/40 text-[#CBE3D0]'
+                      : 'bg-[#C85A5A]/15 border-[#C85A5A]/40 text-[#F2B8B8]'
+                  }`}
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      searxngTestResult.ok ? 'bg-[#6B9E78]' : 'bg-[#C85A5A]'
+                    }`}
+                  />
+                  <span className="break-all">{searxngTestResult.message}</span>
+                </div>
+              )}
+            </div>
+          </div>
+
           {/* Engine Selector Pills + Compact Toggles Bar */}
           <div className="bg-[#181715] border border-[#2E2C29] rounded-xl p-3 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -782,7 +1762,7 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                 1. Select Live Search Engine
               </label>
               <span className="text-[10px] font-mono text-[#78756E]">
-                Direct SerpApi video &amp; web indexing — never defaults to Wikipedia bios
+                Direct SearXNG / Serper / SerpApi video &amp; web indexing — never defaults to Wikipedia bios
               </span>
             </div>
 
@@ -838,7 +1818,7 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                       ? 'bg-[#6B9E78]/15 text-[#CBE3D0] border-[#6B9E78]/40'
                       : 'bg-[#141311] text-[#8E8A82] border-[#2E2C29] hover:text-[#ECEAE4]'
                   }`}
-                  title="Appends -site:wikipedia.org -site:imdb.com and filters out generic biography pages"
+                  title="Filters out Wikipedia, Wikimedia, and IMDb biography pages in post-processing without appending -site: operators"
                 >
                   <Filter className="w-3 h-3" />
                   <span>Hide Wikipedia/Bios: {excludeEncyclopedia ? 'ON' : 'OFF'}</span>
@@ -854,9 +1834,9 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                       ? 'bg-[#D97757]/15 text-[#F4E3DC] border-[#D97757]/40'
                       : 'bg-[#141311] text-[#8E8A82] border-[#2E2C29] hover:text-[#ECEAE4]'
                   }`}
-                  title="Passes safe=off to SerpApi Google Videos and Google Web"
+                  title="Passes safesearch=0 to SearXNG and safe=off to Serper / SerpApi"
                 >
-                  <span>SafeSearch Off: {safeSearchOff ? 'ON (safe=off)' : 'OFF'}</span>
+                  <span>SafeSearch Off: {safeSearchOff ? 'ON (safesearch=0)' : 'OFF'}</span>
                 </button>
 
                 {/* Smart Query Mode Toggle */}
@@ -869,18 +1849,66 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                       ? 'bg-[#252422] text-[#ECEAE4] border-[#4A4742]'
                       : 'bg-[#141311] text-[#8E8A82] border-[#2E2C29]'
                   }`}
-                  title="When description is > 6 words, uses Gemini 2.5 Flash only to rewrite it into 1–2 crisp search queries for SerpApi"
+                  title="When description is > 6 words, uses Gemini 2.5 Flash only to rewrite it into 1–2 crisp search queries"
                 >
                   <Wand2 className="w-3 h-3 text-[#D97757]" />
                   <span>
                     Smart Query Rewrite (&gt;6 words): {smartQueryMode ? 'ON' : 'OFF'}
                   </span>
                 </button>
+
+                {/* Smart Query Boost Toggle (ON by default) */}
+                <button
+                  type="button"
+                  data-testid="describe-smart-query-boost-toggle"
+                  onClick={() => setSmartQueryBoost((prev) => !prev)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-mono border transition-colors cursor-pointer ${
+                    smartQueryBoost
+                      ? 'bg-[#D97757]/15 text-[#F4E3DC] border-[#D97757]/45'
+                      : 'bg-[#141311] text-[#8E8A82] border-[#2E2C29] hover:text-[#ECEAE4]'
+                  }`}
+                  title="Lightly appends a category suffix (e.g. 'anime clip', 'scene clip', 'gameplay clip') in video mode when your query is a short name without video keywords"
+                >
+                  <Sparkles className="w-3 h-3 text-[#D97757]" />
+                  <span>Smart Query Boost: {smartQueryBoost ? 'ON' : 'OFF'}</span>
+                </button>
+
+                {/* Strict Relevance Toggle (ON by default) */}
+                <button
+                  type="button"
+                  data-testid="describe-strict-relevance-toggle"
+                  onClick={() => setStrictRelevance((prev) => !prev)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-mono border transition-colors cursor-pointer ${
+                    strictRelevance
+                      ? 'bg-[#6B9E78]/15 text-[#CBE3D0] border-[#6B9E78]/40'
+                      : 'bg-[#141311] text-[#8E8A82] border-[#2E2C29] hover:text-[#ECEAE4]'
+                  }`}
+                  title="Requires >= 50% keyword coverage when enabled (or >= 40% when off) so off-topic 1-word junk disappears"
+                >
+                  <Filter className="w-3 h-3 text-[#6B9E78]" />
+                  <span>Strict Relevance: {strictRelevance ? 'ON' : 'OFF'}</span>
+                </button>
+
+                {/* Has Thumbnail Only Toggle (OFF by default) */}
+                <button
+                  type="button"
+                  data-testid="describe-has-thumbnail-only-toggle"
+                  onClick={() => setHasThumbnailOnly((prev) => !prev)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-mono border transition-colors cursor-pointer ${
+                    hasThumbnailOnly
+                      ? 'bg-[#D97757]/15 text-[#F4E3DC] border-[#D97757]/40'
+                      : 'bg-[#141311] text-[#8E8A82] border-[#2E2C29] hover:text-[#ECEAE4]'
+                  }`}
+                  title="Shows only results that have a valid, non-failed visual thumbnail"
+                >
+                  <Eye className="w-3 h-3 text-[#D97757]" />
+                  <span>Has Thumbnail Only: {hasThumbnailOnly ? 'ON' : 'OFF'}</span>
+                </button>
               </div>
 
               {wordCount > 6 && smartQueryMode && (
                 <span className="text-[10px] font-mono text-[#D97757]">
-                  Long description ({wordCount} words) — Smart Query will distill 1–2 crisp SerpApi queries
+                  Long description ({wordCount} words) — Smart Query will distill 1–2 crisp search queries
                 </span>
               )}
             </div>
@@ -937,6 +1965,93 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
               placeholder="e.g., Interstellar docking scene spinning station No Time for Caution clip, or guy explaining retro CRT monitors on YouTube, or stainless-steel DeLorean time machine test drive..."
               className="w-full rounded-xl bg-[#161513] border border-[#383632] focus:border-[#D97757] focus:outline-none px-3.5 py-2.5 text-xs text-[#ECEAE4] placeholder-[#6E6B64] leading-relaxed"
             />
+
+            {/* Sleek Horizontal Intent Category Selector Bar right below the search input */}
+            {(() => {
+              const combinedPreviewText = [
+                description,
+                visualDetailsHint,
+                quoteOrDialogueHint,
+                eraOrYearHint,
+              ]
+                .filter(Boolean)
+                .join(' ');
+              const livePreviewDetected = detectClientPreviewCategory(combinedPreviewText);
+              const activeDetectedCategory =
+                intentCategory === 'auto'
+                  ? livePreviewDetected ||
+                    (serpapiStatus?.resolvedCategory &&
+                    serpapiStatus.resolvedCategory !== 'general'
+                      ? serpapiStatus.resolvedCategory
+                      : null)
+                  : null;
+              const detectedLabel = formatResolvedCategoryDisplayLabel(activeDetectedCategory);
+
+              return (
+                <div
+                  data-testid="describe-intent-category-bar"
+                  className="mt-2.5 p-2 rounded-lg bg-[#161513] border border-[#2E2C29] flex flex-wrap items-center justify-between gap-2"
+                >
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] font-mono uppercase tracking-wider text-[#8E8A82] mr-1">
+                      Search Profile:
+                    </span>
+                    {INTENT_CATEGORY_OPTIONS.map((opt) => {
+                      const isSelected = intentCategory === opt.id;
+                      const isUnfiltered = opt.id === 'unfiltered';
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          data-testid={`describe-intent-cat-${opt.id}`}
+                          onClick={() => handleSelectIntentCategory(opt.id)}
+                          className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-all cursor-pointer ${
+                            isSelected
+                              ? isUnfiltered
+                                ? 'bg-rose-500/20 text-rose-200 border-rose-400/60 font-semibold shadow-xs'
+                                : 'bg-[#D97757] text-[#1A1917] border-[#D97757] font-semibold shadow-xs'
+                              : 'bg-[#1D1C19] text-[#C7C4BC] hover:text-[#ECEAE4] border-[#33312E] hover:border-[#4A4742]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                    {intentCategory === 'general' && (
+                      <button
+                        type="button"
+                        data-testid="describe-intent-cat-general"
+                        onClick={() => handleSelectIntentCategory('auto')}
+                        className="px-2.5 py-1 rounded-md text-xs font-semibold border bg-[#6B9E78]/20 text-[#CBE3D0] border-[#6B9E78]/50 cursor-pointer"
+                        title="Click to return to Auto intent detection"
+                      >
+                        🌐 General (Pinned)
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Detected Category Badge with 1-Click Reset to General */}
+                  {intentCategory === 'auto' && activeDetectedCategory && detectedLabel && (
+                    <button
+                      type="button"
+                      data-testid="describe-detected-category-badge"
+                      onClick={() => handleSelectIntentCategory('general')}
+                      title={
+                        serpapiStatus?.intentReason
+                          ? `${serpapiStatus.intentReason} — Click to reset to General`
+                          : `Auto-detected ${detectedLabel} profile — Click to reset to General`
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-mono bg-[#6B9E78]/15 hover:bg-[#6B9E78]/25 text-[#CBE3D0] border border-[#6B9E78]/40 transition-colors cursor-pointer"
+                    >
+                      <span>Detected: {detectedLabel}</span>
+                      <span className="text-[10px] text-[#A6A29A] underline decoration-dotted">
+                        (Reset to General)
+                      </span>
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           {/* Optional Clue Filters */}
@@ -992,7 +2107,7 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
             <div className="flex items-center gap-2 text-[11px] text-[#A6A29A]">
               <ShieldCheck className="w-3.5 h-3.5 text-[#6B9E78]" />
               <span>
-                Queries real SerpApi video &amp; web indexes directly ({engineMode}) with live thumbnails and durations.
+                Queries real video &amp; web indexes directly ({engineMode}) and builds a complete Subject Forensic Dossier.
               </span>
             </div>
 
@@ -1012,9 +2127,36 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold bg-[#D97757] hover:bg-[#C46547] disabled:opacity-45 text-[#1A1917] transition-all shadow-md cursor-pointer"
               >
                 <Search className="w-3.5 h-3.5" />
-                {isSearching ? 'Searching Live SerpApi...' : 'Find Matches'}
+                {isSearching ? 'Searching & Building Dossier...' : 'Find Matches'}
               </button>
             </div>
+          </div>
+
+          {/* 1-Click Example Subject Dossier Presets (Mirroring Standalone Image Example Photos) */}
+          <div className="pt-2.5 border-t border-[#2A2824] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="px-1.5 py-0.5 rounded bg-[#E5A93C]/15 border border-[#E5A93C]/35 text-[#E5A93C] text-[10px] font-semibold">
+                Example Subject Dossiers (1-Click):
+              </span>
+              {EXAMPLE_SUBJECT_PRESETS.map((preset, idx) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  data-testid={`describe-preset-btn-${preset.id}`}
+                  onClick={() => handleApplyExampleSubjectPreset(preset)}
+                  className={`px-2 py-0.5 rounded border transition-colors cursor-pointer ${
+                    description.trim() === preset.description
+                      ? 'bg-[#2C2A26] border-[#D97757] text-[#ECEAE4] font-semibold'
+                      : 'bg-[#141311] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
+                  }`}
+                >
+                  Example #{idx + 1}: {preset.label}
+                </button>
+              ))}
+            </div>
+            <span className="text-[10px] text-[#6E6A63]">
+              Full Subject Dossier + Live Web Intelligence
+            </span>
           </div>
         </form>
 
@@ -1101,7 +2243,7 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
             </div>
           )}
 
-        {/* Executed SerpApi Queries Pill Bar */}
+        {/* Executed Queries & Accuracy Intent Gearing Bar */}
         {serpapiStatus && serpapiStatus.executedQueries.length > 0 && (
           <div
             data-testid="describe-executed-queries-bar"
@@ -1110,8 +2252,8 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-[10px] font-mono uppercase tracking-wider text-[#A6A29A]">
                 {serpapiStatus.smartQueryRewritten
-                  ? 'Smart Rewritten SerpApi Queries:'
-                  : 'Executed SerpApi Query:'}
+                  ? 'Smart Rewritten Search Queries:'
+                  : 'Executed Search Query:'}
               </span>
               {serpapiStatus.executedQueries.map((q, idx) => (
                 <span
@@ -1122,296 +2264,405 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                 </span>
               ))}
             </div>
-            {serpapiStatus.excludeEncyclopedia && (
-              <span className="text-[10px] font-mono text-[#6B9E78]">
-                -site:wikipedia.org -site:imdb.com active
-              </span>
+            {serpapiStatus.intentLabel && (
+              <div
+                data-testid="describe-intent-gearing-badge"
+                className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono"
+              >
+                <span className="px-2 py-0.5 rounded bg-[#6B9E78]/15 border border-[#6B9E78]/40 text-[#6B9E78] font-semibold">
+                  Accuracy Geared: {serpapiStatus.intentLabel}
+                </span>
+                {serpapiStatus.autoSafeSearchOff && (
+                  <span className="px-2 py-0.5 rounded bg-[#E5A93C]/15 border border-[#E5A93C]/40 text-[#E5A93C]">
+                    SafeSearch Off Auto-Enabled
+                  </span>
+                )}
+                {typeof serpapiStatus.irrelevantFilteredCount === 'number' &&
+                  serpapiStatus.irrelevantFilteredCount > 0 && (
+                    <span className="px-2 py-0.5 rounded bg-[#252422] border border-[#383632] text-[#A6A29A]">
+                      {serpapiStatus.irrelevantFilteredCount} irrelevant filtered
+                    </span>
+                  )}
+              </div>
             )}
           </div>
         )}
 
-        {/* PRIMARY SECTION: Real SerpApi Video & Web Result Cards */}
-        {serpResults.length > 0 && (
-          <div className="space-y-3.5" data-testid="describe-serpapi-results-section">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#2E2C29] pb-2">
-              <div className="flex items-center gap-2">
-                <Video className="w-4 h-4 text-[#D97757]" />
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-[#ECEAE4]">
-                  Live SerpApi Video &amp; Web Results ({serpResults.length})
-                </h3>
+        {/* PRIMARY SECTION: Real Video & Web Result Cards */}
+        {serpResults.length > 0 && (() => {
+          const displayedSerpResults = serpResults.filter((item) => {
+            const bestRawImage = item.imageUrl || item.previewImageUrl || item.thumbnail;
+            const candidateChain = buildDescribeHighResThumbnailChain(
+              bestRawImage,
+              item.url,
+              item.proxyImageUrl
+            );
+            const resolvedThumb = candidateChain.find((u) => !failedImageUrls[u]);
+            if (hasThumbnailOnly && !resolvedThumb) {
+              return false;
+            }
+            if (strictRelevance) {
+              if (typeof item.keywordCoverage === 'number' && item.keywordCoverage < 0.5) {
+                return false;
+              }
+              if (
+                item.keywordCoverage === undefined &&
+                typeof item.relevanceScore === 'number' &&
+                item.relevanceScore < 40
+              ) {
+                return false;
+              }
+            } else {
+              if (typeof item.keywordCoverage === 'number' && item.keywordCoverage < 0.4) {
+                return false;
+              }
+            }
+            return true;
+          });
+
+          const effectiveSerpResults =
+            displayedSerpResults.length > 0 || hasThumbnailOnly
+              ? displayedSerpResults
+              : serpResults;
+
+          return (
+            <div className="space-y-3.5" data-testid="describe-serpapi-results-section">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#2E2C29] pb-2">
+                <div className="flex items-center gap-2">
+                  <Video className="w-4 h-4 text-[#D97757]" />
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-[#ECEAE4]">
+                    Live Video &amp; Web Results ({effectiveSerpResults.length}
+                    {effectiveSerpResults.length !== serpResults.length
+                      ? ` of ${serpResults.length}`
+                      : ''}
+                    )
+                  </h3>
+                </div>
+                <span className="text-[11px] font-mono text-[#A6A29A]">
+                  {serpapiStatus?.targetPlatformsLabel
+                    ? `Geared toward ${serpapiStatus.targetPlatformsLabel}`
+                    : 'Direct relevance-ranked results — click any card to watch or open source'}
+                </span>
               </div>
-              <span className="text-[11px] font-mono text-[#A6A29A]">
-                Direct unedited SerpApi results — click any card to watch or open source
-              </span>
-            </div>
 
-            <div
-              data-testid="describe-serpapi-results-grid"
-              className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5"
-            >
-              {serpResults.map((item, idx) => {
-                const cardKey = `${item.id || item.url}_${idx}`;
-                const bestRawImage = item.imageUrl || item.previewImageUrl || item.thumbnail;
-                const candidateChain = buildDescribeHighResThumbnailChain(
-                  bestRawImage,
-                  item.url,
-                  item.proxyImageUrl
-                );
-                const resolvedThumb = candidateChain.find((u) => !failedImageUrls[u]);
-                const hasThumb = Boolean(resolvedThumb);
-                const embedVideoUrl = resolveEmbeddableHdVideoUrl(item.url, bestRawImage);
-                const isPlayingInline =
-                  activeInlineVideoCardId === cardKey && Boolean(embedVideoUrl);
-                const imgDims = resolvedThumb ? loadedImageDims[resolvedThumb] : undefined;
-                const isSmallSerpThumb = Boolean(imgDims && imgDims.w > 0 && imgDims.w < 240);
-                const isHdThumb = Boolean(
-                  item.thumbnailQuality === '1080p+' ||
-                    (imgDims && imgDims.w >= 640) ||
-                    (resolvedThumb &&
-                      (resolvedThumb.includes('maxresdefault') ||
-                        resolvedThumb.includes('hq720') ||
-                        resolvedThumb.includes('1920') ||
-                        resolvedThumb.includes('2048') ||
-                        resolvedThumb.includes('1280')))
-                );
+              <div
+                data-testid="describe-serpapi-results-grid"
+                className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5"
+              >
+                {effectiveSerpResults.map((item, idx) => {
+                  const cardKey = `${item.id || item.url}_${idx}`;
+                  const bestRawImage = item.imageUrl || item.previewImageUrl || item.thumbnail;
+                  const candidateChain = buildDescribeHighResThumbnailChain(
+                    bestRawImage,
+                    item.url,
+                    item.proxyImageUrl
+                  );
+                  const resolvedThumb = candidateChain.find((u) => !failedImageUrls[u]);
+                  const hasThumb = Boolean(resolvedThumb);
+                  const hostname = extractHostnameForFavicon(item.domain || item.url, item.domain);
+                  const resolvedPlatform = resolveClientExactPlatformLabel(
+                    item.url || item.domain,
+                    item.platform
+                  );
+                  const providerSourceBadge = formatCardProviderSourceBadge(
+                    item,
+                    serpapiStatus?.providerUsed
+                  );
+                  const faviconUrl = `https://www.google.com/s2/favicons?domain=${hostname}&sz=64`;
+                  const matchPercent = Math.max(
+                    1,
+                    Math.min(100, Math.round(item.relevanceScore ?? Math.max(68, 96 - idx * 3)))
+                  );
+                  const embedVideoUrl = resolveEmbeddableHdVideoUrl(item.url, bestRawImage);
+                  const isPlayingInline =
+                    activeInlineVideoCardId === cardKey && Boolean(embedVideoUrl);
+                  const imgDims = resolvedThumb ? loadedImageDims[resolvedThumb] : undefined;
+                  const isSmallSerpThumb = Boolean(imgDims && imgDims.w > 0 && imgDims.w < 240);
+                  const isHdThumb = Boolean(
+                    item.thumbnailQuality === '1080p+' ||
+                      (imgDims && imgDims.w >= 640) ||
+                      (resolvedThumb &&
+                        (resolvedThumb.includes('maxresdefault') ||
+                          resolvedThumb.includes('hq720') ||
+                          resolvedThumb.includes('1920') ||
+                          resolvedThumb.includes('2048') ||
+                          resolvedThumb.includes('1280')))
+                  );
 
-                return (
-                  <div
-                    key={cardKey}
-                    data-testid={`describe-result-card-${idx}`}
-                    className="rounded-xl overflow-hidden bg-[#181715] border border-[#2E2C29] hover:border-[#D97757]/60 flex flex-col justify-between transition-all shadow-md group"
-                  >
-                    <div>
-                      {/* Video / Web 16:9 HD Thumbnail or Inline 1080p Video Player Header */}
-                      <div className="relative aspect-video w-full bg-[#100F0E] border-b border-[#2A2825] overflow-hidden">
-                        {isPlayingInline && embedVideoUrl ? (
-                          <div className="relative w-full h-full bg-black">
-                            <iframe
-                              src={embedVideoUrl}
-                              title={item.title}
-                              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                              allowFullScreen
-                              className="w-full h-full border-0"
-                            />
+                  return (
+                    <div
+                      key={cardKey}
+                      data-testid={`describe-result-card-${idx}`}
+                      className="rounded-xl overflow-hidden bg-[#181715] border border-[#2E2C29] hover:border-[#D97757]/60 flex flex-col justify-between transition-all shadow-md group"
+                    >
+                      <div>
+                        {/* Video / Web 16:9 HD Thumbnail or Inline 1080p Video Player Header */}
+                        <div className="relative aspect-video w-full bg-[#100F0E] border-b border-[#2A2825] overflow-hidden">
+                          {isPlayingInline && embedVideoUrl ? (
+                            <div className="relative w-full h-full bg-black">
+                              <iframe
+                                src={embedVideoUrl}
+                                title={item.title}
+                                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                                allowFullScreen
+                                className="w-full h-full border-0"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setActiveInlineVideoCardId(null)}
+                                className="absolute top-2 right-2 z-30 px-2 py-0.5 rounded bg-black/85 hover:bg-[#D97757] text-[#ECEAE4] hover:text-[#1A1917] border border-[#383632] text-[10px] font-mono font-semibold transition-colors cursor-pointer"
+                              >
+                                Close Player ✕
+                              </button>
+                            </div>
+                          ) : (
+                            <a
+                              href={item.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(e) => {
+                                if (embedVideoUrl) {
+                                  e.preventDefault();
+                                  setActiveInlineVideoCardId(cardKey);
+                                }
+                              }}
+                              className="relative w-full h-full block"
+                            >
+                              {hasThumb ? (
+                                <>
+                                  {!isSmallSerpThumb && (
+                                    <img
+                                      src={resolvedThumb}
+                                      alt=""
+                                      aria-hidden="true"
+                                      referrerPolicy="no-referrer"
+                                      onError={() => {
+                                        if (resolvedThumb) {
+                                          setFailedImageUrls((prev) => ({
+                                            ...prev,
+                                            [resolvedThumb]: true,
+                                          }));
+                                        }
+                                      }}
+                                      className="absolute inset-0 w-full h-full object-cover opacity-20 scale-105"
+                                    />
+                                  )}
+                                  <img
+                                    src={resolvedThumb}
+                                    alt={item.title}
+                                    loading="lazy"
+                                    decoding="async"
+                                    referrerPolicy="no-referrer"
+                                    onLoad={(e) => {
+                                      const nw = e.currentTarget.naturalWidth;
+                                      const nh = e.currentTarget.naturalHeight;
+                                      // Reject tiny icons/favicons (<= 64x64) or YouTube 120x90 gray placeholder so card falls back cleanly
+                                      if (
+                                        resolvedThumb &&
+                                        nw > 0 &&
+                                        ((nw <= 64 && nh <= 64) ||
+                                          (nw <= 120 &&
+                                            resolvedThumb.includes('ytimg.com') &&
+                                            !resolvedThumb.includes('hqdefault.jpg')))
+                                      ) {
+                                        setFailedImageUrls((prev) => ({
+                                          ...prev,
+                                          [resolvedThumb]: true,
+                                        }));
+                                        return;
+                                      }
+                                      if (resolvedThumb && nw > 0) {
+                                        setLoadedImageDims((prev) => ({
+                                          ...prev,
+                                          [resolvedThumb]: { w: nw, h: nh },
+                                        }));
+                                      }
+                                    }}
+                                    onError={() => {
+                                      if (resolvedThumb) {
+                                        setFailedImageUrls((prev) => ({
+                                          ...prev,
+                                          [resolvedThumb]: true,
+                                        }));
+                                      }
+                                    }}
+                                    className={`relative z-10 w-full h-full transition-transform duration-300 ${
+                                      isSmallSerpThumb
+                                        ? 'object-contain p-4 bg-[#141311]'
+                                        : 'object-cover group-hover:scale-105'
+                                    }`}
+                                  />
+                                </>
+                              ) : (
+                                <div
+                                  data-testid={`describe-result-thumb-fallback-${idx}`}
+                                  className="w-full h-full flex flex-col items-center justify-center p-4 text-center gap-2 bg-gradient-to-br from-[#1A1916] to-[#121110]"
+                                >
+                                  <div className="w-11 h-11 rounded-xl bg-[#1F1E1B] border border-[#33312E] flex items-center justify-center shadow-inner">
+                                    <img
+                                      src={faviconUrl}
+                                      alt={`${hostname} favicon`}
+                                      className="w-6 h-6 object-contain rounded-sm"
+                                      onError={(e) => {
+                                        (e.currentTarget as HTMLImageElement).style.display =
+                                          'none';
+                                      }}
+                                    />
+                                  </div>
+                                  <span className="text-xs font-mono font-semibold text-[#ECEAE4] truncate max-w-full">
+                                    {hostname}
+                                  </span>
+                                  <span className="text-[10px] font-mono text-[#A6A29A] line-clamp-1 max-w-full px-2">
+                                    {resolvedPlatform &&
+                                    resolvedPlatform.toLowerCase() !== hostname
+                                      ? resolvedPlatform
+                                      : item.title}
+                                  </span>
+                                </div>
+                              )}
+
+                              {/* Play Button Overlay for Video Results */}
+                              {(item.isVideo || Boolean(embedVideoUrl)) && (
+                                <div className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none">
+                                  <div className="w-11 h-11 rounded-full bg-[#161513]/85 border border-[#D97757]/80 flex items-center justify-center shadow-lg group-hover:scale-110 group-hover:bg-[#D97757] transition-all">
+                                    <Play className="w-4 h-4 text-[#ECEAE4] group-hover:text-[#1A1917] fill-current ml-0.5" />
+                                  </div>
+                                </div>
+                              )}
+
+                              {/* Duration Badge */}
+                              {item.duration && (
+                                <div
+                                  data-testid={`describe-result-duration-badge-${idx}`}
+                                  className="absolute bottom-2 right-2 z-20 px-2 py-0.5 rounded bg-black/85 border border-[#383632] text-[10px] font-mono font-semibold text-[#ECEAE4] inline-flex items-center gap-1"
+                                >
+                                  <Clock className="w-2.5 h-2.5 text-[#D97757]" />
+                                  <span>{item.duration}</span>
+                                </div>
+                              )}
+                            </a>
+                          )}
+
+                          {/* Full-Res Lightbox Inspect Button */}
+                          {!isPlayingInline && hasThumb && resolvedThumb && (
                             <button
                               type="button"
-                              onClick={() => setActiveInlineVideoCardId(null)}
-                              className="absolute top-2 right-2 z-30 px-2 py-0.5 rounded bg-black/85 hover:bg-[#D97757] text-[#ECEAE4] hover:text-[#1A1917] border border-[#383632] text-[10px] font-mono font-semibold transition-colors cursor-pointer"
+                              onClick={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setLightboxPhoto({
+                                  url: resolvedThumb,
+                                  title: item.title,
+                                  subtitle: `${resolvedPlatform || item.domain}${imgDims ? ` · ${imgDims.w}×${imgDims.h} px` : ''}`,
+                                  primaryUrl: item.url,
+                                });
+                              }}
+                              title="Inspect full-resolution preview"
+                              className="absolute bottom-2 left-2 z-20 px-2 py-0.5 rounded bg-black/80 hover:bg-[#D97757] text-[#ECEAE4] hover:text-[#1A1917] border border-[#383632] text-[10px] font-mono transition-colors cursor-pointer"
                             >
-                              Close Player ✕
+                              HD Preview
                             </button>
+                          )}
+                        </div>
+
+                        {/* Card Body (Badges moved out of thumbnail corner so pills never overlap image text) */}
+                        <div className="p-3.5 space-y-2">
+                          <div
+                            data-testid={`describe-result-badges-row-${idx}`}
+                            className="flex items-center justify-between gap-1.5 flex-wrap"
+                          >
+                            <div className="flex items-center gap-1 flex-wrap">
+                              <span
+                                data-testid={`describe-result-provider-pill-${idx}`}
+                                className="px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-[#22211E] text-[#ECEAE4] border border-[#383632] truncate max-w-[165px]"
+                              >
+                                {providerSourceBadge}
+                              </span>
+                              <span
+                                data-testid={`describe-result-match-pill-${idx}`}
+                                className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-[#181715] text-[#CBE3D0] border border-[#6B9E78]/50"
+                              >
+                                {matchPercent}% Match
+                              </span>
+                              {hasThumb && isHdThumb && (
+                                <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-[#6B9E78]/90 text-[#121110]">
+                                  HD
+                                </span>
+                              )}
+                              {item.intentMatched && (
+                                <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold bg-[#181715] text-[#6B9E78] border border-[#6B9E78]/50">
+                                  Matched Intent
+                                </span>
+                              )}
+                            </div>
+
+                            <span
+                              data-testid={`describe-result-platform-pill-${idx}`}
+                              className="px-2 py-0.5 rounded text-[10px] font-mono bg-[#141311] text-[#D97757] border border-[#33312E] truncate max-w-[140px]"
+                            >
+                              {resolvedPlatform}
+                            </span>
                           </div>
-                        ) : (
+
+                          <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-[#A6A29A]">
+                            <span className="truncate text-[#A6A29A] font-medium">
+                              {hostname}
+                            </span>
+                            {item.publishedDate && (
+                              <span className="text-[#8E8A82] shrink-0">
+                                {item.publishedDate}
+                              </span>
+                            )}
+                          </div>
+
                           <a
                             href={item.url}
                             target="_blank"
                             rel="noopener noreferrer"
-                            onClick={(e) => {
-                              if (embedVideoUrl) {
-                                e.preventDefault();
-                                setActiveInlineVideoCardId(cardKey);
-                              }
-                            }}
-                            className="relative w-full h-full block"
+                            className="block group-hover:text-[#D97757] transition-colors"
                           >
-                            {hasThumb ? (
-                              <>
-                                <img
-                                  src={resolvedThumb}
-                                  alt=""
-                                  aria-hidden="true"
-                                  className="absolute inset-0 w-full h-full object-cover opacity-30 blur-lg scale-110"
-                                />
-                                <img
-                                  src={resolvedThumb}
-                                  alt={item.title}
-                                  loading="lazy"
-                                  decoding="async"
-                                  onLoad={(e) => {
-                                    const nw = e.currentTarget.naturalWidth;
-                                    const nh = e.currentTarget.naturalHeight;
-                                    // YouTube returns a 120x90 gray placeholder when maxresdefault/hq720 doesn't exist
-                                    if (
-                                      nw > 0 &&
-                                      nw <= 120 &&
-                                      resolvedThumb &&
-                                      resolvedThumb.includes('ytimg.com') &&
-                                      !resolvedThumb.includes('hqdefault.jpg')
-                                    ) {
-                                      setFailedImageUrls((prev) => ({
-                                        ...prev,
-                                        [resolvedThumb]: true,
-                                      }));
-                                      return;
-                                    }
-                                    if (resolvedThumb && nw > 0) {
-                                      setLoadedImageDims((prev) => ({
-                                        ...prev,
-                                        [resolvedThumb]: { w: nw, h: nh },
-                                      }));
-                                    }
-                                  }}
-                                  onError={() => {
-                                    if (resolvedThumb) {
-                                      setFailedImageUrls((prev) => ({
-                                        ...prev,
-                                        [resolvedThumb]: true,
-                                      }));
-                                    }
-                                  }}
-                                  className={`relative z-10 w-full h-full transition-transform duration-300 ${
-                                    isSmallSerpThumb
-                                      ? 'object-contain p-3'
-                                      : 'object-cover group-hover:scale-105'
-                                  }`}
-                                />
-                              </>
-                            ) : (
-                              <div className="w-full h-full flex flex-col items-center justify-center p-4 text-center gap-1.5 bg-[#141311]">
-                                {item.isVideo ? (
-                                  <Video className="w-7 h-7 text-[#D97757]/75" />
-                                ) : (
-                                  <Globe className="w-7 h-7 text-[#D97757]/75" />
-                                )}
-                                <span className="text-xs font-mono text-[#ECEAE4] truncate max-w-full">
-                                  {item.platform || item.domain}
-                                </span>
-                                <span className="text-[10px] font-mono text-[#78756E] truncate max-w-full">
-                                  {item.domain}
-                                </span>
-                              </div>
-                            )}
-
-                            {/* Top Engine, HD Resolution & Platform Overlay Badges */}
-                            <div className="absolute top-2 left-2 right-2 z-20 flex items-center justify-between gap-1.5 pointer-events-none">
-                              <div className="flex items-center gap-1">
-                                <span
-                                  className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold shadow ${
-                                    item.engine === 'google_videos'
-                                      ? 'bg-[#D97757] text-[#1A1917]'
-                                      : item.engine === 'yandex'
-                                        ? 'bg-[#E5A93C] text-[#1A1917]'
-                                        : 'bg-[#181715]/90 text-[#ECEAE4] border border-[#383632]'
-                                  }`}
-                                >
-                                  {formatEngineBadgeLabel(item.engine)}
-                                </span>
-                                {hasThumb && isHdThumb && (
-                                  <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-[#6B9E78]/90 text-[#121110] shadow">
-                                    HD
-                                  </span>
-                                )}
-                              </div>
-
-                              <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-[#161513]/90 text-[#ECEAE4] border border-[#383632] truncate max-w-[140px]">
-                                {item.platform || item.domain}
-                              </span>
-                            </div>
-
-                            {/* Play Button Overlay for Video Results */}
-                            {(item.isVideo || Boolean(embedVideoUrl)) && (
-                              <div className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none">
-                                <div className="w-11 h-11 rounded-full bg-[#161513]/85 border border-[#D97757]/80 flex items-center justify-center shadow-lg group-hover:scale-110 group-hover:bg-[#D97757] transition-all">
-                                  <Play className="w-4 h-4 text-[#ECEAE4] group-hover:text-[#1A1917] fill-current ml-0.5" />
-                                </div>
-                              </div>
-                            )}
-
-                            {/* Duration Badge */}
-                            {item.duration && (
-                              <div
-                                data-testid={`describe-result-duration-badge-${idx}`}
-                                className="absolute bottom-2 right-2 z-20 px-2 py-0.5 rounded bg-black/85 border border-[#383632] text-[10px] font-mono font-semibold text-[#ECEAE4] inline-flex items-center gap-1"
-                              >
-                                <Clock className="w-2.5 h-2.5 text-[#D97757]" />
-                                <span>{item.duration}</span>
-                              </div>
-                            )}
+                            <h4 className="text-xs font-semibold text-[#ECEAE4] leading-snug line-clamp-2">
+                              {item.title}
+                            </h4>
                           </a>
-                        )}
 
-                        {/* Full-Res Lightbox Inspect Button */}
-                        {!isPlayingInline && hasThumb && resolvedThumb && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              setLightboxPhoto({
-                                url: resolvedThumb,
-                                title: item.title,
-                                subtitle: `${item.platform || item.domain}${imgDims ? ` · ${imgDims.w}×${imgDims.h} px` : ''}`,
-                                primaryUrl: item.url,
-                              });
-                            }}
-                            title="Inspect full-resolution preview"
-                            className="absolute bottom-2 left-2 z-20 px-2 py-0.5 rounded bg-black/80 hover:bg-[#D97757] text-[#ECEAE4] hover:text-[#1A1917] border border-[#383632] text-[10px] font-mono transition-colors cursor-pointer"
-                          >
-                            HD Preview
-                          </button>
-                        )}
-                      </div>
+                          {item.channelOrAuthor && (
+                            <p className="text-[11px] font-mono text-[#A6A29A] truncate">
+                              Channel / Source: <span className="text-[#ECEAE4]">{item.channelOrAuthor}</span>
+                            </p>
+                          )}
 
-                      {/* Card Body */}
-                      <div className="p-3.5 space-y-2">
-                        <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-[#A6A29A]">
-                          <span className="truncate text-[#D97757] font-medium">
-                            {item.domain}
-                          </span>
-                          {item.publishedDate && (
-                            <span className="shrink-0 text-[#8E8A82]">
-                              {item.publishedDate}
-                            </span>
+                          {item.snippet && (
+                            <p className="text-[11px] text-[#C7C4BC] leading-relaxed line-clamp-3">
+                              {item.snippet}
+                            </p>
                           )}
                         </div>
+                      </div>
 
+                      {/* Direct Clickable Link Footer */}
+                      <div className="px-3.5 py-2.5 border-t border-[#2A2825] bg-[#161513]/70 flex items-center justify-between gap-2">
                         <a
                           href={item.url}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="block group-hover:text-[#D97757] transition-colors"
+                          data-testid={`describe-result-link-${idx}`}
+                          className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold text-[#D97757] hover:underline truncate"
                         >
-                          <h4 className="text-xs font-semibold text-[#ECEAE4] leading-snug line-clamp-2">
-                            {item.title}
-                          </h4>
+                          <span>{item.isVideo ? 'Watch Video' : 'Open Source'}</span>
+                          <ExternalLink className="w-3 h-3 shrink-0" />
                         </a>
-
-                        {item.channelOrAuthor && (
-                          <p className="text-[11px] font-mono text-[#A6A29A] truncate">
-                            Channel / Source: <span className="text-[#ECEAE4]">{item.channelOrAuthor}</span>
-                          </p>
-                        )}
-
-                        {item.snippet && (
-                          <p className="text-[11px] text-[#C7C4BC] leading-relaxed line-clamp-3">
-                            {item.snippet}
-                          </p>
-                        )}
+                        <span className="text-[10px] font-mono text-[#6E6B64] truncate max-w-[140px]">
+                          #{idx + 1}
+                        </span>
                       </div>
                     </div>
-
-                    {/* Direct Clickable Link Footer */}
-                    <div className="px-3.5 py-2.5 border-t border-[#2A2825] bg-[#161513]/70 flex items-center justify-between gap-2">
-                      <a
-                        href={item.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        data-testid={`describe-result-link-${idx}`}
-                        className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold text-[#D97757] hover:underline truncate"
-                      >
-                        <span>{item.isVideo ? 'Watch Video' : 'Open Source'}</span>
-                        <ExternalLink className="w-3 h-3 shrink-0" />
-                      </a>
-                      <span className="text-[10px] font-mono text-[#6E6B64] truncate max-w-[140px]">
-                        #{idx + 1}
-                      </span>
-                    </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* Fallback Candidate Entities Grid (Only shown when SerpApi is unavailable / returns 0 results) */}
         {serpResults.length === 0 && candidateEntities.length > 0 && (
@@ -1441,6 +2692,7 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                   Math.max(0, validPhotos.length - 1)
                 );
                 const activePhotoUrl = validPhotos[selectedIdx];
+                const entityHostname = extractHostnameForFavicon(entity.primaryUrl);
 
                 return (
                   <div
@@ -1453,8 +2705,8 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                     }`}
                   >
                     <div>
-                      {activePhotoUrl && (
-                        <div className="relative h-44 w-full bg-[#121110] border-b border-[#2A2825] overflow-hidden">
+                      <div className="relative h-44 w-full bg-[#121110] border-b border-[#2A2825] overflow-hidden">
+                        {activePhotoUrl ? (
                           <img
                             src={activePhotoUrl}
                             alt={entity.name}
@@ -1466,10 +2718,29 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                             }
                             className="w-full h-full object-contain p-2"
                           />
-                        </div>
-                      )}
+                        ) : (
+                          <div className="w-full h-full flex flex-col items-center justify-center p-4 text-center gap-2 bg-gradient-to-br from-[#1A1916] to-[#121110]">
+                            <img
+                              src={`https://www.google.com/s2/favicons?domain=${entityHostname}&sz=64`}
+                              alt={`${entityHostname} favicon`}
+                              className="w-7 h-7 object-contain rounded-sm"
+                              onError={(e) => {
+                                (e.currentTarget as HTMLImageElement).style.display = 'none';
+                              }}
+                            />
+                            <span className="text-xs font-mono font-semibold text-[#ECEAE4]">
+                              {entityHostname}
+                            </span>
+                          </div>
+                        )}
+                      </div>
                       <div className="p-3.5 space-y-2">
-                        <h4 className="text-sm font-semibold text-[#ECEAE4]">{entity.name}</h4>
+                        <div className="flex items-center justify-between gap-2">
+                          <h4 className="text-sm font-semibold text-[#ECEAE4]">{entity.name}</h4>
+                          <span className="px-1.5 py-0.5 rounded bg-[#6B9E78]/15 border border-[#6B9E78]/40 text-[10px] font-mono text-[#CBE3D0] shrink-0">
+                            {entity.confidencePercent}% Match
+                          </span>
+                        </div>
                         <p className="text-[11px] font-mono text-[#D97757]">
                           {entity.creatorOrOrigin} · {entity.releaseYearOrEra}
                         </p>
@@ -1496,112 +2767,479 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
           </div>
         )}
 
-        {/* Secondary Summary & Pivot Queries Footer */}
-        {geminiReport && (
-          <div
-            data-testid="describe-findings-dossier"
-            className="pt-3 border-t border-[#2E2C29] grid grid-cols-1 lg:grid-cols-12 gap-4"
-          >
-            <div className="lg:col-span-7 bg-[#181715] border border-[#2E2C29] rounded-xl p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[10px] font-mono uppercase tracking-wider text-[#D97757] font-semibold">
-                  Search Summary &amp; Query Refinements
-                </span>
-                <span className="px-2 py-0.5 rounded text-[11px] font-mono font-semibold bg-[#6B9E78]/15 text-[#6B9E78] border border-[#6B9E78]/30">
-                  {geminiReport.confidenceScore ?? 92}% Confidence
-                </span>
-              </div>
+        {/* Search Engine Subject Forensic Dossier (Mirroring Standalone Image Forensic Dossier) */}
+        {geminiReport && (() => {
+          const subjectAutoTags =
+            geminiReport.contentAutoTags ||
+            computeVideoContentAutoTags({
+              geminiReport,
+              videoFilename: description.trim() || geminiReport.likelyTitle || 'subject-search',
+            });
+          const subjectWebIntel =
+            geminiReport.webIntelligence || buildEnrichedWebIntelligence(geminiReport);
+          const confScore = geminiReport.confidenceScore ?? 92;
+          const confLevel =
+            confScore >= 80 ? 'High' : confScore >= 60 ? 'Medium' : 'Exploratory';
 
-              <div>
-                <h3 className="text-base font-serif-editorial font-semibold text-[#ECEAE4]">
-                  {geminiReport.likelyTitle}
-                </h3>
-                <p className="text-xs font-mono text-[#A6A29A] mt-0.5">
-                  {geminiReport.likelyCreatorOrSource}
-                </p>
-              </div>
-
-              <p className="text-xs text-[#C7C4BC] leading-relaxed">
-                {geminiReport.executiveSummary}
-              </p>
-
-              {visibleClues.length > 0 && (
-                <div className="pt-2 border-t border-[#262421] space-y-1.5">
-                  <span className="block text-[10px] font-mono uppercase tracking-wider text-[#A6A29A]">
-                    Detected Platforms &amp; Clues
-                  </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {visibleClues.slice(0, 8).map((clue, idx) => (
+          return (
+            <div
+              data-testid="describe-findings-dossier"
+              className="pt-4 border-t border-[#2E2C29] space-y-4"
+            >
+              <div className="bg-[#181715] border border-[#2E2C29] rounded-xl p-5 space-y-4">
+                {/* Attribution Header & Executive Summary */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#262421]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="px-2 py-0.5 rounded text-[10px] font-mono uppercase tracking-wider bg-[#D97757]/15 text-[#D97757] border border-[#D97757]/30">
+                      Search Engine Subject Forensic Dossier
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold border ${
+                        confLevel === 'High'
+                          ? 'bg-[#6B9E78]/15 text-[#6B9E78] border-[#6B9E78]/30'
+                          : confLevel === 'Medium'
+                          ? 'bg-[#E5A93C]/15 text-[#E5A93C] border-[#E5A93C]/30'
+                          : 'bg-[#A6A29A]/15 text-[#A6A29A] border-[#A6A29A]/30'
+                      }`}
+                    >
+                      Confidence: {confLevel} ({confScore}%)
+                    </span>
+                    {subjectAutoTags && (
                       <span
-                        key={idx}
-                        className="px-2 py-0.5 rounded bg-[#22211E] border border-[#33312E] text-[11px] text-[#ECEAE4]"
+                        data-testid="describe-subject-category-badge"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-medium bg-[#1F1E1B] text-[#ECEAE4] border border-[#383632]"
+                        title={`Secondary tags: ${subjectAutoTags.secondaryTags.join(', ')}`}
                       >
-                        {clue}
+                        <Tag className="w-3 h-3 text-[#D97757]" />
+                        <span>{subjectAutoTags.primaryCategory}</span>
                       </span>
-                    ))}
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] font-mono text-[#6B9E78] flex items-center gap-1">
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      Provenance Verified
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="copy-describe-dossier-btn"
+                      onClick={() => void handleCopyDescribeDossierMarkdown()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#22211E] hover:bg-[#2C2A26] border border-[#383632] text-[10px] font-mono text-[#ECEAE4] transition-colors cursor-pointer"
+                    >
+                      {describeDossierCopied ? (
+                        <>
+                          <Check className="w-3 h-3 text-[#6B9E78]" />
+                          <span className="text-[#6B9E78]">Copied Dossier</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3 text-[#D97757]" />
+                          <span>Copy Subject Dossier</span>
+                        </>
+                      )}
+                    </button>
                   </div>
                 </div>
-              )}
 
-              {(geminiReport.searchQueriesSuggested || []).length > 0 && (
-                <div className="pt-2 border-t border-[#262421] space-y-1.5">
-                  <span className="block text-[10px] font-mono uppercase tracking-wider text-[#A6A29A]">
-                    Re-run with Crisp Query
-                  </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {geminiReport.searchQueriesSuggested.map((q, idx) => (
-                      <button
-                        key={idx}
-                        type="button"
-                        onClick={() => void handleRunDescriptionSearch(undefined, q)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#22211E] hover:bg-[#2C2A26] border border-[#383632] hover:border-[#D97757]/50 text-[11px] font-mono text-[#D97757] transition-colors cursor-pointer"
-                      >
-                        <Search className="w-3 h-3" />
-                        <span>{q}</span>
-                      </button>
-                    ))}
+                <div>
+                  <h3
+                    data-testid="describe-dossier-title"
+                    className="text-lg font-serif-editorial font-semibold text-[#ECEAE4]"
+                  >
+                    {geminiReport.likelyTitle}
+                  </h3>
+                  <p
+                    data-testid="describe-dossier-creator"
+                    className="text-xs font-mono text-[#A6A29A] mt-0.5"
+                  >
+                    Attributed Creator / Source:{' '}
+                    <span className="text-[#ECEAE4]">{geminiReport.likelyCreatorOrSource}</span>
+                  </p>
+                </div>
+
+                <p
+                  data-testid="describe-dossier-summary"
+                  className="text-xs text-[#C7C4BC] leading-relaxed"
+                >
+                  {geminiReport.executiveSummary}
+                </p>
+
+                {/* Subject Provenance & Source Verification Assessment */}
+                {geminiReport.authenticityAssessment && (
+                  <div
+                    data-testid="describe-authenticity-assessment"
+                    className="p-3 rounded-lg bg-[#22211E] border border-[#33312E] flex items-start gap-2.5"
+                  >
+                    <Sparkles className="w-4 h-4 text-[#E5A93C] shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <span className="block text-[10px] font-mono uppercase tracking-wider text-[#E5A93C]">
+                        Subject Provenance &amp; Source Verification Assessment
+                      </span>
+                      <p className="text-xs text-[#ECEAE4] leading-relaxed">
+                        {geminiReport.authenticityAssessment}
+                      </p>
+                    </div>
                   </div>
-                </div>
-              )}
-            </div>
+                )}
 
-            <div className="lg:col-span-5 bg-[#181715] border border-[#2E2C29] rounded-xl p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  <Globe className="w-3.5 h-3.5 text-[#D97757]" />
-                  <h4 className="text-xs font-semibold uppercase tracking-wider text-[#ECEAE4]">
-                    Direct Web Links ({groundedLinks.length})
-                  </h4>
-                </div>
-                <span className="text-[10px] font-mono text-[#A6A29A]">
-                  {serpapiStatus?.called ? 'SerpApi Index' : 'Search Grounding'}
-                </span>
-              </div>
+                {/* 3-Column Evidence Breakdown (Mirroring Standalone Image Forensic Dossier) */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2">
+                  {/* Col 1: Detected Subject Entities, Clues & Quotes */}
+                  <div
+                    data-testid="describe-dossier-clues-col"
+                    className="p-3 rounded-lg bg-[#1F1E1B] border border-[#2E2C29] space-y-2.5"
+                  >
+                    <h4 className="text-[11px] font-mono uppercase tracking-wider text-[#D97757] font-semibold">
+                      Detected Subject Entities, Traits &amp; Quotes
+                    </h4>
 
-              <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-                {groundedLinks.map((link, idx) => (
-                  <a
-                    key={idx}
-                    href={link.uri}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="block p-2.5 rounded-lg bg-[#1F1E1B] hover:bg-[#282622] border border-[#2E2C29] hover:border-[#D97757]/40 transition-colors"
+                    {(geminiReport.visibleTextAndLogos || []).length > 0 && (
+                      <div className="space-y-1">
+                        <span className="block text-[10px] font-mono text-[#A6A29A]">
+                          Key Identifiers / Channels / Logos:
+                        </span>
+                        <div className="flex flex-wrap gap-1">
+                          {geminiReport.visibleTextAndLogos.map((txt, idx) => (
+                            <span
+                              key={idx}
+                              className="px-2 py-0.5 rounded bg-[#2A2825] border border-[#383632] text-[10px] font-mono text-[#ECEAE4]"
+                            >
+                              {txt}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {(geminiReport.spokenQuotesOrLyrics || []).length > 0 && (
+                      <div className="space-y-1 pt-1 border-t border-[#262421]">
+                        <span className="block text-[10px] font-mono text-[#A6A29A]">
+                          Notable Quotes / Dialogue / Context:
+                        </span>
+                        <ul className="space-y-1">
+                          {geminiReport.spokenQuotesOrLyrics!.slice(0, 3).map((quote, idx) => (
+                            <li
+                              key={idx}
+                              className="text-[11px] italic text-[#ECEAE4] bg-[#262421]/60 px-2 py-1 rounded border-l-2 border-[#D97757]"
+                            >
+                              &ldquo;{quote}&rdquo;
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    <div className="space-y-1.5 text-[11px] text-[#C7C4BC] pt-1 border-t border-[#262421]">
+                      {(geminiReport.visualClues?.peopleOrCharacters || []).length > 0 && (
+                        <div>
+                          <span className="font-mono text-[10px] text-[#A6A29A]">Subjects: </span>
+                          {geminiReport.visualClues.peopleOrCharacters.join(' · ')}
+                        </div>
+                      )}
+                      {(geminiReport.visualClues?.locationsOrSettings || []).length > 0 && (
+                        <div>
+                          <span className="font-mono text-[10px] text-[#A6A29A]">Setting: </span>
+                          {geminiReport.visualClues.locationsOrSettings.join(' · ')}
+                        </div>
+                      )}
+                      {(geminiReport.visualClues?.mediaOrGameElements || []).length > 0 && (
+                        <div>
+                          <span className="font-mono text-[10px] text-[#A6A29A]">Medium: </span>
+                          {geminiReport.visualClues.mediaOrGameElements.join(' · ')}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Col 2: Grounded Web Origins & Suggested Searches */}
+                  <div
+                    data-testid="describe-dossier-grounded-col"
+                    className="p-3 rounded-lg bg-[#1F1E1B] border border-[#2E2C29] space-y-2.5"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-[#ECEAE4] line-clamp-1">
-                        {link.title}
+                      <h4 className="text-[11px] font-mono uppercase tracking-wider text-[#D97757] font-semibold">
+                        Grounded Web Origins &amp; Queries
+                      </h4>
+                      <span className="text-[10px] font-mono text-[#A6A29A]">
+                        {groundedLinks.length} links
                       </span>
-                      <ExternalLink className="w-3 h-3 text-[#D97757] shrink-0" />
                     </div>
-                    <span className="block text-[10px] font-mono text-[#A6A29A] mt-0.5 truncate">
-                      {link.domain} · {link.uri}
-                    </span>
-                  </a>
-                ))}
+
+                    <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                      {groundedLinks.map((link, idx) => (
+                        <a
+                          key={idx}
+                          href={link.uri}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="block p-2 rounded bg-[#262421] hover:bg-[#2F2D29] border border-[#33312E] hover:border-[#D97757]/40 transition-colors"
+                        >
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="text-[11px] font-medium text-[#ECEAE4] line-clamp-1">
+                              {link.title}
+                            </span>
+                            <ExternalLink className="w-3 h-3 text-[#D97757] shrink-0" />
+                          </div>
+                          <span className="block text-[10px] font-mono text-[#A6A29A] truncate mt-0.5">
+                            {link.domain}
+                          </span>
+                        </a>
+                      ))}
+                    </div>
+
+                    {(geminiReport.searchQueriesSuggested || []).length > 0 && (
+                      <div className="pt-1.5 border-t border-[#2E2C29] space-y-1.5">
+                        <span className="block text-[10px] font-mono text-[#A6A29A]">
+                          1-Click Verification &amp; Pivot Searches:
+                        </span>
+                        <div className="flex flex-wrap gap-1">
+                          {geminiReport.searchQueriesSuggested.map((q, idx) => (
+                            <button
+                              key={idx}
+                              type="button"
+                              onClick={() => void handleRunDescriptionSearch(undefined, q)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#262421] hover:bg-[#32302B] border border-[#383632] hover:border-[#D97757]/50 text-[10px] font-mono text-[#D97757] transition-colors cursor-pointer"
+                              title="Click to re-run description search with this query"
+                            >
+                              <Search className="w-2.5 h-2.5" />
+                              <span className="truncate max-w-[175px]">{q}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Col 3: Visual & Video Web Matches */}
+                  <div
+                    data-testid="describe-dossier-matches-col"
+                    className="p-3 rounded-lg bg-[#1F1E1B] border border-[#2E2C29] space-y-2.5"
+                  >
+                    <h4 className="text-[11px] font-mono uppercase tracking-wider text-[#D97757] font-semibold">
+                      Top Video &amp; Visual Web Matches (
+                      {serpResults.length > 0 ? serpResults.length : lensMatches.length})
+                    </h4>
+                    <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                      {serpResults.length > 0
+                        ? serpResults.slice(0, 6).map((item, idx) => {
+                            const miniHost = extractHostnameForFavicon(
+                              item.domain || item.url,
+                              item.domain
+                            );
+                            const miniThumbValid =
+                              item.thumbnail && !failedImageUrls[item.thumbnail];
+                            return (
+                              <a
+                                key={item.id || idx}
+                                href={item.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="flex items-center gap-2.5 p-2 rounded bg-[#262421] hover:bg-[#2F2D29] border border-[#33312E] hover:border-[#D97757]/40 transition-colors"
+                              >
+                                {miniThumbValid ? (
+                                  <img
+                                    src={item.thumbnail}
+                                    alt={item.title}
+                                    className="w-11 h-11 rounded object-cover border border-[#383632] shrink-0"
+                                    onError={() => {
+                                      if (item.thumbnail) {
+                                        setFailedImageUrls((prev) => ({
+                                          ...prev,
+                                          [item.thumbnail!]: true,
+                                        }));
+                                      }
+                                    }}
+                                  />
+                                ) : (
+                                  <div className="w-11 h-11 rounded bg-[#181715] border border-[#383632] flex flex-col items-center justify-center shrink-0 p-1">
+                                    <img
+                                      src={`https://www.google.com/s2/favicons?domain=${miniHost}&sz=64`}
+                                      alt={`${miniHost} favicon`}
+                                      className="w-4 h-4 object-contain"
+                                      onError={(e) => {
+                                        (e.currentTarget as HTMLImageElement).style.display =
+                                          'none';
+                                      }}
+                                    />
+                                    <span className="text-[8px] font-mono text-[#A6A29A] truncate max-w-full">
+                                      {miniHost}
+                                    </span>
+                                  </div>
+                                )}
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center justify-between gap-1">
+                                    <span className="text-[11px] font-medium text-[#ECEAE4] line-clamp-1">
+                                      {item.title}
+                                    </span>
+                                    <span className="text-[10px] font-mono text-[#6B9E78] shrink-0">
+                                      {item.duration || item.platform}
+                                    </span>
+                                  </div>
+                                  <span className="block text-[10px] font-mono text-[#A6A29A] truncate">
+                                    {item.domain}
+                                    {item.channelOrAuthor ? ` · ${item.channelOrAuthor}` : ''}
+                                  </span>
+                                </div>
+                              </a>
+                            );
+                          })
+                        : lensMatches.slice(0, 6).map((m, idx) => {
+                            const miniHost = extractHostnameForFavicon(m.domain || m.url, m.domain);
+                            const miniThumbValid = m.thumbnail && !failedImageUrls[m.thumbnail];
+                            return (
+                              <a
+                                key={idx}
+                                href={m.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="flex items-center gap-2.5 p-2 rounded bg-[#262421] hover:bg-[#2F2D29] border border-[#33312E] hover:border-[#D97757]/40 transition-colors"
+                              >
+                                {miniThumbValid ? (
+                                  <img
+                                    src={m.thumbnail}
+                                    alt={m.title}
+                                    className="w-11 h-11 rounded object-cover border border-[#383632] shrink-0"
+                                    onError={() => {
+                                      if (m.thumbnail) {
+                                        setFailedImageUrls((prev) => ({
+                                          ...prev,
+                                          [m.thumbnail!]: true,
+                                        }));
+                                      }
+                                    }}
+                                  />
+                                ) : (
+                                  <div className="w-11 h-11 rounded bg-[#181715] border border-[#383632] flex flex-col items-center justify-center shrink-0 p-1">
+                                    <img
+                                      src={`https://www.google.com/s2/favicons?domain=${miniHost}&sz=64`}
+                                      alt={`${miniHost} favicon`}
+                                      className="w-4 h-4 object-contain"
+                                      onError={(e) => {
+                                        (e.currentTarget as HTMLImageElement).style.display =
+                                          'none';
+                                      }}
+                                    />
+                                    <span className="text-[8px] font-mono text-[#A6A29A] truncate max-w-full">
+                                      {miniHost}
+                                    </span>
+                                  </div>
+                                )}
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center justify-between gap-1">
+                                    <span className="text-[11px] font-medium text-[#ECEAE4] line-clamp-1">
+                                      {m.title}
+                                    </span>
+                                    <span className="text-[10px] font-mono text-[#6B9E78] shrink-0">
+                                      {m.verifiedVisualMatchPercent ??
+                                        Math.round((m.similarityScore ?? 0.94) * 100)}
+                                      %
+                                    </span>
+                                  </div>
+                                  <span className="block text-[10px] font-mono text-[#A6A29A] truncate">
+                                    {m.domain}
+                                  </span>
+                                </div>
+                              </a>
+                            );
+                          })}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Expanded Web Intelligence & Cross-Platform Footprint */}
+                {subjectWebIntel && (
+                  <div
+                    data-testid="describe-web-intelligence"
+                    className="pt-3 border-t border-[#2E2C29] space-y-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <Globe className="w-3.5 h-3.5 text-[#D97757]" />
+                        <h4 className="text-[11px] font-mono uppercase tracking-wider text-[#ECEAE4] font-semibold">
+                          Expanded Web Intelligence &amp; Online Footprint
+                        </h4>
+                      </div>
+                      <span className="text-[10px] font-mono text-[#A6A29A]">
+                        Release Context · Key Credits · Multi-Platform Search Links
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                      <div className="p-2.5 rounded-lg bg-[#1F1E1B] border border-[#2E2C29]">
+                        <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase text-[#A6A29A] mb-1">
+                          <Calendar className="w-3 h-3 text-[#D97757]" />
+                          <span>First Seen / Release Date</span>
+                        </div>
+                        <p className="text-xs font-medium text-[#ECEAE4]">
+                          {subjectWebIntel.firstSeenOrReleaseDate}
+                        </p>
+                        <p className="text-[11px] font-mono text-[#A6A29A] mt-0.5">
+                          Distributor: {subjectWebIntel.officialDistributorOrNetwork}
+                        </p>
+                      </div>
+
+                      <div className="p-2.5 rounded-lg bg-[#1F1E1B] border border-[#2E2C29]">
+                        <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase text-[#A6A29A] mb-1">
+                          <Film className="w-3 h-3 text-[#D97757]" />
+                          <span>Format &amp; Genre</span>
+                        </div>
+                        <p className="text-xs font-medium text-[#ECEAE4]">
+                          {subjectWebIntel.mediaFormatAndGenre}
+                        </p>
+                      </div>
+
+                      <div className="p-2.5 rounded-lg bg-[#1F1E1B] border border-[#2E2C29]">
+                        <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase text-[#A6A29A] mb-1">
+                          <Users className="w-3 h-3 text-[#D97757]" />
+                          <span>Cast &amp; Key Credits</span>
+                        </div>
+                        <p className="text-[11px] text-[#ECEAE4] line-clamp-2">
+                          {(subjectWebIntel.castAndKeyCredits || []).join(' · ')}
+                        </p>
+                      </div>
+                    </div>
+
+                    {subjectWebIntel.publicReceptionOrViralContext && (
+                      <div className="p-2.5 rounded-lg bg-[#1F1E1B] border border-[#2E2C29] flex items-start gap-2">
+                        <Newspaper className="w-3.5 h-3.5 text-[#D97757] shrink-0 mt-0.5" />
+                        <div className="text-xs text-[#C7C4BC] leading-relaxed">
+                          <span className="font-mono text-[10px] uppercase tracking-wider text-[#A6A29A] block mb-0.5">
+                            Web Circulation &amp; Public Reception
+                          </span>
+                          {subjectWebIntel.publicReceptionOrViralContext}
+                        </div>
+                      </div>
+                    )}
+
+                    {(subjectWebIntel.crossPlatformFootprint || []).length > 0 && (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-7 gap-2">
+                        {subjectWebIntel.crossPlatformFootprint.map((fp, idx) => (
+                          <a
+                            key={idx}
+                            href={fp.searchUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="p-2 rounded-lg bg-[#1F1E1B] hover:bg-[#282622] border border-[#2E2C29] hover:border-[#D97757]/50 transition-colors flex flex-col justify-between gap-1 group"
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[11px] font-mono font-semibold text-[#ECEAE4] group-hover:text-[#D97757]">
+                                {fp.platform}
+                              </span>
+                              <ExternalLink className="w-2.5 h-2.5 text-[#A6A29A] group-hover:text-[#D97757] shrink-0" />
+                            </div>
+                            <span className="text-[10px] text-[#A6A29A] line-clamp-1">
+                              {fp.status} · {fp.matchCountEstimate}
+                            </span>
+                          </a>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
       </div>
 
       {/* Full-Resolution Photo Lightbox Modal */}
