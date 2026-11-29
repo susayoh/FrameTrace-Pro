@@ -19,6 +19,11 @@ import {
   Film,
   Eye,
   KeyRound,
+  Globe,
+  Calendar,
+  Users,
+  Newspaper,
+  Tag,
 } from 'lucide-react';
 import {
   AggregatedLensMatch,
@@ -29,9 +34,12 @@ import {
 import {
   aggregateAndRankLensMatches,
   BatchCropAspectRatio,
+  buildEnrichedWebIntelligence,
   buildStandaloneImageForensicMarkdown,
   computeAspectRatioCropRect,
   computeMagnifierLensTransform,
+  computeSearchProgressStepInfo,
+  computeVideoContentAutoTags,
   evaluateFrameSharpness,
   formatImageAspectRatioLabel,
   getHighContrastVideoFilter,
@@ -39,6 +47,7 @@ import {
   synthesizeVisualMatchesFromGeminiReport,
 } from '../utils/frameMath';
 import { compressCanvasToJpegUnder450KB, cropFrameDataUrl } from '../utils/videoExtractor';
+import { BrandLogoMark } from './StartupSplashScreen';
 
 export interface ReverseImageSearchPanelProps {
   serpApiKey: string;
@@ -58,6 +67,7 @@ export interface ReverseImageSearchPanelProps {
     imageAsset?: StandaloneImageHistorySnapshot;
     previewImageUrl?: string;
   } | null;
+  showDevToolsMode?: boolean;
 }
 
 interface StandaloneImageAsset {
@@ -259,6 +269,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
   videoFrames = [],
   onRecordHistoryTrace,
   restoredHistoryTrace = null,
+  showDevToolsMode = false,
 }) => {
   const [imageAsset, setImageAsset] = useState<StandaloneImageAsset>({
     filename: SAMPLE_FORENSIC_STILLS[0].filename,
@@ -297,6 +308,8 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
   const [enableImageLens, setEnableImageLens] = useState<boolean>(true);
   const [isImageSearching, setIsImageSearching] = useState<boolean>(false);
   const [imageSearchStep, setImageSearchStep] = useState<string>('');
+  const [imageProgressPercent, setImageProgressPercent] = useState<number>(0);
+  const [imageRemainingSeconds, setImageRemainingSeconds] = useState<number>(0);
   const [imageGeminiReport, setImageGeminiReport] = useState<GeminiDetectiveReport | null>(
     INITIAL_STANDALONE_IMAGE_REPORT
   );
@@ -310,6 +323,19 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
 
   const imageFileInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepthRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!isImageSearching) return;
+    const timer = window.setInterval(() => {
+      setImageRemainingSeconds((prev) => (prev > 1 ? prev - 1 : 1));
+      setImageProgressPercent((prev) => {
+        if (prev >= 94) return prev;
+        const step = prev < 50 ? 4 : prev < 80 ? 2 : 1;
+        return Math.min(94, prev + step);
+      });
+    }, 650);
+    return () => window.clearInterval(timer);
+  }, [isImageSearching]);
 
   const showNotice = (msg: string) => {
     setStatusNotice(msg);
@@ -565,6 +591,8 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
     }
 
     setIsImageSearching(true);
+    setImageProgressPercent(15);
+    setImageRemainingSeconds(6);
     setImageGeminiError(null);
     setImageLensError(null);
 
@@ -590,8 +618,10 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
 
     try {
       if (enableImageGemini) {
+        setImageProgressPercent(28);
+        setImageRemainingSeconds(5);
         setImageSearchStep(
-          `Engine A · Analyzing standalone image "${imageAsset.filename}" (${imageAsset.width}×${imageAsset.height} px) with Gemini Multimodal Detective & Google Search Grounding...`
+          `Analyzing image "${imageAsset.filename}" (${imageAsset.width}×${imageAsset.height} px)...`
         );
 
         const resp = await fetch('/api/search/gemini', {
@@ -614,12 +644,11 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
 
         const data = await resp.json();
         if (!resp.ok || data.error) {
-          setImageGeminiError(data.error || `Gemini image analysis returned HTTP ${resp.status}`);
+          setImageGeminiError(data.error || `Image search returned status ${resp.status}`);
         } else if (data.report) {
           nextReport = data.report;
           setImageGeminiReport(data.report);
 
-          // Synthesize fresh visual matches for this image immediately from the report so matches never stay stuck on the sample video
           const synthesized = synthesizeVisualMatchesFromGeminiReport(data.report, [
             {
               id: 'standalone_image_1',
@@ -631,12 +660,15 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
           nextMatches = synthesized;
           setImageLensMatches(synthesized);
         }
+        setImageProgressPercent(72);
+        setImageRemainingSeconds(2);
       }
 
-      // Query /api/search/lens-frame if Engine B is enabled and either a SerpApi key is provided or Engine A did not already produce matches
       if (enableImageLens && (serpApiKey.trim() !== '' || nextMatches.length === 0)) {
+        setImageProgressPercent(78);
+        setImageRemainingSeconds(2);
         setImageSearchStep(
-          `Engine B · Querying Google Lens for exact visual matches of "${imageAsset.filename}"...`
+          `Finding matching web & video sources for "${imageAsset.filename}"...`
         );
 
         const lensResp = await fetch('/api/search/lens-frame', {
@@ -695,6 +727,8 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
       const msg = err instanceof Error ? err.message : 'Unexpected network error during reverse image search.';
       setImageGeminiError(msg);
     } finally {
+      setImageProgressPercent(100);
+      setImageRemainingSeconds(0);
       setIsImageSearching(false);
       setImageSearchStep('');
     }
@@ -762,15 +796,11 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
           <div className="flex flex-wrap items-center gap-2">
             <ImageIcon className="w-4 h-4 text-[#D97757] shrink-0" />
             <h2 className="text-base sm:text-lg font-serif-editorial font-semibold text-[#ECEAE4] tracking-tight">
-              Standalone Reverse Image Search &amp; Still Frame Forensics
+              Reverse Image Search
             </h2>
-            <span className="text-xs font-mono text-[#A6A29A]">
-              · Direct Image Upload, Clipboard Paste, URL &amp; ROI Inspection
-            </span>
           </div>
           <p className="text-xs text-[#A6A29A]">
-            Investigate any standalone photograph, screenshot, meme, or production still alongside
-            your video trace using Gemini Multimodal Detective and Google Lens.
+            Upload, paste, or crop any image, screenshot, or frame to find its original source and matching links across the web.
           </p>
         </div>
 
@@ -822,8 +852,6 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
               </span>
               <span aria-hidden="true" className="text-[#6E6A63]">·</span>
               <span className="text-[#A6A29A]">{kbSize} KB</span>
-              <span aria-hidden="true" className="text-[#6E6A63]">·</span>
-              <span className="text-emerald-400">Edge {imageAsset.sharpnessScore}</span>
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
@@ -988,17 +1016,10 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                 <div className="absolute bottom-3 left-3 w-4 h-4 border-b-2 border-l-2 border-[#D97757]/75" />
                 <div className="absolute bottom-3 right-3 w-4 h-4 border-b-2 border-r-2 border-[#D97757]/75" />
 
-                {/* Top-Left Optical Plate Badge */}
+                {/* Top-Left Image Size Badge */}
                 <div className="absolute top-3.5 left-5 px-2 py-0.5 rounded bg-[#141311]/80 backdrop-blur-xs border border-[#312F2B]/90 text-[10px] font-mono text-[#ECEAE4] flex items-center gap-1.5">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                  <span>OPTICAL PLATE · {imageAsset.width}×{imageAsset.height} ({aspectLabel})</span>
-                </div>
-
-                {/* Bottom-Right Color & Sharpness Telemetry Readout */}
-                <div className="absolute bottom-3.5 right-5 px-2 py-0.5 rounded bg-[#141311]/80 backdrop-blur-xs border border-[#312F2B]/90 text-[10px] font-mono text-[#A6A29A] flex items-center gap-2">
-                  <span className="text-[#D97757]">DCI-P3 / REC.709</span>
-                  <span>·</span>
-                  <span className="text-emerald-300">SHARPNESS {imageAsset.sharpnessScore}</span>
+                  <span>{imageAsset.width}×{imageAsset.height} ({aspectLabel})</span>
                 </div>
               </div>
             )}
@@ -1193,21 +1214,21 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
           </div>
         </div>
 
-        {/* Right 5 Columns: Standalone Reverse Image Search Engine Configuration & Execution */}
+        {/* Right 5 Columns: Image Summary & 1-Click Search */}
         <div className="lg:col-span-5 flex flex-col justify-between divide-y divide-[#312F2B]">
           <div className="p-5 space-y-3 bg-[#1A1917]/60">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-[#ECEAE4]">
-                Standalone Image Forensic Telemetry
+                Loaded Image Summary
               </span>
               <span className="text-[11px] font-mono text-[#D97757]">
-                SINGLE-FRAME DEEP TRACE
+                {imageAsset.isCropped ? `${imageAsset.activeRatio} CROP` : 'FULL IMAGE'}
               </span>
             </div>
 
             <div className="grid grid-cols-3 gap-2 text-center">
               <div className="p-2 rounded bg-[#141311] border border-[#2A2824]">
-                <span className="block text-[10px] font-mono text-[#A6A29A]">RESOLUTION</span>
+                <span className="block text-[10px] font-mono text-[#A6A29A]">DIMENSIONS</span>
                 <span className="text-xs font-mono font-semibold text-[#ECEAE4]">
                   {imageAsset.width}×{imageAsset.height}
                 </span>
@@ -1219,62 +1240,66 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                 </span>
               </div>
               <div className="p-2 rounded bg-[#141311] border border-[#2A2824]">
-                <span className="block text-[10px] font-mono text-[#A6A29A]">SHARPNESS</span>
+                <span className="block text-[10px] font-mono text-[#A6A29A]">FILE SIZE</span>
                 <span className="text-xs font-mono font-semibold text-emerald-400">
-                  {imageAsset.sharpnessScore}
+                  {kbSize} KB
                 </span>
               </div>
             </div>
           </div>
 
-          {/* Search Engines Checklist */}
+          {/* What Image Search Finds & External Lookup (or DevTools Engine Checkboxes when unlocked) */}
           <div className="p-5 flex-1 space-y-3">
             <span className="text-xs font-semibold text-[#ECEAE4] block">
-              Reverse Image Search Engines
+              {showDevToolsMode ? 'Reverse Image Search Engines (DevTools)' : 'What This Search Finds'}
             </span>
 
-            <div className="divide-y divide-[#312F2B] border-t border-b border-[#312F2B]">
-              <label className="py-3 flex items-start gap-3 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={enableImageGemini}
-                  onChange={(e) => setEnableImageGemini(e.target.checked)}
-                  className="mt-0.5 accent-[#D97757] rounded-xs"
-                />
-                <div className="space-y-0.5 text-xs">
-                  <span className="font-semibold text-[#ECEAE4] block">
-                    Engine A — Gemini Multimodal Image Detective
-                  </span>
-                  <p className="text-[#A6A29A] leading-relaxed">
-                    Identifies subject, artwork/film source, photographer/creator, visible OCR text
-                    &amp; watermarks, authenticity assessment, and Google Search Grounded links.
-                  </p>
-                </div>
-              </label>
+            {showDevToolsMode ? (
+              <div className="divide-y divide-[#312F2B] border-t border-b border-[#312F2B]">
+                <label className="py-2.5 flex items-start gap-3 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={enableImageGemini}
+                    onChange={(e) => setEnableImageGemini(e.target.checked)}
+                    className="mt-0.5 accent-[#D97757] rounded-xs"
+                  />
+                  <div className="space-y-0.5 text-xs">
+                    <span className="font-semibold text-[#ECEAE4] block">
+                      Engine A — Gemini Multimodal Image Detective
+                    </span>
+                    <p className="text-[#A6A29A] leading-relaxed">
+                      Identifies subject, creator, OCR text &amp; logos, and Google Search Grounded links.
+                    </p>
+                  </div>
+                </label>
 
-              <label className="py-3 flex items-start gap-3 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={enableImageLens}
-                  onChange={(e) => setEnableImageLens(e.target.checked)}
-                  className="mt-0.5 accent-[#D97757] rounded-xs"
-                />
-                <div className="space-y-0.5 text-xs">
-                  <span className="font-semibold text-[#ECEAE4] block">
-                    Engine B — Google Lens Exact Visual Match (SerpApi)
-                  </span>
-                  <p className="text-[#A6A29A] leading-relaxed">
-                    Uploads the image or cropped ROI directly to Google Lens to locate exact and
-                    partial web appearances across YouTube, Reddit, social media, and news archives.
-                  </p>
-                </div>
-              </label>
-            </div>
+                <label className="py-2.5 flex items-start gap-3 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={enableImageLens}
+                    onChange={(e) => setEnableImageLens(e.target.checked)}
+                    className="mt-0.5 accent-[#D97757] rounded-xs"
+                  />
+                  <div className="space-y-0.5 text-xs">
+                    <span className="font-semibold text-[#ECEAE4] block">
+                      Engine B — Google Lens Visual Match (SerpApi)
+                    </span>
+                    <p className="text-[#A6A29A] leading-relaxed">
+                      Finds exact and partial visual web appearances across YouTube, Reddit, and social media.
+                    </p>
+                  </div>
+                </label>
+              </div>
+            ) : (
+              <p className="text-xs text-[#A6A29A] leading-relaxed">
+                Automatically identifies the subject, title, creator, on-image text or logos, and finds matching appearances across YouTube, Reddit, social media, and news sites.
+              </p>
+            )}
 
-            {/* External 1-Click Reverse Image Search Engines */}
+            {/* External 1-Click Reverse Image Search Links */}
             <div className="pt-2 space-y-1.5">
               <span className="text-[11px] font-mono text-[#A6A29A] block">
-                EXTERNAL OSINT REVERSE IMAGE PIVOTS
+                EXTERNAL REVERSE IMAGE LOOKUP
               </span>
               <div className="flex flex-wrap items-center gap-1.5">
                 {[
@@ -1299,71 +1324,126 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
           </div>
 
           {/* Run Standalone Reverse Image Search Button */}
-          <div className="p-5 bg-[#1A1917]">
+          <div className="p-5 bg-[#1A1917] space-y-2.5">
             <button
               type="button"
               data-testid="run-standalone-image-search-btn"
               disabled={isImageSearching}
               onClick={handleRunStandaloneImageSearch}
-              className="w-full py-2.5 px-4 rounded-md bg-[#D97757] hover:bg-[#E28769] disabled:opacity-40 text-xs font-semibold text-[#141311] transition-colors flex items-center justify-center gap-2"
+              className="w-full py-2.5 px-4 rounded-md bg-[#D97757] hover:bg-[#E28769] disabled:opacity-40 text-xs font-semibold text-[#141311] transition-colors flex items-center justify-center gap-2 cursor-pointer"
             >
               {isImageSearching ? (
                 <>
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  <BrandLogoMark className="w-4 h-4 shrink-0" />
                   <span className="truncate">
-                    {imageSearchStep || 'Running Reverse Image Search...'}
+                    Searching ({imageProgressPercent}% · ~{imageRemainingSeconds}s left)
                   </span>
                 </>
               ) : (
                 <>
                   <Search className="w-3.5 h-3.5 shrink-0" />
                   <span>
-                    Run Reverse Image Search ({imageAsset.isCropped ? `${imageAsset.activeRatio} Crop` : 'Full Image'})
+                    Find Image Source ({imageAsset.isCropped ? `${imageAsset.activeRatio} Crop` : 'Full Image'})
                   </span>
                 </>
               )}
             </button>
+
+            {isImageSearching && (() => {
+              const imgStepInfo = computeSearchProgressStepInfo({
+                progressPercent: imageProgressPercent,
+                searchStepText: imageSearchStep,
+                isImageSearch: true,
+              });
+              return (
+                <div
+                  data-testid="standalone-image-search-progress"
+                  className="p-3 rounded-md bg-[#141311] border border-[#D97757]/45 space-y-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2 text-[11px]">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div className="p-1 rounded-full bg-[#1A1917] border border-[#D97757]/45 shrink-0">
+                        <BrandLogoMark size={18} spin />
+                      </div>
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="px-1.5 py-0.5 rounded bg-[#D97757]/20 border border-[#D97757]/50 text-[10px] font-mono font-bold text-[#D97757]">
+                            {imgStepInfo.stepBadgeText}
+                          </span>
+                          <span className="text-xs font-semibold text-[#ECEAE4] truncate">
+                            {imgStepInfo.stepTitle}
+                          </span>
+                        </div>
+                        <p className="text-[11px] font-mono text-[#A6A29A] truncate">
+                          {imgStepInfo.detailMessage}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="font-mono text-[#E28769] font-bold shrink-0">
+                      {imageProgressPercent}% · ~{imageRemainingSeconds}s left
+                    </span>
+                  </div>
+
+                  <div className="relative pt-1 pb-1">
+                    <div className="w-full h-2.5 rounded-full bg-[#24221F] overflow-hidden border border-[#312F2B]">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-[#D97757] via-[#F2A88D] to-[#D97757] animate-progress-shimmer transition-all duration-300 ease-out"
+                        style={{ width: `${Math.max(8, Math.min(100, imageProgressPercent))}%` }}
+                      />
+                    </div>
+                    <div
+                      style={{
+                        left: `clamp(10px, ${Math.max(8, Math.min(100, imageProgressPercent))}%, calc(100% - 10px))`,
+                      }}
+                      className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-5 h-5 rounded-full bg-[#141311] border border-[#D97757] shadow-[0_0_10px_rgba(217,119,87,0.8)] flex items-center justify-center transition-all duration-300 pointer-events-none"
+                    >
+                      <BrandLogoMark size={12} spin />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                    {imgStepInfo.steps.map((st) => (
+                      <div
+                        key={st.stepNumber}
+                        className={`px-2 py-1 rounded text-[10px] font-mono border flex items-center gap-1 truncate ${
+                          st.status === 'active'
+                            ? 'bg-[#D97757]/20 border-[#D97757] text-[#ECEAE4] font-semibold'
+                            : st.status === 'completed'
+                              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                              : 'bg-[#1A1917] border-[#2A2824] text-[#6E6A63]'
+                        }`}
+                      >
+                        {st.status === 'completed' ? (
+                          <Check className="w-2.5 h-2.5 text-emerald-400 shrink-0" />
+                        ) : st.status === 'active' ? (
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#D97757] animate-ping shrink-0" />
+                        ) : (
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#6E6A63] shrink-0" />
+                        )}
+                        <span className="truncate">{st.shortLabel}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
       </div>
 
       {/* Error Alerts if any */}
-      {(imageGeminiError || imageLensError) && (
+      {imageGeminiError && (
         <div className="p-4 bg-[#1A1917] border-b border-[#312F2B] space-y-2">
-          {imageGeminiError && (
-            <div
-              role="alert"
-              className="p-3.5 rounded-md bg-rose-950/30 border border-rose-500/40 flex items-start gap-2.5 text-xs"
-            >
-              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-              <div className="space-y-0.5">
-                <p className="font-semibold text-rose-200">Gemini Image Detective Notice</p>
-                <p className="text-rose-300/90">{imageGeminiError}</p>
-              </div>
+          <div
+            role="alert"
+            className="p-3.5 rounded-md bg-rose-950/30 border border-rose-500/40 flex items-start gap-2.5 text-xs"
+          >
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <p className="font-semibold text-rose-200">Image Search Notice</p>
+              <p className="text-rose-300/90">{imageGeminiError}</p>
             </div>
-          )}
-          {imageLensError && (
-            <div
-              role="alert"
-              className="p-3.5 rounded-md bg-[#D97757]/10 border border-[#D97757]/40 flex flex-wrap items-center justify-between gap-3 text-xs"
-            >
-              <div className="flex items-start gap-2.5">
-                <AlertTriangle className="w-4 h-4 text-[#D97757] shrink-0 mt-0.5" />
-                <div>
-                  <p className="font-semibold text-[#ECEAE4]">Google Lens (SerpApi) Notice</p>
-                  <p className="text-[#A6A29A]">{imageLensError}</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={onOpenSettings}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#ECEAE4] bg-[#2C2A26] hover:bg-[#383530] border border-[#D97757]/50 rounded-md transition-colors"
-              >
-                <KeyRound className="w-3.5 h-3.5 text-[#D97757]" />
-                <span>Configure SerpApi Key</span>
-              </button>
-            </div>
-          )}
+          </div>
         </div>
       )}
 
@@ -1518,16 +1598,16 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
               )}
             </div>
 
-            {/* Col 3: Ranked Google Lens Visual Matches for Still Image */}
+            {/* Col 3: Ranked Visual Matches for Still Image */}
             <div className="p-5 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <h4 className="text-xs font-mono font-medium text-[#A6A29A]">
-                  GOOGLE LENS VISUAL MATCHES ({imageLensMatches.length})
+                  VISUAL WEB MATCHES ({imageLensMatches.length})
                 </h4>
               </div>
               {imageLensMatches.length > 0 ? (
-                <div className="space-y-2.5">
-                  {imageLensMatches.slice(0, 4).map((match, idx) => {
+                <div className="space-y-2.5 max-h-[340px] overflow-y-auto pr-1">
+                  {imageLensMatches.slice(0, 8).map((match, idx) => {
                     const thumbSrc = resolveLensMatchThumbnail(
                       match,
                       [
@@ -1580,11 +1660,97 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                 </div>
               ) : (
                 <p className="text-xs text-[#6E6A63]">
-                  Enable Engine B with a SerpApi key to fetch exact Google Lens visual matches.
+                  Click Find Image Source above to discover matching pages across the web.
                 </p>
               )}
             </div>
           </div>
+
+          {/* Expanded Web Intelligence & Cross-Platform Footprint for Still Image */}
+          {(() => {
+            const imageWebIntel = buildEnrichedWebIntelligence(imageGeminiReport);
+            return (
+              <div
+                data-testid="standalone-image-web-intelligence"
+                className="p-5 bg-[#1A1917]/35 space-y-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Globe className="w-4 h-4 text-[#D97757]" />
+                    <h4 className="text-xs font-mono font-semibold text-[#ECEAE4] uppercase">
+                      Expanded Web Intelligence &amp; Online Footprint
+                    </h4>
+                  </div>
+                  <span className="text-[11px] font-mono text-[#A6A29A]">
+                    Release Date · Credits · News &amp; Social Coverage · {imageWebIntel.crossPlatformFootprint.length} Web Platforms
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div className="p-3 rounded-md bg-[#141311] border border-[#312F2B] space-y-1">
+                    <div className="flex items-center gap-1.5 text-[11px] font-mono text-[#A6A29A]">
+                      <Calendar className="w-3.5 h-3.5 text-[#D97757]" />
+                      <span>FIRST SEEN / RELEASE DATE</span>
+                    </div>
+                    <p className="text-xs font-medium text-[#ECEAE4]">
+                      {imageWebIntel.firstSeenOrReleaseDate}
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-md bg-[#141311] border border-[#312F2B] space-y-1">
+                    <div className="flex items-center gap-1.5 text-[11px] font-mono text-[#A6A29A]">
+                      <Film className="w-3.5 h-3.5 text-[#D97757]" />
+                      <span>FORMAT &amp; GENRE</span>
+                    </div>
+                    <p className="text-xs font-medium text-[#ECEAE4]">
+                      {imageWebIntel.mediaFormatAndGenre}
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-md bg-[#141311] border border-[#312F2B] space-y-1">
+                    <div className="flex items-center gap-1.5 text-[11px] font-mono text-[#A6A29A]">
+                      <Users className="w-3.5 h-3.5 text-[#D97757]" />
+                      <span>CAST &amp; KEY CREDITS</span>
+                    </div>
+                    <p className="text-xs font-medium text-[#ECEAE4] line-clamp-2">
+                      {imageWebIntel.castAndKeyCredits.join(' · ') ||
+                        imageGeminiReport.likelyCreatorOrSource}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-md bg-[#141311] border border-[#312F2B] space-y-1">
+                  <div className="flex items-center gap-1.5 text-[11px] font-mono text-[#A6A29A]">
+                    <Newspaper className="w-3.5 h-3.5 text-[#D97757]" />
+                    <span>WEB CIRCULATION &amp; PUBLIC RECEPTION</span>
+                  </div>
+                  <p className="text-xs text-[#ECEAE4]/90 leading-relaxed">
+                    {imageWebIntel.publicReceptionOrViralContext}
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+                  {imageWebIntel.crossPlatformFootprint.map((fp, idx) => (
+                    <a
+                      key={`${fp.platform}_${idx}`}
+                      href={fp.searchUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="p-2.5 rounded-md bg-[#141311] hover:bg-[#24221F] border border-[#312F2B] hover:border-[#D97757]/60 transition-colors flex flex-col justify-between gap-1 group"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-xs font-semibold text-[#ECEAE4] group-hover:text-[#D97757] truncate">
+                          {fp.platform}
+                        </span>
+                        <ExternalLink className="w-3 h-3 text-[#A6A29A] group-hover:text-[#D97757] shrink-0" />
+                      </div>
+                      <span className="text-[10px] font-mono text-[#D97757] truncate">
+                        {fp.matchCountEstimate}
+                      </span>
+                    </a>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
     </section>

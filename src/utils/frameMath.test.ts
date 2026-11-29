@@ -15,12 +15,14 @@ import {
   classifyPlatform,
   clusterGroundedLinksByCategory,
   computeAiAnomalyBackgroundJobState,
+  computeAiAnomalyBadgePulseAnimation,
   computeAiSimilarityTimelineTrend,
   computeAspectRatioCropRect,
   computeAutoExtractTimestamps,
   computeDeepSearchSegmentCandidates,
   computeDeepSearchTimestamps,
   computeDiffSliderClipGeometry,
+  computeExecutiveSummaryDisplayState,
   computeExponentialBackoffDelayMs,
   computeFilmstripSelectionAnimation,
   computeFrameSimilarityScore,
@@ -35,8 +37,10 @@ import {
   computeReferenceFramePixelSimilarity,
   computeSyntheticAnomalyScan,
   computeTrimmedSegmentCandidates,
+  computeVideoContentAutoTags,
   computeVideoPlayerAnomalyOverlayState,
   computeVisualSimilarityHeatmap,
+  computeSearchProgressStepInfo,
   createForensicZoomSnapshot,
   createFrameRegionAnnotation,
   decodeShareableTracePayload,
@@ -2634,6 +2638,305 @@ test('computeSyntheticAnomalyScan, computeReferenceFramePixelSimilarity, and com
   assert.equal(distSummary.slices[0].averageSimilarityScore, 98);
   assert.equal(distSummary.slices[1].shortLabel, 'Partial');
   assert.equal(distSummary.slices[2].shortLabel, 'Edited');
+
+  // 13. computeAiAnomalyBadgePulseAnimation configures subtle pulsing keyframes and CSS animation class for AI Anomaly warning badges in the filmstrip
+  const highPulse = computeAiAnomalyBadgePulseAnimation({
+    isFlaggedAnomaly: true,
+    severity: 'high',
+    combinedAnomalyRiskScore: 84,
+  });
+  assert.equal(highPulse.isFlaggedAnomaly, true);
+  assert.equal(highPulse.severity, 'high');
+  assert.equal(highPulse.cssAnimationClass, 'animate-ai-anomaly-badge-pulse');
+  assert.equal(highPulse.indicatorDotClass, 'animate-ping');
+  assert.deepEqual(highPulse.pulseKeyframes.scale, [1, 1.028, 1]);
+  assert.deepEqual(highPulse.pulseKeyframes.opacity, [0.92, 1, 0.92]);
+  assert.equal(highPulse.durationSeconds, 1.8);
+  assert.equal(highPulse.repeat, Number.POSITIVE_INFINITY);
+
+  const moderatePulse = computeAiAnomalyBadgePulseAnimation({
+    isFlaggedAnomaly: true,
+    severity: 'moderate',
+    combinedAnomalyRiskScore: 62,
+  });
+  assert.equal(moderatePulse.isFlaggedAnomaly, true);
+  assert.equal(moderatePulse.severity, 'moderate');
+  assert.equal(moderatePulse.cssAnimationClass, 'animate-ai-anomaly-badge-pulse');
+  assert.deepEqual(moderatePulse.pulseKeyframes.scale, [1, 1.018, 1]);
+  assert.equal(moderatePulse.durationSeconds, 2.3);
+
+  const cleanPulse = computeAiAnomalyBadgePulseAnimation({
+    isFlaggedAnomaly: false,
+    severity: 'clean',
+    combinedAnomalyRiskScore: 22,
+  });
+  assert.equal(cleanPulse.isFlaggedAnomaly, false);
+  assert.equal(cleanPulse.cssAnimationClass, '');
+  assert.equal(cleanPulse.durationSeconds, 0);
+  assert.deepEqual(cleanPulse.pulseKeyframes.scale, [1]);
+
+  // 14. computeVideoContentAutoTags categorizes uploaded videos into genre or content type buckets (Action, Documentary, Social Media, etc.)
+  const actionAutoTag = computeVideoContentAutoTags({
+    videoFilename: 'avengers-doomsday-official-teaser.mp4',
+    geminiReport: {
+      likelyTitle: 'Avengers: Doomsday — Official Teaser Trailer',
+      likelyCreatorOrSource: 'Marvel Studios',
+      confidenceLevel: 'High',
+      executiveSummary: 'High-stakes superhero battle sequence featuring Doctor Doom and explosive combat scenes.',
+      visibleTextAndLogos: ['MARVEL STUDIOS', 'DOOMSDAY'],
+      visualClues: {
+        peopleOrCharacters: ['Doctor Doom', 'Robert Downey Jr.'],
+        locationsOrSettings: ['Battlefield'],
+        mediaOrGameElements: ['2.39:1 Cinemascope'],
+      },
+      webIntelligence: {
+        firstSeenOrReleaseDate: 'July 2026',
+        mediaFormatAndGenre: 'Theatrical Superhero Action & Sci-Fi Film Teaser',
+        officialDistributorOrNetwork: 'Marvel Studios',
+        castAndKeyCredits: ['Robert Downey Jr.', 'Russo Brothers'],
+        publicReceptionOrViralContext: 'Debuted at SDCC and trended worldwide.',
+        webMentions: [],
+        crossPlatformFootprint: [],
+      },
+    },
+  });
+  assert.equal(actionAutoTag.primaryCategory, 'Action');
+  assert.ok(actionAutoTag.allBucketsMatched.includes('Action'));
+  assert.ok(actionAutoTag.secondaryTags.length >= 2);
+
+  const documentaryAutoTag = computeVideoContentAutoTags({
+    videoFilename: 'planet-earth-bbc-archive.mp4',
+    geminiReport: {
+      likelyTitle: 'Planet Earth III — BBC Nature Documentary Archive',
+      likelyCreatorOrSource: 'BBC Earth / National Geographic',
+      confidenceLevel: 'High',
+      executiveSummary: 'Wildlife documentary footage filmed in the Arctic tundra with narration and archival field interviews.',
+      visibleTextAndLogos: ['BBC EARTH', 'DOCUMENTARY ARCHIVE'],
+    },
+  });
+  assert.equal(documentaryAutoTag.primaryCategory, 'Documentary');
+  assert.ok(documentaryAutoTag.allBucketsMatched.includes('Documentary'));
+
+  const socialMediaAutoTag = computeVideoContentAutoTags({
+    videoFilename: 'viral-tiktok-reel-challenge.mp4',
+    geminiReport: {
+      likelyTitle: 'Viral TikTok & Instagram Reels Creator Vlog Clip',
+      likelyCreatorOrSource: 'TikTok Creator',
+      confidenceLevel: 'Medium',
+      executiveSummary: 'Short-form vertical social media clip recorded by a content creator influencer on TikTok and YouTube Shorts.',
+      visibleTextAndLogos: ['TikTok watermark', '9:16 Vertical Reel'],
+    },
+  });
+  assert.equal(socialMediaAutoTag.primaryCategory, 'Social Media');
+  assert.ok(socialMediaAutoTag.allBucketsMatched.includes('Social Media'));
+
+  // 15. computeSearchProgressStepInfo returns 4 structured steps and active step metadata for the animated logo progress bar
+  const step1Info = computeSearchProgressStepInfo({
+    progressPercent: 12,
+    searchStepText: 'Preparing extracted keyframes for search...',
+    isImageSearch: false,
+  });
+  assert.equal(step1Info.currentStepNumber, 1);
+  assert.equal(step1Info.totalSteps, 4);
+  assert.equal(step1Info.stepBadgeText, 'STEP 1 OF 4');
+  assert.equal(step1Info.steps[0].status, 'active');
+  assert.equal(step1Info.steps[1].status, 'pending');
+
+  const step3Info = computeSearchProgressStepInfo({
+    progressPercent: 68,
+    searchStepText: 'Identifying original title, studio, and genre buckets...',
+    isImageSearch: false,
+  });
+  assert.equal(step3Info.currentStepNumber, 3);
+  assert.equal(step3Info.stepBadgeText, 'STEP 3 OF 4');
+  assert.equal(step3Info.steps[0].status, 'completed');
+  assert.equal(step3Info.steps[1].status, 'completed');
+  assert.equal(step3Info.steps[2].status, 'active');
+  assert.equal(step3Info.steps[3].status, 'pending');
+
+  // 16. buildMarkdownReport compiles all identified metadata, forensic markers, and web match summaries for structured PDF report export
+  const structuredPdfMarkdown = buildMarkdownReport({
+    videoFilename: 'avengers-doomsday-official-teaser.mp4',
+    frameCount: 1,
+    frames: [
+      {
+        id: 'kf_pdf_1',
+        timestamp: 28,
+        formattedTime: '00:28.0',
+        dataUrl: 'data:image/jpeg;base64,abc',
+        originalDataUrl: 'data:image/jpeg;base64,abc',
+        width: 1920,
+        height: 1080,
+        originalWidth: 1920,
+        originalHeight: 1080,
+        sizeBytes: 185000,
+        selected: true,
+        sharpnessScore: 84,
+        label: 'Doctor Doom Entrance',
+        isCropped: false,
+        source: 'auto',
+      },
+    ],
+    geminiReport: {
+      likelyTitle: 'Avengers: Doomsday — Official Teaser Trailer',
+      likelyCreatorOrSource: 'Marvel Studios',
+      confidenceLevel: 'High',
+      executiveSummary: 'Official teaser trailer featuring Doctor Doom.',
+      visibleTextAndLogos: ['MARVEL STUDIOS', 'DOOMSDAY'],
+      spokenQuotesOrLyrics: ['New mask, same task.'],
+      visualClues: {
+        peopleOrCharacters: ['Doctor Doom'],
+        locationsOrSettings: ['Sanctum'],
+        mediaOrGameElements: ['2.39:1 Cinemascope'],
+      },
+      searchQueriesSuggested: ['Avengers Doomsday official teaser'],
+      groundedLinks: [
+        {
+          title: 'Marvel Studios Official Teaser',
+          uri: 'https://www.youtube.com/watch?v=doomsday_official',
+          domain: 'youtube.com',
+        },
+      ],
+      analyzedWithVideoAudio: true,
+    },
+    lensMatches: sampleDistributionMatches,
+    bookmarks: [
+      {
+        id: 'bm_1',
+        timestamp: 28.0,
+        formattedTime: '00:28.0',
+        label: 'Doctor Doom Mask Reveal',
+        createdAt: '2026-11-29T00:00:00Z',
+      },
+    ],
+  });
+  assert.ok(structuredPdfMarkdown.includes('## 1. Identified Media & Content Metadata'));
+  assert.ok(structuredPdfMarkdown.includes('Auto-Tagged Content Category:'));
+  assert.ok(structuredPdfMarkdown.includes('## 2. Forensic Markers, AI Detection & Keyframe Telemetry'));
+  assert.ok(structuredPdfMarkdown.includes('AI Detection & Synthetic Anomaly Scan Verdict'));
+  assert.ok(structuredPdfMarkdown.includes('Doctor Doom Mask Reveal'));
+  assert.ok(structuredPdfMarkdown.includes('## 3. Web Match Summaries & Cross-Platform Footprint'));
+  assert.ok(structuredPdfMarkdown.includes('Match Type Breakdown:'));
+  assert.ok(structuredPdfMarkdown.includes('Cross-Platform Web Footprint'));
+
+  // 17. computeExecutiveSummaryDisplayState powers the Executive Summary expand/collapse toggle in ResultsDashboard
+  const collapsedExecSummary = computeExecutiveSummaryDisplayState({
+    geminiReport: {
+      likelyTitle: 'Avengers: Doomsday — Official Teaser Trailer',
+      likelyCreatorOrSource: 'Marvel Studios',
+      executiveSummary:
+        'Multimodal keyframe and audio analysis confirms this sequence originates from the Marvel Studios theatrical teaser for Avengers: Doomsday featuring Robert Downey Jr. as Doctor Doom in 2.39:1 cinemascope.',
+      authenticityAssessment: 'Verified theatrical master cadence with no synthetic frame interpolation.',
+      visibleTextAndLogos: ['MARVEL STUDIOS', 'DOOMSDAY'],
+      visualClues: {
+        peopleOrCharacters: ['Doctor Doom', 'Robert Downey Jr.'],
+        locationsOrSettings: ['Citadel'],
+        mediaOrGameElements: ['2.39:1 Cinemascope'],
+      },
+    },
+    isExpanded: false,
+    maxPreviewChars: 100,
+  });
+  assert.equal(collapsedExecSummary.isExpanded, false);
+  assert.equal(collapsedExecSummary.toggleButtonLabel, 'Expand Full Findings');
+  assert.equal(collapsedExecSummary.isTruncatable, true);
+  assert.ok(collapsedExecSummary.previewText.endsWith('…'));
+  assert.ok(collapsedExecSummary.detailedHighlights.length >= 4);
+
+  const expandedExecSummary = computeExecutiveSummaryDisplayState({
+    geminiReport: {
+      likelyTitle: 'Avengers: Doomsday — Official Teaser Trailer',
+      executiveSummary: 'Short summary.',
+    },
+    isExpanded: true,
+  });
+  assert.equal(expandedExecSummary.isExpanded, true);
+  assert.equal(expandedExecSummary.toggleButtonLabel, 'Collapse Summary');
 });
+
+test('Hi-Fi Studio Music Player (258-Song Bundle): validateTrackForQueue, resolveCanonicalSongIdentity, parseLrcString, getActiveLyricIndex, and 258-song catalog', async () => {
+  const {
+    cleanSongTitleForLyrics,
+    resolveCanonicalSongIdentity,
+    parseLrcString,
+    getActiveLyricIndex,
+    getActiveLineProgress,
+    scoreLrcLibCandidate,
+  } = await import('../audio/songLyrics');
+  const {
+    isTruncatedPreviewUrl,
+    validateTrackForQueue,
+    SONG_TRACKS,
+    AUDIO_QUALITY_PRESETS,
+  } = await import('../audio/MusicPlayer');
+  const { IMPORTED_PLAYLIST_TRACKS } = await import('../audio/importedTracks');
+
+  // 1. Verify full 258-song catalog (10 core tracks + 248 imported tracks) and 4 EQ presets
+  const totalSongs = SONG_TRACKS.length + IMPORTED_PLAYLIST_TRACKS.length;
+  assert.equal(totalSongs, 258);
+  assert.equal(AUDIO_QUALITY_PRESETS.length, 4);
+
+  // 2. Audio Completeness & Truncation Validator rejects 30s preview URLs and short clips
+  assert.equal(
+    isTruncatedPreviewUrl('https://p.scdn.co/mp3-preview/abc123456'),
+    true
+  );
+  assert.equal(
+    isTruncatedPreviewUrl('/audio/trap-queen-full.mp3'),
+    false
+  );
+
+  const validTrackReport = validateTrackForQueue(SONG_TRACKS[0]);
+  assert.equal(validTrackReport.valid, true);
+
+  // 3. Canonical track metadata cleaner strips Nightcore/Sped-Up tags and maps uploaders
+  assert.equal(
+    cleanSongTitleForLyrics('Trap Queen (Nightcore Sped Up TikTok Version)'),
+    'Trap Queen'
+  );
+  const canonicalIdentity = resolveCanonicalSongIdentity(
+    'clarity_nightcore',
+    'Clarity (Nightcore)',
+    'Syrex'
+  );
+  assert.equal(canonicalIdentity.canonicalTitle, 'Clarity');
+  assert.equal(canonicalIdentity.primaryArtist, 'Zedd');
+
+  // 4. LRC parser and real-time active line + word-by-word progress calculator
+  const sampleLrc = [
+    '[00:00.00] 1738, ayy, I am like hey what is up hello',
+    '[00:05.00] Seen your pretty ass soon as you came in the door',
+    '[00:10.00] I just wanna chill got a sack for us to roll',
+  ].join('\n');
+  const parsed = parseLrcString(sampleLrc, 1.0, 222);
+  assert.equal(parsed.length, 3);
+  assert.equal(parsed[0].timeSec, 0);
+  assert.equal(parsed[1].timeSec, 5);
+
+  const activeIdx = getActiveLyricIndex(parsed, 7.5, 0);
+  assert.equal(activeIdx, 1);
+  const progress = getActiveLineProgress(parsed, activeIdx, 7.5, 0);
+  assert.ok(progress > 0.45 && progress < 0.6);
+
+  // 5. Multi-factor canonical LRCLIB candidate scorer
+  const scored = scoreLrcLibCandidate(
+    {
+      trackName: 'Clarity',
+      artistName: 'Zedd',
+      duration: 271,
+      syncedLyrics:
+        '[00:00.00] High dive into frozen waves\n[00:08.00] Where the past comes back to life\n[00:16.00] Fight fear for the selfish pain\n[00:24.00] It was worth it every time\n[00:32.00] Hold still right before we crash\n[00:40.00] Cause we both know how this ends',
+    },
+    canonicalIdentity,
+    241
+  );
+  assert.ok(scored.score > 100);
+});
+
+
+
+
+
+
 
 

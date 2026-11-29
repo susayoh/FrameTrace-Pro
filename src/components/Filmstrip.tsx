@@ -41,6 +41,7 @@ import {
   BatchCropAspectRatio,
   buildSingleFrameMarkdown,
   buildSourceComparisonPairForFrame,
+  computeAiAnomalyBadgePulseAnimation,
   computeAspectRatioCropRect,
   computeDiffSliderClipGeometry,
   computeFilmstripSelectionAnimation,
@@ -129,7 +130,7 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
   onToggleCompareMode: externalToggleCompareMode,
   showDevTelemetry = false,
   highlightedFrameId = null,
-  isAnomalyFlaggingEnabled = false,
+  isAnomalyFlaggingEnabled = true,
   onToggleAnomalyFlagging,
   anomalyConfidenceThreshold = 56,
   filterMode: externalFilterMode,
@@ -153,6 +154,9 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
   const setFilterMode = (nextMode: FilmstripFilterMode) => {
     setInternalFilterMode(nextMode);
     onChangeFilterMode?.(nextMode);
+    if (nextMode === 'flagged_anomalies' && !isAnomalyFlaggingEnabled) {
+      onToggleAnomalyFlagging?.(true);
+    }
   };
   const [similarityThreshold, setSimilarityThreshold] = useState<number>(85);
   const [sortMode, setSortMode] = useState<FilmstripSortMode>('timestamp_asc');
@@ -629,260 +633,288 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
       aria-label="Extracted Keyframes Filmstrip"
       className="bg-[#22211E] border border-[#312F2B] rounded-lg overflow-hidden"
     >
-      {/* Filmstrip Toolbar Header */}
-      <div className="px-3.5 sm:px-5 py-3.5 border-b border-[#312F2B] flex flex-wrap items-center justify-between gap-3 sm:gap-4">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <h2 className="text-base font-serif-editorial font-semibold text-[#ECEAE4] tracking-tight">
-            Keyframes
-          </h2>
-          <span className="px-2 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-xs font-mono text-[#A6A29A]">
-            {selectedCount} of {frames.length} selected
-            {labeledCount > 0 ? ` · ${labeledCount} labeled` : ''}
-          </span>
-          {isAnomalyFlaggingEnabled && (
-            <span
-              data-testid="filmstrip-anomaly-active-banner-badge"
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/20 border border-rose-500/60 text-rose-200 text-xs font-mono font-semibold"
-            >
-              <AlertTriangle className="w-3 h-3 text-rose-400" />
-              <span>
-                AI Anomaly Detection Active ({syntheticAnomalyScan.flaggedFramesCount} Tagged &lsquo;AI Anomaly&rsquo;)
-              </span>
+      {/* Filmstrip Toolbar Header — Organized into 2 Clean Rows for Readability */}
+      <div className="px-3.5 sm:px-5 py-3.5 border-b border-[#312F2B] space-y-3 bg-[#1A1917]/40">
+        {/* Row 1: Step Title, Selection Counter, Pulsing AI Anomaly Status & Quick Selection Actions */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h2 className="text-base font-serif-editorial font-semibold text-[#ECEAE4] tracking-tight">
+              2. Extracted Keyframes
+            </h2>
+            <span className="px-2.5 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-xs font-mono text-[#ECEAE4]">
+              <strong>{selectedCount}</strong> of {frames.length} selected for search
+              {labeledCount > 0 ? ` · ${labeledCount} labeled` : ''}
             </span>
-          )}
+            {isAnomalyFlaggingEnabled ? (
+              <span
+                data-testid="filmstrip-anomaly-active-banner-badge"
+                data-anomaly-pulse="active"
+                onClick={() => onToggleAnomalyFlagging?.(false)}
+                title="Click to toggle AI Anomaly warning badges in the filmstrip"
+                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/60 text-rose-200 text-xs font-mono font-semibold animate-ai-anomaly-badge-pulse cursor-pointer"
+              >
+                <span className="relative flex h-2 w-2 shrink-0">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75" />
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-rose-400" />
+                </span>
+                <AlertTriangle className="w-3 h-3 text-rose-400 animate-pulse" />
+                <span>
+                  {syntheticAnomalyScan.flaggedFramesCount} Tagged &lsquo;AI Anomaly&rsquo;
+                </span>
+              </span>
+            ) : (
+              onToggleAnomalyFlagging && (
+                <button
+                  type="button"
+                  data-testid="filmstrip-enable-anomaly-badges-btn"
+                  onClick={() => onToggleAnomalyFlagging(true)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-[#141311] hover:bg-rose-950/35 border border-rose-500/40 text-rose-300 text-xs font-mono transition-colors cursor-pointer"
+                >
+                  <AlertTriangle className="w-3 h-3 text-rose-400" />
+                  <span>
+                    Show &lsquo;AI Anomaly&rsquo; Badges ({syntheticAnomalyScan.flaggedFramesCount})
+                  </span>
+                </button>
+              )
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={frames.length === 0}
+              onClick={() => onSelectAll(true)}
+              className="px-2.5 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] disabled:opacity-40 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Select All
+            </button>
+            <button
+              type="button"
+              disabled={frames.length === 0}
+              onClick={() => onSelectAll(false)}
+              className="px-2.5 py-1.5 text-xs font-medium text-[#A6A29A] hover:text-[#ECEAE4] bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] disabled:opacity-40 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Clear Selection
+            </button>
+            <button
+              type="button"
+              disabled={selectedCount === 0 || isZipping}
+              onClick={handleBulkDownloadZip}
+              aria-label={`Download ZIP of ${selectedCount} selected keyframes`}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#ECEAE4] bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] disabled:opacity-40 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Archive className="w-3.5 h-3.5 text-[#D97757]" />
+              <span>{isZipping ? 'Zipping...' : `Download ZIP (${selectedCount})`}</span>
+            </button>
+
+            {showDevTelemetry && (
+              <button
+                type="button"
+                disabled={selectedCount === 0}
+                onClick={handleBulkRemoveClick}
+                data-testid="bulk-remove-selected-btn"
+                aria-label={`Bulk remove ${selectedCount} selected keyframes`}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-rose-300 bg-[#1A1917] hover:bg-rose-950/35 border border-[#312F2B] hover:border-rose-500/40 disabled:opacity-40 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5 text-rose-400" />
+                <span>Remove Selected</span>
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Source / Reference Frame Selector for AI Similarity Score (Pixel-Difference Analysis) */}
-          {frames.length > 0 && activeReferenceFrame && (
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#1A1917] border border-sky-500/45 text-xs font-mono">
-              <Crosshair className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-              <label
-                htmlFor="filmstrip-reference-frame-select"
-                className="text-[#A6A29A] text-[11px] whitespace-nowrap"
-              >
-                Source / Ref Frame:
-              </label>
+        {/* Row 2: Filter / Sort / Reference Frame (Left) & Frame Editing / Comparison Tools (Right) */}
+        <div className="pt-2.5 border-t border-[#2A2824] flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Filter Dropdown: All Frames, Selected Frames, Labeled Frames, Low Similarity (< Threshold) */}
+            <div className="relative inline-flex items-center">
+              <Filter className="w-3.5 h-3.5 text-[#D97757] absolute left-2.5 pointer-events-none" />
               <select
-                id="filmstrip-reference-frame-select"
-                data-testid="filmstrip-reference-frame-select"
-                aria-label="Choose Source or Reference frame from timeline for AI Similarity Score pixel-difference analysis"
-                value={activeReferenceFrame.id}
-                onChange={(e) => setReferenceFrameId(e.target.value)}
-                className="bg-[#141311] text-sky-300 border border-[#312F2B] rounded px-1.5 py-0.5 text-xs font-mono font-semibold focus:outline-none focus:border-sky-400 cursor-pointer"
+                value={filterMode}
+                onChange={(e) => setFilterMode(e.target.value as FilmstripFilterMode)}
+                data-testid="filmstrip-filter-select"
+                aria-label="Filter keyframes in filmstrip"
+                className="pl-8 pr-3 py-1.5 text-xs font-medium bg-[#141311] hover:bg-[#2C2A26] border border-[#312F2B] focus:border-[#D97757] rounded-md text-[#ECEAE4] focus:outline-none transition-colors cursor-pointer"
               >
-                {frames.map((f, fIdx) => (
-                  <option key={f.id} value={f.id}>
-                    Ref #{String(fIdx + 1).padStart(2, '0')} · TC {f.formattedTime}
-                    {f.label ? ` (${f.label.slice(0, 18)})` : ''}
-                  </option>
-                ))}
+                <option value="all">Filter: All Frames ({frames.length})</option>
+                <option value="selected">Selected Frames ({selectedCount})</option>
+                <option value="labeled">Labeled Frames ({labeledCount})</option>
+                <option value="flagged_anomalies">
+                  Flagged AI Anomalies Only ({syntheticAnomalyScan.flaggedFramesCount})
+                </option>
+                <option value="below_threshold">
+                  Low Similarity (&lt; {similarityThreshold}%) ({belowThresholdCount})
+                </option>
               </select>
             </div>
-          )}
 
-          {/* Filter Dropdown: All Frames, Selected Frames, Labeled Frames, Low Similarity (< Threshold) */}
-          <div className="relative inline-flex items-center">
-            <Filter className="w-3.5 h-3.5 text-[#D97757] absolute left-2.5 pointer-events-none" />
-            <select
-              value={filterMode}
-              onChange={(e) => setFilterMode(e.target.value as FilmstripFilterMode)}
-              data-testid="filmstrip-filter-select"
-              aria-label="Filter keyframes in filmstrip"
-              className="pl-8 pr-3 py-1.5 text-xs font-medium bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] focus:border-[#D97757] rounded-md text-[#ECEAE4] focus:outline-none transition-colors cursor-pointer"
-            >
-              <option value="all">All Frames ({frames.length})</option>
-              <option value="selected">Selected Frames ({selectedCount})</option>
-              <option value="labeled">Labeled Frames ({labeledCount})</option>
-              <option value="flagged_anomalies">
-                Anomaly Gallery — Flagged Anomalies Only ({syntheticAnomalyScan.flaggedFramesCount})
-              </option>
-              <option value="below_threshold">
-                Low Similarity (&lt; {similarityThreshold}% Anomaly) ({belowThresholdCount})
-              </option>
-            </select>
-          </div>
+            {/* Anomaly Similarity Threshold Selector */}
+            {filterMode === 'below_threshold' && (
+              <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-[#141311] border border-[#D97757]/60 text-xs font-mono">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <label htmlFor="similarity-threshold-select" className="text-[#A6A29A] text-[11px]">
+                  Threshold:
+                </label>
+                <select
+                  id="similarity-threshold-select"
+                  data-testid="filmstrip-similarity-threshold-select"
+                  aria-label="Similarity score anomaly threshold percentage"
+                  value={similarityThreshold}
+                  onChange={(e) => setSimilarityThreshold(Number(e.target.value))}
+                  className="bg-[#1A1917] text-[#ECEAE4] border border-[#312F2B] rounded px-1.5 py-0.5 text-xs font-mono focus:outline-none focus:border-[#D97757] cursor-pointer"
+                >
+                  <option value={70}>&lt; 70%</option>
+                  <option value={75}>&lt; 75%</option>
+                  <option value={80}>&lt; 80%</option>
+                  <option value={85}>&lt; 85%</option>
+                  <option value={90}>&lt; 90%</option>
+                  <option value={95}>&lt; 95%</option>
+                </select>
+              </div>
+            )}
 
-          {/* Anomaly Similarity Threshold Selector */}
-          {filterMode === 'below_threshold' && (
-            <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-[#1A1917] border border-[#D97757]/60 text-xs font-mono">
-              <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-              <label htmlFor="similarity-threshold-select" className="text-[#A6A29A] text-[11px]">
-                Threshold:
-              </label>
+            {/* Sort By Dropdown: Timestamp (Asc/Desc) or Label (Alphabetical) */}
+            <div className="relative inline-flex items-center">
+              <ArrowUpDown className="w-3.5 h-3.5 text-[#D97757] absolute left-2.5 pointer-events-none" />
               <select
-                id="similarity-threshold-select"
-                data-testid="filmstrip-similarity-threshold-select"
-                aria-label="Similarity score anomaly threshold percentage"
-                value={similarityThreshold}
-                onChange={(e) => setSimilarityThreshold(Number(e.target.value))}
-                className="bg-[#141311] text-[#ECEAE4] border border-[#312F2B] rounded px-1.5 py-0.5 text-xs font-mono focus:outline-none focus:border-[#D97757] cursor-pointer"
+                value={sortMode}
+                onChange={(e) => setSortMode(e.target.value as FilmstripSortMode)}
+                data-testid="filmstrip-sort-select"
+                aria-label="Sort by"
+                className="pl-8 pr-3 py-1.5 text-xs font-medium bg-[#141311] hover:bg-[#2C2A26] border border-[#312F2B] focus:border-[#D97757] rounded-md text-[#ECEAE4] focus:outline-none transition-colors cursor-pointer"
               >
-                <option value={70}>&lt; 70%</option>
-                <option value={75}>&lt; 75%</option>
-                <option value={80}>&lt; 80%</option>
-                <option value={85}>&lt; 85%</option>
-                <option value={90}>&lt; 90%</option>
-                <option value={95}>&lt; 95%</option>
+                <option value="timestamp_asc">Sort: Timestamp (Earliest)</option>
+                <option value="timestamp_desc">Sort: Timestamp (Latest)</option>
+                <option value="label_asc">Sort: Label (A–Z)</option>
               </select>
             </div>
-          )}
 
-          {/* Sort By Dropdown: Timestamp (Asc/Desc) or Label (Alphabetical) */}
-          <div className="relative inline-flex items-center">
-            <ArrowUpDown className="w-3.5 h-3.5 text-[#D97757] absolute left-2.5 pointer-events-none" />
-            <select
-              value={sortMode}
-              onChange={(e) => setSortMode(e.target.value as FilmstripSortMode)}
-              data-testid="filmstrip-sort-select"
-              aria-label="Sort by"
-              className="pl-8 pr-3 py-1.5 text-xs font-medium bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] focus:border-[#D97757] rounded-md text-[#ECEAE4] focus:outline-none transition-colors cursor-pointer"
-            >
-              <option value="timestamp_asc">Sort by: Timestamp (Asc)</option>
-              <option value="timestamp_desc">Sort by: Timestamp (Desc)</option>
-              <option value="label_asc">Sort by: Label (Alphabetical)</option>
-            </select>
+            {/* Source / Reference Frame Selector for AI Similarity Score (Pixel-Difference Analysis) */}
+            {frames.length > 0 && activeReferenceFrame && (
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#141311] border border-sky-500/40 text-xs font-mono">
+                <Crosshair className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <label
+                  htmlFor="filmstrip-reference-frame-select"
+                  className="text-[#A6A29A] text-[11px] whitespace-nowrap"
+                >
+                  Ref Frame:
+                </label>
+                <select
+                  id="filmstrip-reference-frame-select"
+                  data-testid="filmstrip-reference-frame-select"
+                  aria-label="Choose Source or Reference frame from timeline for AI Similarity Score pixel-difference analysis"
+                  value={activeReferenceFrame.id}
+                  onChange={(e) => setReferenceFrameId(e.target.value)}
+                  className="bg-[#1A1917] text-sky-300 border border-[#312F2B] rounded px-1.5 py-0.5 text-xs font-mono font-semibold focus:outline-none focus:border-sky-400 cursor-pointer"
+                >
+                  {frames.map((f, fIdx) => (
+                    <option key={f.id} value={f.id}>
+                      #{String(fIdx + 1).padStart(2, '0')} · {f.formattedTime}
+                      {f.label ? ` (${f.label.slice(0, 16)})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
 
-          {/* Auto-Label Button: Suggests & applies frame labels from Gemini report's visibleTextAndLogos & scene descriptions */}
-          <button
-            type="button"
-            disabled={frames.length === 0}
-            onClick={handleAutoLabelFrames}
-            data-testid="filmstrip-auto-label-btn"
-            aria-expanded={isAutoLabelOpen}
-            aria-label="Auto-Label keyframes using Gemini visibleTextAndLogos and scene descriptions"
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 ${
-              isAutoLabelOpen
-                ? 'bg-[#2C2A26] border-[#D97757] text-[#ECEAE4] font-semibold'
-                : 'bg-[#1A1917] hover:bg-[#2C2A26] border-[#D97757]/60 text-[#ECEAE4]'
-            }`}
-          >
-            <Wand2 className="w-3.5 h-3.5 text-[#D97757]" />
-            <span>Auto-Label</span>
-          </button>
-
-          {/* Bulk / Pattern Rename Button */}
-          <button
-            type="button"
-            disabled={frames.length === 0}
-            onClick={() => setIsBulkRenameOpen((prev) => !prev)}
-            data-testid="filmstrip-bulk-rename-btn"
-            aria-expanded={isBulkRenameOpen}
-            aria-label="Bulk rename frame labels using a pattern"
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 ${
-              isBulkRenameOpen
-                ? 'bg-[#2C2A26] border-[#D97757] text-[#ECEAE4] font-semibold'
-                : 'bg-[#1A1917] hover:bg-[#2C2A26] border-[#312F2B] text-[#ECEAE4]'
-            }`}
-          >
-            <PencilLine className="w-3.5 h-3.5 text-[#D97757]" />
-            <span>Bulk Rename</span>
-          </button>
-
-          {/* Batch Crop Button: Applies a predefined aspect ratio (16:9, 4:3, 9:16, etc.) to all currently selected frames */}
-          <button
-            type="button"
-            disabled={frames.length === 0 || selectedCount === 0}
-            onClick={() => setIsBatchCropOpen((prev) => !prev)}
-            data-testid="filmstrip-batch-crop-btn"
-            aria-expanded={isBatchCropOpen}
-            aria-label={`Batch Crop (${selectedCount} selected keyframes)`}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 ${
-              isBatchCropOpen
-                ? 'bg-[#2C2A26] border-[#D97757] text-[#ECEAE4] font-semibold'
-                : 'bg-[#1A1917] hover:bg-[#2C2A26] border-[#D97757]/60 text-[#ECEAE4]'
-            }`}
-          >
-            <Crop className="w-3.5 h-3.5 text-[#D97757]" />
-            <span>Batch Crop ({selectedCount})</span>
-          </button>
-
-          {/* Compare Mode Toggle Button (Inline A/B Keyframe Overlay & Draggable Diff Slider) */}
-          <button
-            type="button"
-            disabled={frames.length < 2}
-            onClick={handleToggleCompareMode}
-            aria-pressed={isCompareMode}
-            data-testid="toggle-compare-mode-btn"
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 cursor-pointer ${
-              isCompareMode
-                ? 'bg-[#D97757] border-[#D97757] text-[#141311] font-semibold'
-                : 'bg-[#1A1917] hover:bg-[#2C2A26] border-[#D97757]/60 text-[#ECEAE4]'
-            }`}
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span>{isCompareMode ? 'Exit Compare Mode' : 'Compare Mode (Diff Slider)'}</span>
-          </button>
-
-          {/* Compare Selected Button (opens side-by-side view of all selected keyframes in modal) */}
-          <button
-            type="button"
-            disabled={selectedCount < 2}
-            onClick={handleOpenCompareSelected}
-            data-testid="compare-selected-btn"
-            aria-label={`Compare Selected (${selectedCount} keyframes)`}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#141311] bg-[#D97757] hover:bg-[#E28769] disabled:opacity-40 rounded-md transition-colors whitespace-nowrap shrink-0"
-          >
-            <Columns2 className="w-3.5 h-3.5" />
-            <span>Compare Selected ({selectedCount})</span>
-          </button>
-
-          {isCompareMode && compareFrameA && compareFrameB && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {/* Auto-Label Button */}
             <button
               type="button"
-              onClick={() => setIsCompareModalOpen(true)}
-              data-testid="open-compare-overlay-btn"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#141311] bg-[#ECEAE4] hover:bg-white rounded-md transition-colors whitespace-nowrap shrink-0"
+              disabled={frames.length === 0}
+              onClick={handleAutoLabelFrames}
+              data-testid="filmstrip-auto-label-btn"
+              aria-expanded={isAutoLabelOpen}
+              aria-label="Auto-Label keyframes using detected text, logos, and scene descriptions"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 cursor-pointer ${
+                isAutoLabelOpen
+                  ? 'bg-[#2C2A26] border-[#D97757] text-[#ECEAE4] font-semibold'
+                  : 'bg-[#141311] hover:bg-[#2C2A26] border-[#312F2B] text-[#ECEAE4]'
+              }`}
             >
-              <Maximize2 className="w-3.5 h-3.5" />
-              <span>View Side-by-Side</span>
+              <Wand2 className="w-3.5 h-3.5 text-[#D97757]" />
+              <span>Auto-Label</span>
             </button>
-          )}
 
-          <button
-            type="button"
-            disabled={selectedCount === 0 || isZipping}
-            onClick={handleBulkDownloadZip}
-            aria-label={`Download ZIP of ${selectedCount} selected keyframes`}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#ECEAE4] bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] disabled:opacity-40 rounded-md transition-colors whitespace-nowrap shrink-0"
-          >
-            <Archive className="w-3.5 h-3.5 text-[#D97757]" />
-            <span>{isZipping ? 'Zipping...' : `Download ZIP (${selectedCount})`}</span>
-          </button>
-
-          <div className="h-4 w-px bg-[#312F2B] mx-0.5 hidden sm:block" />
-
-          <button
-            type="button"
-            disabled={frames.length === 0}
-            onClick={() => onSelectAll(true)}
-            className="px-2.5 py-1.5 text-xs font-medium text-[#A6A29A] hover:text-[#ECEAE4] bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] disabled:opacity-40 rounded-md transition-colors whitespace-nowrap shrink-0"
-          >
-            Select All
-          </button>
-          <button
-            type="button"
-            disabled={frames.length === 0}
-            onClick={() => onSelectAll(false)}
-            className="px-2.5 py-1.5 text-xs font-medium text-[#A6A29A] hover:text-[#ECEAE4] bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] disabled:opacity-40 rounded-md transition-colors whitespace-nowrap shrink-0"
-          >
-            Clear
-          </button>
-
-          {showDevTelemetry && (
+            {/* Bulk / Pattern Rename Button */}
             <button
               type="button"
-              disabled={selectedCount === 0}
-              onClick={handleBulkRemoveClick}
-              data-testid="bulk-remove-selected-btn"
-              aria-label={`Bulk remove ${selectedCount} selected keyframes`}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-rose-300 bg-[#1A1917] hover:bg-rose-950/35 border border-[#312F2B] hover:border-rose-500/40 disabled:opacity-40 rounded-md transition-colors whitespace-nowrap shrink-0"
+              disabled={frames.length === 0}
+              onClick={() => setIsBulkRenameOpen((prev) => !prev)}
+              data-testid="filmstrip-bulk-rename-btn"
+              aria-expanded={isBulkRenameOpen}
+              aria-label="Bulk rename frame labels using a pattern"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 cursor-pointer ${
+                isBulkRenameOpen
+                  ? 'bg-[#2C2A26] border-[#D97757] text-[#ECEAE4] font-semibold'
+                  : 'bg-[#141311] hover:bg-[#2C2A26] border-[#312F2B] text-[#ECEAE4]'
+              }`}
             >
-              <Trash2 className="w-3.5 h-3.5 text-rose-400" />
-              <span>Remove Selected</span>
+              <PencilLine className="w-3.5 h-3.5 text-[#D97757]" />
+              <span>Rename</span>
             </button>
-          )}
+
+            {/* Batch Crop Button */}
+            <button
+              type="button"
+              disabled={frames.length === 0 || selectedCount === 0}
+              onClick={() => setIsBatchCropOpen((prev) => !prev)}
+              data-testid="filmstrip-batch-crop-btn"
+              aria-expanded={isBatchCropOpen}
+              aria-label={`Batch Crop (${selectedCount} selected keyframes)`}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 cursor-pointer ${
+                isBatchCropOpen
+                  ? 'bg-[#2C2A26] border-[#D97757] text-[#ECEAE4] font-semibold'
+                  : 'bg-[#141311] hover:bg-[#2C2A26] border-[#312F2B] text-[#ECEAE4]'
+              }`}
+            >
+              <Crop className="w-3.5 h-3.5 text-[#D97757]" />
+              <span>Batch Crop ({selectedCount})</span>
+            </button>
+
+            {/* Compare Mode Toggle Button (Inline A/B Keyframe Overlay & Draggable Diff Slider) */}
+            <button
+              type="button"
+              disabled={frames.length < 2}
+              onClick={handleToggleCompareMode}
+              aria-pressed={isCompareMode}
+              data-testid="toggle-compare-mode-btn"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 cursor-pointer ${
+                isCompareMode
+                  ? 'bg-[#D97757] border-[#D97757] text-[#141311] font-semibold'
+                  : 'bg-[#141311] hover:bg-[#2C2A26] border-[#312F2B] text-[#ECEAE4]'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>{isCompareMode ? 'Exit Diff Slider' : 'Diff Slider'}</span>
+            </button>
+
+            {/* Compare Selected Button (opens side-by-side view of all selected keyframes in modal) */}
+            <button
+              type="button"
+              disabled={selectedCount < 2}
+              onClick={handleOpenCompareSelected}
+              data-testid="compare-selected-btn"
+              aria-label={`Compare Selected (${selectedCount} keyframes)`}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#141311] bg-[#D97757] hover:bg-[#E28769] disabled:opacity-40 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Columns2 className="w-3.5 h-3.5" />
+              <span>Compare ({selectedCount})</span>
+            </button>
+
+            {isCompareMode && compareFrameA && compareFrameB && (
+              <button
+                type="button"
+                onClick={() => setIsCompareModalOpen(true)}
+                data-testid="open-compare-overlay-btn"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#141311] bg-[#ECEAE4] hover:bg-white rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+                <span>Side-by-Side</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -895,12 +927,11 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
             <span className="font-semibold text-rose-200">
-              ANOMALY GALLERY FILTER ACTIVE
+              AI DETECTOR FILTER ACTIVE
             </span>
             <span className="text-[#A6A29A]">·</span>
             <span className="text-[#ECEAE4]">
-              Displaying ONLY {visibleFrames.length} of {frames.length} keyframes flagged as
-              anomalies (≥{anomalyConfidenceThreshold}% synthetic threshold)
+              Showing {visibleFrames.length} of {frames.length} keyframes flagged for AI or visual edits (≥{anomalyConfidenceThreshold}% risk)
             </span>
           </div>
           <button
@@ -914,7 +945,7 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
         </div>
       )}
 
-      {/* Auto-Label Suggestions Panel (powered by Gemini report's visibleTextAndLogos & scene descriptions) */}
+      {/* Auto-Label Suggestions Panel */}
       {isAutoLabelOpen && frames.length > 0 && (
         <div
           data-testid="auto-label-suggestions-panel"
@@ -925,13 +956,10 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
               <Wand2 className="w-4 h-4 text-[#D97757] shrink-0" />
               <div>
                 <h3 className="text-xs font-semibold text-[#ECEAE4]">
-                  Auto-Label Suggestions — Gemini Visible Text, Logos &amp; Scene Clues
+                  Auto-Label Suggestions — Detected Text, Logos &amp; Scene Clues
                 </h3>
                 <p className="text-[11px] text-[#A6A29A]">
-                  Matched against Gemini report&apos;s{' '}
-                  <code className="text-[#ECEAE4] font-mono">visibleTextAndLogos</code> (
-                  {geminiReport?.visibleTextAndLogos?.length || 0} detected) and visual scene
-                  descriptions. Click any chip below to assign a specific label to a frame.
+                  Based on {geminiReport?.visibleTextAndLogos?.length || 0} detected on-screen text/logo clues and scene descriptions. Click any chip below to assign a label to a frame.
                 </p>
               </div>
             </div>
@@ -1994,7 +2022,13 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
             const isSourceCompareToggled = sourceCompareToggleIds.includes(frame.id);
             const anomalyAssessment = syntheticAnomalyScan.assessmentsByFrameId[frame.id];
             const isFlaggedByAnomalyToggle =
-              Boolean(isAnomalyFlaggingEnabled) && Boolean(anomalyAssessment?.isFlaggedAnomaly);
+              Boolean(isAnomalyFlaggingEnabled || filterMode === 'flagged_anomalies') &&
+              Boolean(anomalyAssessment?.isFlaggedAnomaly);
+            const anomalyBadgePulse = computeAiAnomalyBadgePulseAnimation({
+              isFlaggedAnomaly: isFlaggedByAnomalyToggle,
+              severity: anomalyAssessment?.severity,
+              combinedAnomalyRiskScore: anomalyAssessment?.combinedAnomalyRiskScore,
+            });
             const refSimilarity =
               referenceSimilarityById[frame.id] ||
               (activeReferenceFrame
@@ -2055,25 +2089,47 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                     className="w-full h-full object-cover cursor-pointer"
                   />
 
-                  {/* 'AI Anomaly' Warning Badge on Thumbnail when Automatic AI Anomaly Detection is Enabled */}
+                  {/* Subtle Pulsing 'AI Anomaly' Warning Badge on Thumbnail when Automatic AI Anomaly Detection is Enabled */}
                   {isFlaggedByAnomalyToggle && anomalyAssessment && (
-                    <div
+                    <motion.div
                       data-testid={`filmstrip-anomaly-flag-badge-${index}`}
                       data-ai-anomaly-badge="true"
+                      data-anomaly-pulse="active"
+                      data-anomaly-severity={anomalyBadgePulse.severity}
                       title={anomalyAssessment.summaryNote}
-                      className="absolute inset-x-0 top-10 z-15 mx-2.5 px-2.5 py-1 rounded bg-rose-600/95 border border-rose-300/70 text-white text-[10px] font-mono font-bold flex items-center justify-between gap-1.5 shadow-[0_0_16px_rgba(244,63,94,0.85)] pointer-events-none"
+                      initial={false}
+                      animate={{
+                        scale: anomalyBadgePulse.pulseKeyframes.scale,
+                        opacity: anomalyBadgePulse.pulseKeyframes.opacity,
+                        boxShadow: anomalyBadgePulse.pulseKeyframes.boxShadow,
+                        borderColor: anomalyBadgePulse.pulseKeyframes.borderColor,
+                      }}
+                      transition={{
+                        duration: anomalyBadgePulse.durationSeconds,
+                        repeat: Number.POSITIVE_INFINITY,
+                        ease: anomalyBadgePulse.ease,
+                      }}
+                      className={`absolute inset-x-0 top-10 z-15 mx-2.5 px-2 py-1 rounded bg-rose-600/95 border border-rose-300/70 text-white text-[10px] font-mono font-bold flex items-center justify-between gap-1.5 shadow-[0_0_16px_rgba(244,63,94,0.85)] pointer-events-none ${anomalyBadgePulse.cssAnimationClass}`}
                     >
-                      <span className="inline-flex items-center gap-1 truncate">
-                        <AlertTriangle className="w-3 h-3 shrink-0 text-amber-200" />
+                      <span className="inline-flex items-center gap-1 min-w-0 truncate">
+                        <span
+                          data-testid={`filmstrip-anomaly-pulse-dot-${index}`}
+                          className="relative flex h-2 w-2 shrink-0"
+                        >
+                          <span
+                            className={`${anomalyBadgePulse.indicatorDotClass} absolute inline-flex h-full w-full rounded-full bg-amber-300 opacity-80`}
+                          />
+                          <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-200" />
+                        </span>
+                        <AlertTriangle className="w-3 h-3 shrink-0 text-amber-200 animate-pulse" />
                         <span className="truncate">
                           AI Anomaly · {anomalyAssessment.anomalyCategory}
                         </span>
                       </span>
-                      <span className="px-1.5 py-0.2 rounded bg-black/45 text-rose-100 text-[9px] shrink-0">
-                        Edge {anomalyAssessment.highFreqEdgeArtifactScore}% · Noise{' '}
-                        {anomalyAssessment.colorNoiseChromaScore}%
+                      <span className="px-1.5 py-0.2 rounded bg-black/45 text-rose-100 text-[9px] shrink-0 whitespace-nowrap">
+                        {anomalyAssessment.combinedAnomalyRiskScore}% Risk
                       </span>
-                    </div>
+                    </motion.div>
                   )}
 
                   {/* Live Forensic Bounding Box & Highlight Region Overlay on Keyframe Thumbnail */}
@@ -2264,7 +2320,7 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                     )}
 
                     {/* Small 'Info' Badge showing Dimensions and Timestamp + Hover Trigger for Granular Metadata Popover */}
-                    <div className="flex items-center gap-1">
+                    <div className="flex flex-wrap items-center justify-end gap-1 min-w-0">
                       {isHighlightedByScrubber && (
                         <span
                           data-testid={`filmstrip-active-keyframe-badge-${index}`}
@@ -2309,7 +2365,7 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                           );
                         }}
                         title="Toggle Compare on this keyframe to display the floating Inspect badge for side-by-side verification with the original source frame"
-                        className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-mono transition-colors cursor-pointer whitespace-nowrap ${
+                        className={`inline-flex items-center gap-1 px-1.5 py-1 rounded border text-[10px] font-mono transition-colors cursor-pointer whitespace-nowrap ${
                           isSourceCompareToggled
                             ? 'bg-[#D97757] border-[#D97757] text-[#141311] font-bold shadow'
                             : 'bg-[#141311]/90 hover:bg-[#141311] border-[#3E3B36] hover:border-[#D97757] text-[#ECEAE4]'
@@ -2321,17 +2377,16 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                       <button
                         type="button"
                         data-testid={`frame-info-badge-${index}`}
+                        title={`${frame.width}×${frame.height} px · TC ${frame.formattedTime}`}
                         aria-label={`Frame ${index + 1} info: ${frame.width}×${frame.height} at ${frame.formattedTime}`}
                         onMouseEnter={() => setHoveredInfoFrameId(frame.id)}
                         onMouseLeave={() => setHoveredInfoFrameId(null)}
                         onFocus={() => setHoveredInfoFrameId(frame.id)}
                         onBlur={() => setHoveredInfoFrameId(null)}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#141311]/90 hover:bg-[#141311] border border-[#3E3B36] hover:border-[#D97757] text-[11px] font-mono text-[#ECEAE4] transition-colors cursor-help whitespace-nowrap"
+                        className="inline-flex items-center gap-1 px-1.5 py-1 rounded bg-[#141311]/90 hover:bg-[#141311] border border-[#3E3B36] hover:border-[#D97757] text-[10px] font-mono text-[#ECEAE4] transition-colors cursor-help whitespace-nowrap"
                       >
                         <Info className="w-3 h-3 text-[#D97757] shrink-0" />
-                        <span>
-                          {frame.width}×{frame.height} · {frame.formattedTime}
-                        </span>
+                        <span>{frame.formattedTime}</span>
                       </button>
                     </div>
                   </div>
@@ -2345,7 +2400,7 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                           data-ai-similarity-score={refSimilarity.aiSimilarityScore}
                           data-pixel-diff-percent={refSimilarity.pixelDiffPercentage}
                           title={`AI Similarity Score: ${refSimilarity.aiSimilarityScore}% visually similar to Source Reference Frame #${refSimilarity.referenceFrameNumber} (TC ${refSimilarity.referenceFormattedTime}) · ${refSimilarity.diagnosticNote}`}
-                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-mono font-semibold whitespace-nowrap ${
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-mono font-semibold min-w-0 truncate ${
                             refSimilarity.isReferenceFrame
                               ? 'bg-sky-500/95 border-sky-300 text-[#141311] font-bold shadow-sm'
                               : refSimilarity.modificationStatus === 'Slight Modification' ||
@@ -2355,10 +2410,10 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                           }`}
                         >
                           <Crosshair className="w-2.5 h-2.5 shrink-0" />
-                          <span>
+                          <span className="truncate">
                             {refSimilarity.isReferenceFrame
-                              ? `AI Similarity Score: 100% (Source Ref #${refSimilarity.referenceFrameNumber})`
-                              : `AI Similarity Score: ${refSimilarity.aiSimilarityScore}% vs Source #${refSimilarity.referenceFrameNumber} (ΔPx ${refSimilarity.pixelDiffPercentage}%)`}
+                              ? `100% Sim (Source Ref #${refSimilarity.referenceFrameNumber})`
+                              : `Sim: ${refSimilarity.aiSimilarityScore}% vs Ref #${refSimilarity.referenceFrameNumber} (Δ${refSimilarity.pixelDiffPercentage}%)`}
                           </span>
                         </span>
 
@@ -2379,9 +2434,9 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                       </div>
                     )}
 
-                    <div className="flex items-center justify-between gap-2 pointer-events-none">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-[#ECEAE4] font-medium whitespace-nowrap">
+                    <div className="flex items-center justify-between gap-1.5 pointer-events-none">
+                      <div className="flex items-center gap-1 min-w-0">
+                        <span className="text-[#ECEAE4] font-medium whitespace-nowrap text-[11px]">
                           TC {frame.formattedTime}
                         </span>
                         <span
@@ -2389,19 +2444,31 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                           data-similarity-score={simScore}
                           className={`px-1.5 py-0.5 rounded border text-[10px] font-mono font-semibold whitespace-nowrap shrink-0 ${
                             isBelowThreshold
-                              ? 'bg-amber-950/90 border-amber-500/70 text-amber-300'
+                              ? 'bg-amber-950/90 border-amber-500/70 text-amber-300 animate-ai-anomaly-badge-pulse'
                               : 'bg-emerald-950/90 border-emerald-500/60 text-emerald-300'
                           }`}
                         >
                           {simScore}% {isBelowThreshold ? 'Anomaly' : 'Match'}
                         </span>
+                        {isFlaggedByAnomalyToggle && anomalyAssessment && (
+                          <span
+                            data-testid={`frame-bottom-ai-anomaly-badge-${index}`}
+                            data-ai-anomaly-badge="true"
+                            data-anomaly-pulse="active"
+                            title={`AI Anomaly (${anomalyAssessment.combinedAnomalyRiskScore}% risk)`}
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-600/95 border border-rose-300/80 text-white text-[10px] font-mono font-bold whitespace-nowrap shrink-0 ${anomalyBadgePulse.cssAnimationClass}`}
+                          >
+                            <AlertTriangle className="w-2.5 h-2.5 text-amber-200 shrink-0 animate-pulse" />
+                            <span>AI Anomaly</span>
+                          </span>
+                        )}
                         {frame.label && frame.label.trim() && (
-                          <span className="px-1.5 py-0.5 rounded bg-[#D97757]/90 text-[#141311] font-sans font-semibold text-[10px] truncate max-w-[115px]">
+                          <span className="px-1.5 py-0.5 rounded bg-[#D97757]/90 text-[#141311] font-sans font-semibold text-[10px] truncate max-w-[95px]">
                             {frame.label.trim()}
                           </span>
                         )}
                       </div>
-                      <span className="text-[#ECEAE4]/90 whitespace-nowrap shrink-0">
+                      <span className="text-[#ECEAE4]/90 whitespace-nowrap shrink-0 text-[11px]">
                         {kbSize} KB
                       </span>
                     </div>
@@ -2489,19 +2556,19 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
 
                   {/* Individual Keyframe Action Menu: Annotate (Canvas ROI), Crop, Rename, Download Frame (Original Resolution), Export to Markdown, Delete */}
                   <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex items-center justify-between gap-1">
                       <button
                         type="button"
                         data-testid={`annotate-frame-btn-${index}`}
                         onClick={() => setAnnotatingFrameId(frame.id)}
                         aria-label={`Annotate bounding boxes or highlight regions on frame at ${frame.formattedTime}`}
-                        className={`flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 text-xs font-medium rounded border transition-colors whitespace-nowrap cursor-pointer ${
+                        className={`flex-1 inline-flex items-center justify-center gap-1 px-1.5 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap cursor-pointer ${
                           frameAnnotations.length > 0
                             ? 'bg-[#2C2A26] border-[#D97757] text-[#ECEAE4] font-semibold'
                             : 'bg-[#22211E] hover:bg-[#2C2A26] border-[#312F2B] hover:border-[#D97757]/60 text-[#ECEAE4]'
                         }`}
                       >
-                        <Square className="w-3.5 h-3.5 text-[#D97757]" />
+                        <Square className="w-3 h-3 text-[#D97757] shrink-0" />
                         <span>
                           Annotate{frameAnnotations.length > 0 ? ` (${frameAnnotations.length})` : ''}
                         </span>
@@ -2511,9 +2578,9 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                         type="button"
                         onClick={() => onOpenCrop(frame)}
                         aria-label={`Crop frame at ${frame.formattedTime}`}
-                        className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded transition-colors whitespace-nowrap"
+                        className="flex-1 inline-flex items-center justify-center gap-1 px-1.5 py-1 text-[11px] font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded transition-colors whitespace-nowrap"
                       >
-                        <Crop className="w-3.5 h-3.5 text-[#A6A29A]" />
+                        <Crop className="w-3 h-3 text-[#A6A29A] shrink-0" />
                         <span>Crop</span>
                       </button>
 
@@ -2522,9 +2589,9 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                         data-testid={`rename-frame-btn-${index}`}
                         onClick={() => handleOpenRenameForFrame(frame)}
                         aria-label={`Rename or bulk pattern rename frame at ${frame.formattedTime}`}
-                        className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] hover:border-[#D97757]/60 rounded transition-colors whitespace-nowrap"
+                        className="flex-1 inline-flex items-center justify-center gap-1 px-1.5 py-1 text-[11px] font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] hover:border-[#D97757]/60 rounded transition-colors whitespace-nowrap"
                       >
-                        <PencilLine className="w-3.5 h-3.5 text-[#D97757]" />
+                        <PencilLine className="w-3 h-3 text-[#D97757] shrink-0" />
                         <span>Rename</span>
                       </button>
 
@@ -2532,7 +2599,7 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                         type="button"
                         onClick={() => onDeleteFrame(frame.id)}
                         aria-label={`Delete frame at ${frame.formattedTime}`}
-                        className="p-1.5 text-[#A6A29A] hover:text-rose-400 bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded transition-colors"
+                        className="p-1 text-[#A6A29A] hover:text-rose-400 bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded transition-colors shrink-0"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -2545,14 +2612,14 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                         onClick={() => handleDownloadOriginalFrame(frame)}
                         title={`Download frame in original resolution (${origW}×${origH} px)`}
                         aria-label={`Download Frame at ${frame.formattedTime} in original resolution (${origW}×${origH} px)`}
-                        className="inline-flex items-center justify-center gap-1.5 px-2 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] hover:border-[#D97757]/60 rounded transition-colors whitespace-nowrap"
+                        className="inline-flex items-center justify-center gap-1 px-1.5 py-1.5 text-[11px] font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] hover:border-[#D97757]/60 rounded transition-colors whitespace-nowrap"
                       >
                         {downloadedFrameId === frame.id ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          <Check className="w-3 h-3 text-emerald-400 shrink-0" />
                         ) : (
-                          <Download className="w-3.5 h-3.5 text-[#D97757] shrink-0" />
+                          <Download className="w-3 h-3 text-[#D97757] shrink-0" />
                         )}
-                        <span>Download Frame</span>
+                        <span className="truncate">Download Frame</span>
                       </button>
 
                       <button
@@ -2560,17 +2627,17 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                         data-testid={`export-frame-markdown-btn-${index}`}
                         onClick={() => handleExportSingleFrameMarkdown(frame, index + 1)}
                         aria-label={`Export to Markdown for frame at ${frame.formattedTime}`}
-                        className="inline-flex items-center justify-center gap-1.5 px-2 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] hover:border-[#D97757]/60 rounded transition-colors whitespace-nowrap"
+                        className="inline-flex items-center justify-center gap-1 px-1.5 py-1.5 text-[11px] font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] hover:border-[#D97757]/60 rounded transition-colors whitespace-nowrap"
                       >
                         {isMarkdownCopied ? (
                           <>
-                            <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                            <Check className="w-3 h-3 text-emerald-400 shrink-0" />
                             <span className="text-emerald-300 truncate">Copied MD</span>
                           </>
                         ) : (
                           <>
-                            <FileText className="w-3.5 h-3.5 text-[#D97757] shrink-0" />
-                            <span className="truncate">Export to Markdown</span>
+                            <FileText className="w-3 h-3 text-[#D97757] shrink-0" />
+                            <span className="truncate">Copy Markdown</span>
                           </>
                         )}
                       </button>

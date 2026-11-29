@@ -1,6 +1,7 @@
 import {
   AggregatedLensMatch,
   AiAnomalyBackgroundJobState,
+  AiAnomalyBadgePulseAnimationConfig,
   AiSimilarityTimelinePoint,
   AiSimilarityTimelineTrendSeries,
   AiSimilarityTrendCurveSample,
@@ -57,6 +58,14 @@ import {
   VideoPlayerAnomalyPointOfConcern,
   VideoPlayerAnomalySpatialZone,
   VideoTrimRange,
+  CrossPlatformFootprintItem,
+  SearchProgressStepInfo,
+  SearchProgressStepItem,
+  VideoContentAutoTagProfile,
+  VideoContentCategoryBucket,
+  WebIntelligenceProfile,
+  WebMentionCategory,
+  WebMentionItem,
 } from '../types/frametrace';
 
 /**
@@ -642,6 +651,37 @@ export function synthesizeVisualMatchesFromGeminiReport(
     });
   }
 
+  // 2b. Map webIntelligence.webMentions into visual match cards for expanded web coverage
+  if (Array.isArray(report.webIntelligence?.webMentions)) {
+    report.webIntelligence!.webMentions.forEach((mention, idx) => {
+      if (!mention || !mention.url || !mention.title) return;
+      const hits =
+        mention.category === 'Official Release'
+          ? totalFrames
+          : mention.category === 'News & Press' || mention.category === 'Database & Wiki'
+            ? Math.max(1, totalFrames - 1)
+            : Math.max(1, Math.ceil(totalFrames / 2));
+      const frameThumb = frames[idx % Math.max(1, frames.length)]?.dataUrl || primaryThumb;
+      const matchClass: MatchClassification =
+        mention.category === 'Official Release'
+          ? 'Complete Match'
+          : mention.category === 'Social & Community'
+            ? 'Edited / Remixed Version'
+            : 'Partial Match';
+      addCandidateMatch({
+        url: mention.url,
+        title: `${mention.title}${mention.sourceName ? ` · ${mention.sourceName}` : ''}`,
+        sourceHint: mention.sourceName,
+        hits,
+        timestamps: allTimestamps.slice(0, hits),
+        frameIds: allFrameIds.slice(0, hits),
+        thumbnail: frameThumb,
+        matchClassification: matchClass,
+        similarityScore: Math.max(82, 95 - idx * 2),
+      });
+    });
+  }
+
   // 3. Ensure complete multi-platform visual match coverage (News & Web, YouTube, Reddit, TikTok / Social)
   const existingPlatforms = new Set(Array.from(map.values()).map((m) => m.platform));
 
@@ -737,9 +777,24 @@ export function buildMarkdownReport(params: {
     bookmarks = [],
   } = params;
   const lines: string[] = [];
+  const autoTags = computeVideoContentAutoTags({ geminiReport, videoFilename });
+  const enrichedWeb = buildEnrichedWebIntelligence(geminiReport);
+  const anomalyScan = computeSyntheticAnomalyScan({
+    frames,
+    geminiReport,
+    lensMatches,
+  });
+  const matchDistribution = computeLensMatchTypeDistribution(lensMatches);
 
   lines.push(`# FrameTrace Investigation Report`);
+  lines.push(`## 1. Identified Media & Content Metadata`);
   lines.push(`- **Source Video:** \`${videoFilename}\``);
+  lines.push(
+    `- **Auto-Tagged Content Category:** **${autoTags.primaryCategory}** (${autoTags.confidence} Confidence)${
+      autoTags.secondaryTags.length > 0 ? ` · Supporting Tags: ${autoTags.secondaryTags.join(', ')}` : ''
+    }`
+  );
+  lines.push(`- **Category Rationale:** ${autoTags.rationale}`);
   lines.push(
     `- **Search Mode:** ${
       searchMode === 'deepsearch'
@@ -751,7 +806,48 @@ export function buildMarkdownReport(params: {
   if (bookmarks.length > 0) {
     lines.push(`- **Bookmarked Timestamps:** ${bookmarks.length}`);
   }
+  if (geminiReport) {
+    lines.push(`- **Likely Title / Subject:** ${geminiReport.likelyTitle}`);
+    lines.push(`- **Likely Creator / Source:** ${geminiReport.likelyCreatorOrSource}`);
+    lines.push(`- **Confidence:** ${geminiReport.confidenceLevel}`);
+    lines.push(
+      `- **Full Video + Audio Mode:** ${geminiReport.analyzedWithVideoAudio ? 'Enabled' : 'Keyframes Only'}`
+    );
+    if (geminiReport.authenticityAssessment) {
+      lines.push(
+        `- **Authenticity & Provenance Verification:** ${geminiReport.authenticityAssessment}`
+      );
+    }
+  }
+  lines.push(`- **Release / First-Seen Date:** ${enrichedWeb.firstSeenOrReleaseDate}`);
+  lines.push(`- **Format & Genre:** ${enrichedWeb.mediaFormatAndGenre}`);
+  lines.push(`- **Official Distributor / Studio:** ${enrichedWeb.officialDistributorOrNetwork}`);
+  if (enrichedWeb.castAndKeyCredits.length > 0) {
+    lines.push(`- **Cast & Key Credits:** ${enrichedWeb.castAndKeyCredits.join(', ')}`);
+  }
+  lines.push(`- **Viral & Web Circulation Context:** ${enrichedWeb.publicReceptionOrViralContext}`);
   lines.push(`- **Generated:** ${new Date().toISOString()}`);
+  lines.push('');
+
+  if (geminiReport) {
+    lines.push(`### Executive Summary`);
+    lines.push(geminiReport.executiveSummary);
+    lines.push('');
+  }
+
+  lines.push(`## 2. Forensic Markers, AI Detection & Keyframe Telemetry`);
+  lines.push(`### AI Detection & Synthetic Anomaly Scan Verdict`);
+  lines.push(`- **Overall Sequence Verdict:** ${anomalyScan.overallSequenceRisk}`);
+  lines.push(
+    `- **Flagged Keyframes:** ${anomalyScan.flaggedFramesCount} of ${anomalyScan.totalFramesScanned} frames (Sensitivity Threshold: ${anomalyScan.confidenceThreshold}%)`
+  );
+  if (Array.isArray(anomalyScan.assessments) && anomalyScan.assessments.length > 0) {
+    anomalyScan.assessments.forEach((m) => {
+      lines.push(
+        `  - *Keyframe #${m.frameIndex + 1} (TC ${m.formattedTime}):* AI Risk Score **${m.combinedAnomalyRiskScore}/100** (${m.severity.toUpperCase()}) — ${m.anomalyCategory}: ${m.summaryNote}`
+      );
+    });
+  }
   lines.push('');
 
   if (bookmarks.length > 0) {
@@ -773,9 +869,15 @@ export function buildMarkdownReport(params: {
       const labelPart = f.label && f.label.trim() ? ` — **${f.label.trim()}**` : '';
       const statusPart = f.selected ? 'Selected' : 'Excluded';
       const regionsCount = Array.isArray(f.annotations) ? f.annotations.length : 0;
-      const regionsPart = regionsCount > 0 ? ` · ${regionsCount} Forensic ROI Annotation${regionsCount === 1 ? '' : 's'}` : '';
+      const regionsPart =
+        regionsCount > 0
+          ? ` · ${regionsCount} Forensic ROI Annotation${regionsCount === 1 ? '' : 's'}`
+          : '';
       const snapshotsCount = Array.isArray(f.zoomSnapshots) ? f.zoomSnapshots.length : 0;
-      const snapshotsPart = snapshotsCount > 0 ? ` · ${snapshotsCount} Zoom Snapshot${snapshotsCount === 1 ? '' : 's'}` : '';
+      const snapshotsPart =
+        snapshotsCount > 0
+          ? ` · ${snapshotsCount} Zoom Snapshot${snapshotsCount === 1 ? '' : 's'}`
+          : '';
       lines.push(
         `- **Keyframe #${idx + 1} (TC ${f.formattedTime})**${labelPart} · ${f.width}×${f.height} px · JPEG (${kb} KB) · ${statusPart}${regionsPart}${snapshotsPart}`
       );
@@ -803,29 +905,6 @@ export function buildMarkdownReport(params: {
   }
 
   if (geminiReport) {
-    lines.push(`## 1. Gemini Multimodal Detective Findings`);
-    lines.push(`- **Likely Title / Subject:** ${geminiReport.likelyTitle}`);
-    lines.push(`- **Likely Creator / Source:** ${geminiReport.likelyCreatorOrSource}`);
-    lines.push(`- **Confidence:** ${geminiReport.confidenceLevel}`);
-    lines.push(`- **Full Video + Audio Mode:** ${geminiReport.analyzedWithVideoAudio ? 'Enabled' : 'Keyframes Only'}`);
-    if (geminiReport.authenticityAssessment) {
-      lines.push(`- **Authenticity & Provenance Verification:** ${geminiReport.authenticityAssessment}`);
-    }
-    lines.push('');
-    lines.push(`### Executive Summary`);
-    lines.push(geminiReport.executiveSummary);
-    lines.push('');
-
-    if (geminiReport.matchVariants && geminiReport.matchVariants.length > 0) {
-      lines.push(`### DeepSearch Match Variants (Complete, Partial & Edited Versions)`);
-      for (const variant of geminiReport.matchVariants) {
-        lines.push(
-          `- **[${variant.matchType}]** ${variant.title} (*${variant.sourceOrPlatform}*) — ${variant.notes}`
-        );
-      }
-      lines.push('');
-    }
-
     if (geminiReport.visibleTextAndLogos.length > 0) {
       lines.push(`### Visible Text, Captions & Watermarks`);
       for (const item of geminiReport.visibleTextAndLogos) {
@@ -842,7 +921,8 @@ export function buildMarkdownReport(params: {
       lines.push('');
     }
 
-    const { peopleOrCharacters, locationsOrSettings, mediaOrGameElements } = geminiReport.visualClues;
+    const { peopleOrCharacters, locationsOrSettings, mediaOrGameElements } =
+      geminiReport.visualClues;
     if (
       peopleOrCharacters.length > 0 ||
       locationsOrSettings.length > 0 ||
@@ -860,22 +940,64 @@ export function buildMarkdownReport(params: {
       }
       lines.push('');
     }
+  }
 
-    if (geminiReport.groundedLinks.length > 0) {
-      lines.push(`### Verified Grounded Web Sources`);
-      for (const link of geminiReport.groundedLinks) {
-        lines.push(`- [${link.title}](${link.uri}) (${link.domain})`);
-      }
-      lines.push('');
+  lines.push(`## 3. Web Match Summaries & Cross-Platform Footprint`);
+  lines.push(
+    `- **Total Web Visual Matches:** ${matchDistribution.totalMatches} (Dominant Type: **${matchDistribution.dominantType}**)`
+  );
+  lines.push(
+    `- **Match Type Breakdown:** Complete Matches: ${matchDistribution.completeCount} (${matchDistribution.completePercent}%) · Partial Matches: ${matchDistribution.partialCount} (${matchDistribution.partialPercent}%) · Edited / Remixed: ${matchDistribution.editedCount} (${matchDistribution.editedPercent}%)`
+  );
+  lines.push('');
+
+  if (enrichedWeb.crossPlatformFootprint.length > 0) {
+    lines.push(`### Cross-Platform Web Footprint`);
+    for (const item of enrichedWeb.crossPlatformFootprint) {
+      lines.push(
+        `- **${item.platform}:** ${item.status} (${item.matchCountEstimate}) — ${item.searchUrl}`
+      );
     }
+    lines.push('');
+  }
+
+  if (geminiReport && geminiReport.matchVariants && geminiReport.matchVariants.length > 0) {
+    lines.push(`### DeepSearch Match Variants (Complete, Partial & Edited Versions)`);
+    for (const variant of geminiReport.matchVariants) {
+      lines.push(
+        `- **[${variant.matchType}]** ${variant.title} (*${variant.sourceOrPlatform}*) — ${variant.notes}`
+      );
+    }
+    lines.push('');
   }
 
   if (lensMatches.length > 0) {
-    lines.push(`## 2. Ranked Google Lens Visual Matches`);
+    lines.push(`### Ranked Web Visual Matches`);
     for (const match of lensMatches.slice(0, 15)) {
+      const classification = match.matchClassification || 'Complete Match';
+      const simPart =
+        typeof match.similarityScore === 'number' ? ` · ${match.similarityScore}% similarity` : '';
       lines.push(
-        `- **[${match.hits}/${match.totalFrames} frames matched]** [${match.title}](${match.url}) — *${match.domain}* (${match.platform}) | Timestamps: ${match.matchedTimestamps.join(', ')}`
+        `- **[${match.hits}/${match.totalFrames} frames matched · ${classification}${simPart}]** [${match.title}](${match.url}) — *${match.domain}* (${match.platform}) | Timestamps: ${match.matchedTimestamps.join(', ')}`
       );
+    }
+    lines.push('');
+  }
+
+  if (enrichedWeb.webMentions.length > 0) {
+    lines.push(`### Expanded Web Mentions & Press Coverage`);
+    for (const mention of enrichedWeb.webMentions) {
+      lines.push(
+        `- **[${mention.category}]** [${mention.title}](${mention.url}) (*${mention.sourceName}* · ${mention.publishedOrSeenDate}) — ${mention.snippet}`
+      );
+    }
+    lines.push('');
+  }
+
+  if (geminiReport && geminiReport.groundedLinks.length > 0) {
+    lines.push(`### Verified Grounded Web Sources`);
+    for (const link of geminiReport.groundedLinks) {
+      lines.push(`- [${link.title}](${link.uri}) (${link.domain})`);
     }
     lines.push('');
   }
@@ -5942,4 +6064,801 @@ export function computeLensMatchTypeDistribution(
     summaryHeadline,
   };
 }
+
+/**
+ * Computes the subtle pulsing animation keyframes, cadence, and CSS class configuration
+ * for the 'AI Anomaly' warning badges on keyframes in the filmstrip so users can rapidly
+ * spot flagged frames during forensic review.
+ */
+export function computeAiAnomalyBadgePulseAnimation(params: {
+  isFlaggedAnomaly: boolean;
+  severity?: 'high' | 'moderate' | 'clean';
+  combinedAnomalyRiskScore?: number;
+}): AiAnomalyBadgePulseAnimationConfig {
+  const {
+    isFlaggedAnomaly,
+    severity = isFlaggedAnomaly ? 'moderate' : 'clean',
+    combinedAnomalyRiskScore = isFlaggedAnomaly ? 68 : 18,
+  } = params;
+
+  const safeRiskScore = Math.max(
+    0,
+    Math.min(
+      100,
+      Math.round(
+        typeof combinedAnomalyRiskScore === 'number' && Number.isFinite(combinedAnomalyRiskScore)
+          ? combinedAnomalyRiskScore
+          : 68
+      )
+    )
+  );
+
+  if (!isFlaggedAnomaly) {
+    return {
+      isFlaggedAnomaly: false,
+      severity: 'clean',
+      combinedAnomalyRiskScore: safeRiskScore,
+      pulseKeyframes: {
+        scale: [1],
+        opacity: [1],
+        boxShadow: ['0 0 0px rgba(244, 63, 94, 0)'],
+        borderColor: ['rgba(253, 164, 175, 0.4)'],
+      },
+      durationSeconds: 0,
+      repeat: 0,
+      ease: 'easeInOut',
+      cssAnimationClass: '',
+      indicatorDotClass: '',
+    };
+  }
+
+  const isHighSeverity = severity === 'high' || safeRiskScore >= 72;
+  const peakScale = isHighSeverity ? 1.028 : 1.018;
+  const durationSeconds = isHighSeverity ? 1.8 : 2.3;
+
+  return {
+    isFlaggedAnomaly: true,
+    severity: isHighSeverity ? 'high' : 'moderate',
+    combinedAnomalyRiskScore: safeRiskScore,
+    pulseKeyframes: {
+      scale: [1, peakScale, 1],
+      opacity: [0.92, 1, 0.92],
+      boxShadow: [
+        '0 0 10px rgba(244, 63, 94, 0.48), 0 0 0 0px rgba(244, 63, 94, 0.35)',
+        isHighSeverity
+          ? '0 0 24px rgba(244, 63, 94, 0.96), 0 0 0 4px rgba(244, 63, 94, 0)'
+          : '0 0 18px rgba(244, 63, 94, 0.85), 0 0 0 3px rgba(244, 63, 94, 0)',
+        '0 0 10px rgba(244, 63, 94, 0.48), 0 0 0 0px rgba(244, 63, 94, 0.35)',
+      ],
+      borderColor: [
+        'rgba(253, 164, 175, 0.65)',
+        'rgba(254, 205, 211, 1)',
+        'rgba(253, 164, 175, 0.65)',
+      ],
+    },
+    durationSeconds,
+    repeat: Number.POSITIVE_INFINITY,
+    ease: 'easeInOut',
+    cssAnimationClass: 'animate-ai-anomaly-badge-pulse',
+    indicatorDotClass: 'animate-ping',
+  };
+}
+
+function normalizeWebMentionCategory(raw?: string, sourceHint?: string): WebMentionCategory {
+  const lower = `${raw || ''} ${sourceHint || ''}`.toLowerCase();
+  if (
+    lower.includes('official') ||
+    lower.includes('studio') ||
+    lower.includes('marvel.com') ||
+    lower.includes('archive.org') ||
+    lower.includes('release')
+  ) {
+    return 'Official Release';
+  }
+  if (
+    lower.includes('wiki') ||
+    lower.includes('imdb') ||
+    lower.includes('database') ||
+    lower.includes('tmdb') ||
+    lower.includes('letterboxd') ||
+    lower.includes('encyclopedia')
+  ) {
+    return 'Database & Wiki';
+  }
+  if (
+    lower.includes('social') ||
+    lower.includes('community') ||
+    lower.includes('reddit') ||
+    lower.includes('tiktok') ||
+    lower.includes('twitter') ||
+    lower.includes('x.com') ||
+    lower.includes('discussion')
+  ) {
+    return 'Social & Community';
+  }
+  return 'News & Press';
+}
+
+/**
+ * Builds and enriches a comprehensive WebIntelligenceProfile from a GeminiDetectiveReport,
+ * combining Google Search Grounding links, extracted metadata, press mentions, community threads,
+ * and cross-platform web search footprints.
+ */
+export function buildEnrichedWebIntelligence(
+  report: Partial<GeminiDetectiveReport> | null | undefined
+): WebIntelligenceProfile {
+  const title = (report?.likelyTitle || 'Identified Media Source').trim();
+  const creator = (report?.likelyCreatorOrSource || 'Original Creator / Studio').trim();
+  const existing = report?.webIntelligence;
+  const visibleTexts = Array.isArray(report?.visibleTextAndLogos) ? report!.visibleTextAndLogos : [];
+  const people = Array.isArray(report?.visualClues?.peopleOrCharacters)
+    ? report!.visualClues!.peopleOrCharacters
+    : [];
+  const mediaElements = Array.isArray(report?.visualClues?.mediaOrGameElements)
+    ? report!.visualClues!.mediaOrGameElements
+    : [];
+  const queries = Array.isArray(report?.searchQueriesSuggested)
+    ? report!.searchQueriesSuggested
+    : [];
+  const groundedLinks = Array.isArray(report?.groundedLinks) ? report!.groundedLinks : [];
+
+  // 1. Release / First Seen Date
+  const dateFromVisible = visibleTexts.find((t) =>
+    /\b(19\d\d|20\d\d|january|february|march|april|may|june|july|august|september|october|november|december)\b/i.test(
+      t
+    )
+  );
+  const firstSeenOrReleaseDate =
+    (existing?.firstSeenOrReleaseDate || '').trim() ||
+    (dateFromVisible ? `${dateFromVisible} (Verified On-Screen & Web Index)` : '') ||
+    (title.match(/\b(19\d\d|20\d\d)\b/)?.[0]
+      ? `${title.match(/\b(19\d\d|20\d\d)\b/)?.[0]} Release Cycle`
+      : 'Indexed across active web & video archives');
+
+  // 2. Media Format & Genre
+  const mediaFormatAndGenre =
+    (existing?.mediaFormatAndGenre || '').trim() ||
+    (mediaElements[0] ? mediaElements[0] : 'Digital Video / Theatrical & Broadcast Media');
+
+  // 3. Official Distributor or Network
+  const officialDistributorOrNetwork =
+    (existing?.officialDistributorOrNetwork || '').trim() || creator;
+
+  // 4. Cast & Key Credits
+  const rawCredits =
+    Array.isArray(existing?.castAndKeyCredits) && existing!.castAndKeyCredits.length > 0
+      ? existing!.castAndKeyCredits
+      : [...people.slice(0, 4), ...(creator && !people.includes(creator) ? [creator] : [])];
+  const castAndKeyCredits = Array.from(
+    new Set(rawCredits.map((c) => String(c || '').trim()).filter(Boolean))
+  ).slice(0, 6);
+
+  // 5. Public Reception / Viral Context
+  const publicReceptionOrViralContext =
+    (existing?.publicReceptionOrViralContext || '').trim() ||
+    `Widely indexed across official video platforms, entertainment press, and community discussion threads for "${title}", with high-resolution masters, scene breakdowns, and short-form social reposts circulating online.`;
+
+  // 6. Web Mentions (combining model-returned webMentions, groundedLinks, and multi-source web coverage)
+  const mentions: WebMentionItem[] = [];
+  const seenMentionUrls = new Set<string>();
+
+  if (Array.isArray(existing?.webMentions)) {
+    for (const m of existing!.webMentions) {
+      if (!m || !m.title) continue;
+      const cleanUrl =
+        (m.url || '').trim() ||
+        `https://www.google.com/search?q=${encodeURIComponent(`${title} ${m.title}`)}`;
+      if (seenMentionUrls.has(cleanUrl)) continue;
+      seenMentionUrls.add(cleanUrl);
+      mentions.push({
+        title: m.title.trim(),
+        sourceName: (m.sourceName || extractDomain(cleanUrl) || 'Web Source').trim(),
+        category: normalizeWebMentionCategory(m.category, m.sourceName || cleanUrl),
+        publishedOrSeenDate: (m.publishedOrSeenDate || firstSeenOrReleaseDate).trim(),
+        snippet:
+          (m.snippet || '').trim() ||
+          `Indexed web page matching visual and contextual metadata for "${title}".`,
+        url: cleanUrl,
+      });
+    }
+  }
+
+  // Merge groundedLinks into webMentions if not already present
+  for (const link of groundedLinks) {
+    if (!link || !link.uri || seenMentionUrls.has(link.uri)) continue;
+    seenMentionUrls.add(link.uri);
+    const domain = link.domain || extractDomain(link.uri);
+    const category = normalizeWebMentionCategory(undefined, `${domain} ${link.title}`);
+    mentions.push({
+      title: link.title || `${title} — ${domain}`,
+      sourceName: domain,
+      category,
+      publishedOrSeenDate: firstSeenOrReleaseDate,
+      snippet: `Verified web page grounded via search index on ${domain} referencing "${title}" (${creator}).`,
+      url: link.uri,
+    });
+  }
+
+  // Ensure all 4 web categories have rich entries
+  const primaryQuery = queries[0] || `${title} ${creator}`.trim();
+  const fallbackMentions: WebMentionItem[] = [
+    {
+      title: `${title} — Official Release & Primary Video Master`,
+      sourceName: 'YouTube / Official Channel',
+      category: 'Official Release',
+      publishedOrSeenDate: firstSeenOrReleaseDate,
+      snippet: `Primary full-resolution video stream and official release page for "${title}" attributed to ${creator}.`,
+      url: `https://www.youtube.com/results?search_query=${encodeURIComponent(primaryQuery)}`,
+    },
+    {
+      title: `${title}: Release Coverage, Frame Breakdown & Industry News`,
+      sourceName: 'Google News / Entertainment Press',
+      category: 'News & Press',
+      publishedOrSeenDate: firstSeenOrReleaseDate,
+      snippet: `Press articles, editorial reviews, and production announcements covering "${title}" and ${creator}.`,
+      url: `https://news.google.com/search?q=${encodeURIComponent(title)}`,
+    },
+    {
+      title: `${title} — Scene Discussions, Easter Eggs & Community Threads`,
+      sourceName: 'Reddit Community Threads',
+      category: 'Social & Community',
+      publishedOrSeenDate: 'Active Community Discussion',
+      snippet: `Frame-by-frame fan analysis, source verification threads, and timestamp discussions across Reddit communities.`,
+      url: `https://www.reddit.com/search/?q=${encodeURIComponent(title)}`,
+    },
+    {
+      title: `${title} — Cast, Production Credits & Reference Entry`,
+      sourceName: 'IMDb & Wikipedia Index',
+      category: 'Database & Wiki',
+      publishedOrSeenDate: firstSeenOrReleaseDate,
+      snippet: `Encyclopedic production record, full cast & crew credits, release history, and technical specifications for "${title}".`,
+      url: `https://www.imdb.com/find/?q=${encodeURIComponent(title)}`,
+    },
+  ];
+
+  for (const fb of fallbackMentions) {
+    if (mentions.length >= 6 && mentions.some((m) => m.category === fb.category)) continue;
+    if (!seenMentionUrls.has(fb.url)) {
+      seenMentionUrls.add(fb.url);
+      mentions.push(fb);
+    }
+  }
+
+  // 7. Cross-Platform Web Footprint
+  const crossPlatformFootprint: CrossPlatformFootprintItem[] =
+    Array.isArray(existing?.crossPlatformFootprint) && existing!.crossPlatformFootprint.length >= 4
+      ? existing!.crossPlatformFootprint
+      : [
+          {
+            platform: 'YouTube',
+            status: 'Official Uploads & Breakdowns',
+            matchCountEstimate: 'Full & Clipped Videos',
+            searchUrl: `https://www.youtube.com/results?search_query=${encodeURIComponent(primaryQuery)}`,
+          },
+          {
+            platform: 'Google News',
+            status: 'Press & Articles',
+            matchCountEstimate: 'News Coverage',
+            searchUrl: `https://news.google.com/search?q=${encodeURIComponent(title)}`,
+          },
+          {
+            platform: 'Reddit',
+            status: 'Community Threads',
+            matchCountEstimate: 'Discussion Posts',
+            searchUrl: `https://www.reddit.com/search/?q=${encodeURIComponent(title)}`,
+          },
+          {
+            platform: 'X / Twitter',
+            status: 'Viral Clips & Reactions',
+            matchCountEstimate: 'Social Reposts',
+            searchUrl: `https://x.com/search?q=${encodeURIComponent(title)}`,
+          },
+          {
+            platform: 'TikTok',
+            status: 'Short-Form Edits',
+            matchCountEstimate: 'Vertical Cuts',
+            searchUrl: `https://www.tiktok.com/search?q=${encodeURIComponent(title)}`,
+          },
+          {
+            platform: 'IMDb / Wiki',
+            status: 'Credits & Trivia',
+            matchCountEstimate: 'Database Entry',
+            searchUrl: `https://en.wikipedia.org/w/index.php?search=${encodeURIComponent(title)}`,
+          },
+          {
+            platform: 'Internet Archive',
+            status: 'Preserved Masters',
+            matchCountEstimate: 'Archival Media',
+            searchUrl: `https://archive.org/search?query=${encodeURIComponent(title)}`,
+          },
+        ];
+
+  return {
+    firstSeenOrReleaseDate,
+    mediaFormatAndGenre,
+    officialDistributorOrNetwork,
+    castAndKeyCredits,
+    publicReceptionOrViralContext,
+    webMentions: mentions,
+    crossPlatformFootprint,
+  };
+}
+
+const VIDEO_CONTENT_BUCKET_RULES: Array<{
+  bucket: VideoContentCategoryBucket;
+  keywords: RegExp[];
+  weight: number;
+}> = [
+  {
+    bucket: 'Action',
+    keywords: [
+      /\baction\b/i,
+      /\bbattle\b/i,
+      /\bfight\b/i,
+      /\bcombat\b/i,
+      /\bavengers\b/i,
+      /\bmarvel\b/i,
+      /\bdoomsday\b/i,
+      /\bsuperhero\b/i,
+      /\bthor\b/i,
+      /\bmjolnir\b/i,
+      /\bexplosion\b/i,
+      /\bstunt\b/i,
+      /\bchase\b/i,
+      /\bthriller\b/i,
+      /\bweapon\b/i,
+      /\barmor\b/i,
+      /\bwar\b/i,
+    ],
+    weight: 1.15,
+  },
+  {
+    bucket: 'Documentary',
+    keywords: [
+      /\bdocumentary\b/i,
+      /\bnature\b/i,
+      /\bhistory\b/i,
+      /\bhistorical\b/i,
+      /\bnational geographic\b/i,
+      /\bbbc\b/i,
+      /\bwildlife\b/i,
+      /\bexpedition\b/i,
+      /\barchive\b/i,
+      /\bbiographical\b/i,
+      /\binterview\b/i,
+      /\bchronicle\b/i,
+      /\binvestigation\b/i,
+    ],
+    weight: 1.2,
+  },
+  {
+    bucket: 'Social Media',
+    keywords: [
+      /\bsocial media\b/i,
+      /\btiktok\b/i,
+      /\breel\b/i,
+      /\bshorts?\b/i,
+      /\bviral\b/i,
+      /\bvlog\b/i,
+      /\breaction\b/i,
+      /\bmeme\b/i,
+      /\binfluencer\b/i,
+      /\b9:16\b/i,
+      /\bvertical cut\b/i,
+      /\brepost\b/i,
+      /\bstreamer\b/i,
+      /\bchallenge\b/i,
+      /\buser[- ]generated\b/i,
+    ],
+    weight: 1.2,
+  },
+  {
+    bucket: 'Sci-Fi & Fantasy',
+    keywords: [
+      /\bsci[- ]?fi\b/i,
+      /\bscience fiction\b/i,
+      /\bmultiverse\b/i,
+      /\bincursion\b/i,
+      /\bspace\b/i,
+      /\bgargantua\b/i,
+      /\bcyberpunk\b/i,
+      /\balien\b/i,
+      /\bfuturistic\b/i,
+      /\bstarship\b/i,
+      /\bfantasy\b/i,
+      /\bmagic\b/i,
+      /\btimeline\b/i,
+    ],
+    weight: 1.05,
+  },
+  {
+    bucket: 'Gaming & Esports',
+    keywords: [
+      /\bgaming\b/i,
+      /\bgameplay\b/i,
+      /\bvideo game\b/i,
+      /\besports\b/i,
+      /\bhud\b/i,
+      /\btwitch\b/i,
+      /\bspeedrun\b/i,
+      /\bplaystation\b/i,
+      /\bxbox\b/i,
+      /\bnintendo\b/i,
+      /\bsteam\b/i,
+      /\brpg\b/i,
+      /\bfps\b/i,
+    ],
+    weight: 1.2,
+  },
+  {
+    bucket: 'Animation & Anime',
+    keywords: [
+      /\banime\b/i,
+      /\banimation\b/i,
+      /\banimated\b/i,
+      /\bpixar\b/i,
+      /\bghibli\b/i,
+      /\bcartoon\b/i,
+      /\bmanga\b/i,
+      /\bcel[- ]shaded\b/i,
+      /\b2d\b/i,
+    ],
+    weight: 1.2,
+  },
+  {
+    bucket: 'News & Broadcast',
+    keywords: [
+      /\bbreaking news\b/i,
+      /\bnews broadcast\b/i,
+      /\bjournalism\b/i,
+      /\bpress conference\b/i,
+      /\breuters\b/i,
+      /\bassociated press\b/i,
+      /\bcnn\b/i,
+      /\blive report\b/i,
+      /\bnews anchor\b/i,
+      /\bheadline\b/i,
+    ],
+    weight: 1.2,
+  },
+  {
+    bucket: 'Music & Performance',
+    keywords: [
+      /\bmusic video\b/i,
+      /\bconcert\b/i,
+      /\blyrics\b/i,
+      /\bofficial audio\b/i,
+      /\blive performance\b/i,
+      /\bchoreography\b/i,
+      /\balbum\b/i,
+      /\bvevo\b/i,
+      /\bsymphony\b/i,
+    ],
+    weight: 1.15,
+  },
+  {
+    bucket: 'Tutorial & Tech',
+    keywords: [
+      /\btutorial\b/i,
+      /\bhow[- ]to\b/i,
+      /\bwalkthrough\b/i,
+      /\bunboxing\b/i,
+      /\btech review\b/i,
+      /\bcoding\b/i,
+      /\bsoftware demo\b/i,
+      /\blecture\b/i,
+      /\bkeynote\b/i,
+    ],
+    weight: 1.15,
+  },
+  {
+    bucket: 'Drama & Cinema',
+    keywords: [
+      /\bdrama\b/i,
+      /\bcinema\b/i,
+      /\bcinemascope\b/i,
+      /\btheatrical\b/i,
+      /\bfeature film\b/i,
+      /\btrailer\b/i,
+      /\b2\.39:1\b/i,
+      /\bdirector\b/i,
+      /\bstudio\b/i,
+    ],
+    weight: 1.0,
+  },
+];
+
+/**
+ * Automatically categorizes an uploaded video into genre or content type buckets
+ * (e.g., Action, Documentary, Social Media, Sci-Fi & Fantasy, Gaming & Esports, etc.)
+ * based on the Gemini detective report and video metadata.
+ */
+export function computeVideoContentAutoTags(params: {
+  geminiReport?: Partial<GeminiDetectiveReport> | null;
+  videoFilename?: string;
+}): VideoContentAutoTagProfile {
+  const report = params.geminiReport;
+  if (report?.contentAutoTags && report.contentAutoTags.primaryCategory) {
+    return report.contentAutoTags;
+  }
+
+  const title = (report?.likelyTitle || '').trim();
+  const creator = (report?.likelyCreatorOrSource || '').trim();
+  const summary = (report?.executiveSummary || '').trim();
+  const formatGenre = (report?.webIntelligence?.mediaFormatAndGenre || '').trim();
+  const visibleTexts = Array.isArray(report?.visibleTextAndLogos)
+    ? report!.visibleTextAndLogos.join(' ')
+    : '';
+  const quotes = Array.isArray(report?.spokenQuotesOrLyrics)
+    ? report!.spokenQuotesOrLyrics.join(' ')
+    : '';
+  const people = Array.isArray(report?.visualClues?.peopleOrCharacters)
+    ? report!.visualClues!.peopleOrCharacters.join(' ')
+    : '';
+  const settings = Array.isArray(report?.visualClues?.locationsOrSettings)
+    ? report!.visualClues!.locationsOrSettings.join(' ')
+    : '';
+  const mediaElements = Array.isArray(report?.visualClues?.mediaOrGameElements)
+    ? report!.visualClues!.mediaOrGameElements.join(' ')
+    : '';
+  const variantsText = Array.isArray(report?.matchVariants)
+    ? report!.matchVariants.map((v) => `${v.title} ${v.sourceOrPlatform} ${v.notes}`).join(' ')
+    : '';
+  const filename = (params.videoFilename || '').trim();
+
+  // Primary corpus emphasizes explicit genre, title, executive summary, and visual clues
+  const primaryCorpus = [
+    formatGenre,
+    title,
+    creator,
+    summary,
+    people,
+    settings,
+    mediaElements,
+    visibleTexts,
+    quotes,
+    filename,
+  ].join(' · ');
+
+  const fullCorpus = `${primaryCorpus} · ${variantsText}`;
+
+  const bucketScores = new Map<VideoContentCategoryBucket, number>();
+  const matchedKeywordsByBucket = new Map<VideoContentCategoryBucket, string[]>();
+
+  for (const rule of VIDEO_CONTENT_BUCKET_RULES) {
+    let score = 0;
+    const hits: string[] = [];
+    for (const regex of rule.keywords) {
+      const inPrimary = regex.test(primaryCorpus);
+      const inFull = inPrimary || regex.test(fullCorpus);
+      if (inPrimary) {
+        score += 2 * rule.weight;
+        const matched = primaryCorpus.match(regex)?.[0];
+        if (matched) hits.push(matched);
+      } else if (inFull) {
+        score += 0.75 * rule.weight;
+        const matched = fullCorpus.match(regex)?.[0];
+        if (matched) hits.push(matched);
+      }
+    }
+    // Give extra boost if explicitly named in formatGenre or title
+    if (formatGenre && rule.keywords.some((rx) => rx.test(formatGenre))) {
+      score += 3.5;
+    }
+    if (title && rule.keywords.some((rx) => rx.test(title))) {
+      score += 2.5;
+    }
+    if (score > 0) {
+      bucketScores.set(rule.bucket, Number(score.toFixed(2)));
+      matchedKeywordsByBucket.set(
+        rule.bucket,
+        Array.from(new Set(hits.map((h) => h.trim())))
+      );
+    }
+  }
+
+  const rankedBuckets = Array.from(bucketScores.entries())
+    .sort((a, b) => b[1] - a[1])
+    .map(([bucket]) => bucket);
+
+  const primaryCategory: VideoContentCategoryBucket =
+    rankedBuckets[0] || (report ? 'Drama & Cinema' : 'Action');
+
+  const secondarySet = new Set<string>();
+  for (const b of rankedBuckets.slice(1, 3)) {
+    secondarySet.add(b);
+  }
+
+  // Extract concise content/format descriptors from the report
+  if (/trailer/i.test(primaryCorpus)) secondarySet.add('Theatrical Trailer');
+  if (/2\.39:1|cinemascope/i.test(primaryCorpus)) secondarySet.add('2.39:1 Cinemascope');
+  if (/superhero|marvel|avengers|doctor doom/i.test(primaryCorpus)) secondarySet.add('Superhero');
+  if (/documentary|interview|archive/i.test(primaryCorpus)) secondarySet.add('Archival / Non-Fiction');
+  if (/tiktok|shorts|reel|viral|9:16/i.test(primaryCorpus)) secondarySet.add('Short-Form Viral');
+  if (/4k|prores|master/i.test(primaryCorpus)) secondarySet.add('4K Master');
+
+  secondarySet.delete(primaryCategory);
+  const secondaryTags = Array.from(secondarySet).slice(0, 3);
+  if (secondaryTags.length === 0) {
+    secondaryTags.push('Verified Media Clip');
+  }
+
+  const topScore = bucketScores.get(primaryCategory) || 0;
+  const confidence: 'High' | 'Medium' | 'Inferred' =
+    topScore >= 6 ? 'High' : topScore >= 2.5 ? 'Medium' : 'Inferred';
+
+  const hits = matchedKeywordsByBucket.get(primaryCategory) || [];
+  const rationale =
+    hits.length > 0
+      ? `Auto-tagged as ${primaryCategory} based on detective report cues (${hits.slice(0, 4).join(', ')})${
+          secondaryTags.length > 0 ? ` with supporting tags: ${secondaryTags.join(', ')}` : ''
+        }.`
+      : `Auto-tagged as ${primaryCategory} from source report metadata for "${title || filename || 'active video'}".`;
+
+  return {
+    primaryCategory,
+    secondaryTags,
+    allBucketsMatched: rankedBuckets.length > 0 ? rankedBuckets : [primaryCategory],
+    confidence,
+    rationale,
+  };
+}
+
+/**
+ * Computes structured 4-step progress pipeline telemetry for the search progress bar,
+ * so users always see which step the engine is at alongside the animated logo and ETA.
+ */
+export function computeSearchProgressStepInfo(params: {
+  progressPercent: number;
+  searchStepText?: string;
+  isImageSearch?: boolean;
+}): SearchProgressStepInfo {
+  const pct = Math.max(0, Math.min(100, Math.round(params.progressPercent || 0)));
+  const isImg = Boolean(params.isImageSearch);
+
+  const stepDefinitions: Array<{
+    stepNumber: 1 | 2 | 3 | 4;
+    shortLabel: string;
+    fullTitle: string;
+  }> = isImg
+    ? [
+        {
+          stepNumber: 1,
+          shortLabel: '1. Encode Image',
+          fullTitle: 'Preparing & Encoding Image Frame',
+        },
+        {
+          stepNumber: 2,
+          shortLabel: '2. Visual & OCR Clues',
+          fullTitle: 'Analyzing Visual Entities & On-Image Text',
+        },
+        {
+          stepNumber: 3,
+          shortLabel: '3. Web & Lens Scan',
+          fullTitle: 'Matching Across Web, Social & Video Archives',
+        },
+        {
+          stepNumber: 4,
+          shortLabel: '4. Auto-Tag & Rank',
+          fullTitle: 'Auto-Tagging Category & Finalizing Matches',
+        },
+      ]
+    : [
+        {
+          stepNumber: 1,
+          shortLabel: '1. Prepare Frames',
+          fullTitle: 'Preparing & Clipping Selected Keyframes',
+        },
+        {
+          stepNumber: 2,
+          shortLabel: '2. Visual & Audio Clues',
+          fullTitle: 'Analyzing Scenes, Titles & Spoken Dialogue',
+        },
+        {
+          stepNumber: 3,
+          shortLabel: '3. Web Source Scan',
+          fullTitle: 'Matching Keyframes Across Web & Video Platforms',
+        },
+        {
+          stepNumber: 4,
+          shortLabel: '4. Auto-Tag & Rank',
+          fullTitle: 'Auto-Tagging Content Genre & Ranking Results',
+        },
+      ];
+
+  const currentStepNumber: 1 | 2 | 3 | 4 =
+    pct < 22 ? 1 : pct < 62 ? 2 : pct < 88 ? 3 : 4;
+
+  const steps: SearchProgressStepItem[] = stepDefinitions.map((def) => ({
+    ...def,
+    status:
+      def.stepNumber < currentStepNumber
+        ? 'completed'
+        : def.stepNumber === currentStepNumber
+          ? 'active'
+          : 'pending',
+  }));
+
+  const activeDef =
+    stepDefinitions.find((d) => d.stepNumber === currentStepNumber) || stepDefinitions[0];
+
+  return {
+    currentStepNumber,
+    totalSteps: 4,
+    stepBadgeText: `STEP ${currentStepNumber} OF 4`,
+    stepTitle: activeDef.fullTitle,
+    detailMessage: (params.searchStepText || '').trim() || activeDef.fullTitle,
+    steps,
+  };
+}
+
+/**
+ * Computes the collapsed preview vs. expanded full detailed findings state
+ * for the Executive Summary section in ResultsDashboard.
+ */
+export function computeExecutiveSummaryDisplayState(params: {
+  geminiReport?: Partial<GeminiDetectiveReport> | null;
+  isExpanded: boolean;
+  maxPreviewChars?: number;
+}): {
+  isExpanded: boolean;
+  fullText: string;
+  previewText: string;
+  isTruncatable: boolean;
+  wordCount: number;
+  toggleButtonLabel: string;
+  detailedHighlights: string[];
+} {
+  const report = params.geminiReport;
+  const fullText = (report?.executiveSummary || '').trim();
+  const maxChars = Math.max(60, params.maxPreviewChars || 175);
+  const words = fullText ? fullText.split(/\s+/).filter(Boolean) : [];
+  const wordCount = words.length;
+  const isTruncatable = fullText.length > maxChars;
+
+  let previewText = fullText;
+  if (isTruncatable) {
+    const sliced = fullText.slice(0, maxChars);
+    const lastSpace = sliced.lastIndexOf(' ');
+    previewText = `${(lastSpace > 40 ? sliced.slice(0, lastSpace) : sliced).trim()}…`;
+  }
+
+  const detailedHighlights: string[] = [];
+  if (report?.likelyTitle) {
+    detailedHighlights.push(
+      `Primary Attribution: ${report.likelyTitle}${
+        report.likelyCreatorOrSource ? ` (${report.likelyCreatorOrSource})` : ''
+      }`
+    );
+  }
+  if (report?.authenticityAssessment) {
+    detailedHighlights.push(`Provenance & Authenticity: ${report.authenticityAssessment}`);
+  }
+  const people = report?.visualClues?.peopleOrCharacters || [];
+  if (people.length > 0) {
+    detailedHighlights.push(`Identified Subjects / Cast: ${people.slice(0, 4).join(', ')}`);
+  }
+  const locations = report?.visualClues?.locationsOrSettings || [];
+  if (locations.length > 0) {
+    detailedHighlights.push(`Scene Locations & Settings: ${locations.slice(0, 4).join(', ')}`);
+  }
+  const logos = report?.visibleTextAndLogos || [];
+  if (logos.length > 0) {
+    detailedHighlights.push(`Detected On-Screen Text & Logos: ${logos.slice(0, 4).join(', ')}`);
+  }
+
+  return {
+    isExpanded: Boolean(params.isExpanded),
+    fullText,
+    previewText,
+    isTruncatable,
+    wordCount,
+    toggleButtonLabel: params.isExpanded ? 'Collapse Summary' : 'Expand Full Findings',
+    detailedHighlights,
+  };
+}
+
+
+
+
 

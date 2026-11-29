@@ -6,6 +6,8 @@ import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI, Type } from '@google/genai';
 import {
+  buildEnrichedWebIntelligence,
+  computeVideoContentAutoTags,
   extractDomain,
   normalizeVideoTrimRange,
   sliceVideoBase64ForTrimRange,
@@ -16,6 +18,7 @@ import {
   RawVisualMatch,
   VideoTrimRange,
 } from './src/types/frametrace';
+import { registerAudioServerRoutes } from './src/audio/audioServerRoutes';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -93,6 +96,10 @@ app.get('/api/config/status', (_req: Request, res: Response) => {
     hasGeminiKey,
   });
 });
+
+// Register 258-song audio streaming, retry-version, and multi-factor LRC lyrics routes
+registerAudioServerRoutes(app);
+
 
 /**
  * GET /api/codebase/telemetry
@@ -333,7 +340,14 @@ Identify and return a structured JSON report covering:
    - "Complete Match" (full official or archival master upload),
    - "Partial Match" (excerpted scene or multi-clip segment),
    - "Edited / Remixed Version" (trailer breakdown, reaction, social vertical cut, or fan edit).
-11. frameAnnotations: Array of per-frame annotations for each provided keyframe (frameIndex 1..${frames.length}) matching any detected text/logo from visibleTextAndLogos or specific scene description to suggest a concise label for that frame.`;
+11. frameAnnotations: Array of per-frame annotations for each provided keyframe (frameIndex 1..${frames.length}) matching any detected text/logo from visibleTextAndLogos or specific scene description to suggest a concise label for that frame.
+12. webIntelligence: Rich web data profile gathered from across the web including:
+   - firstSeenOrReleaseDate: Original release date, broadcast air date, or first known upload date.
+   - mediaFormatAndGenre: Genre and media format (e.g. "Sci-Fi Action Theatrical Film", "Viral Gaming Clip", "Broadcast Documentary").
+   - officialDistributorOrNetwork: Studio, publisher, network, or primary platform.
+   - castAndKeyCredits: Array of key cast members, directors, creators, or featured figures.
+   - publicReceptionOrViralContext: 1-2 sentence summary of how this video/image is circulating online, news coverage, or viral community discussions.
+   - webMentions: Array of 4-6 notable web mentions across "Official Release", "News & Press", "Social & Community", and "Database & Wiki" with title, sourceName, category, publishedOrSeenDate, snippet, and url.`;
 
     parts.push({ text: detectivePrompt });
 
@@ -407,6 +421,37 @@ Identify and return a structured JSON report covering:
               suggestedLabel: { type: Type.STRING },
             },
             required: ['frameIndex', 'sceneDescription', 'suggestedLabel'],
+          },
+        },
+        webIntelligence: {
+          type: Type.OBJECT,
+          properties: {
+            firstSeenOrReleaseDate: { type: Type.STRING },
+            mediaFormatAndGenre: { type: Type.STRING },
+            officialDistributorOrNetwork: { type: Type.STRING },
+            castAndKeyCredits: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
+            publicReceptionOrViralContext: { type: Type.STRING },
+            webMentions: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  title: { type: Type.STRING },
+                  sourceName: { type: Type.STRING },
+                  category: {
+                    type: Type.STRING,
+                    description: 'Official Release, News & Press, Social & Community, or Database & Wiki',
+                  },
+                  publishedOrSeenDate: { type: Type.STRING },
+                  snippet: { type: Type.STRING },
+                  url: { type: Type.STRING },
+                },
+                required: ['title', 'sourceName', 'category', 'snippet'],
+              },
+            },
           },
         },
       },
@@ -647,6 +692,24 @@ Identify and return a structured JSON report covering:
       },
     };
 
+    // Merge any live Google Search Grounding webSearchQueries into searchQueriesSuggested
+    const groundingQueries = response.candidates?.[0]?.groundingMetadata?.webSearchQueries;
+    if (Array.isArray(groundingQueries) && groundingQueries.length > 0) {
+      const mergedQueries = Array.from(
+        new Set([...report.searchQueriesSuggested, ...groundingQueries.map((q) => String(q || '').trim())].filter(Boolean))
+      );
+      report.searchQueriesSuggested = mergedQueries.slice(0, 6);
+    }
+
+    report.webIntelligence = buildEnrichedWebIntelligence({
+      ...report,
+      webIntelligence: parsed.webIntelligence,
+    });
+    report.contentAutoTags = computeVideoContentAutoTags({
+      geminiReport: report,
+      videoFilename,
+    });
+
     res.json({ report });
   } catch (err: unknown) {
     const rawMessage = err instanceof Error ? err.message : 'Gemini analysis failed';
@@ -780,16 +843,44 @@ app.post('/api/search/lens-frame', async (req: Request, res: Response) => {
           },
           {
             position: 3,
+            title: `${title} — Press Articles, Reviews & Industry Coverage | Google News`,
+            link: `https://news.google.com/search?q=${encodeURIComponent(title)}`,
+            source: 'Google News',
+            thumbnail: dataUrl,
+          },
+          {
+            position: 4,
             title: `${title} — Community Source Threads & Visual Discussions | Reddit`,
             link: `https://www.reddit.com/search/?q=${encodeURIComponent(q2)}`,
             source: 'Reddit',
             thumbnail: dataUrl,
           },
           {
-            position: 4,
+            position: 5,
             title: `${title} — Short-Form Clips, Edits & Social Reposts | TikTok`,
             link: `https://www.tiktok.com/search?q=${encodeURIComponent(q2)}`,
             source: 'TikTok',
+            thumbnail: dataUrl,
+          },
+          {
+            position: 6,
+            title: `${title} — Viral Posts, Commentary & Clips | X / Twitter`,
+            link: `https://x.com/search?q=${encodeURIComponent(title)}`,
+            source: 'X / Twitter',
+            thumbnail: dataUrl,
+          },
+          {
+            position: 7,
+            title: `${title}${creator ? ` (${creator})` : ''} — Credits, Cast & Production Data | IMDb`,
+            link: `https://www.imdb.com/find/?q=${encodeURIComponent(title)}`,
+            source: 'IMDb',
+            thumbnail: dataUrl,
+          },
+          {
+            position: 8,
+            title: `${title} — Preserved Media & Public Web Archive | Internet Archive`,
+            link: `https://archive.org/search?query=${encodeURIComponent(title)}`,
+            source: 'Internet Archive',
             thumbnail: dataUrl,
           },
         ];
@@ -858,6 +949,17 @@ app.post('/api/search/lens-frame', async (req: Request, res: Response) => {
         source?: string;
         thumbnail?: string;
       }>;
+      knowledge_graph?: Array<{
+        title?: string;
+        subtitle?: string;
+        link?: string;
+        thumbnail?: string;
+      }>;
+      related_content?: Array<{
+        query?: string;
+        link?: string;
+        thumbnail?: string;
+      }>;
       error?: string;
     };
 
@@ -869,17 +971,49 @@ app.post('/api/search/lens-frame', async (req: Request, res: Response) => {
       return;
     }
 
-    const visualMatches: RawVisualMatch[] = Array.isArray(lensJson.visual_matches)
-      ? lensJson.visual_matches
-          .filter((m) => Boolean(m && m.link))
-          .map((m, idx) => ({
+    const visualMatches: RawVisualMatch[] = [];
+
+    if (Array.isArray(lensJson.knowledge_graph)) {
+      for (const kg of lensJson.knowledge_graph) {
+        if (kg && kg.link) {
+          visualMatches.push({
+            title: `${kg.title || 'Verified Knowledge Graph Entity'}${kg.subtitle ? ` — ${kg.subtitle}` : ''}`,
+            link: kg.link,
+            source: 'Knowledge Graph',
+            thumbnail: kg.thumbnail || dataUrl,
+            position: visualMatches.length + 1,
+          });
+        }
+      }
+    }
+
+    if (Array.isArray(lensJson.visual_matches)) {
+      for (const m of lensJson.visual_matches) {
+        if (m && m.link) {
+          visualMatches.push({
             title: m.title || m.source || 'Visual Match',
-            link: m.link!,
+            link: m.link,
             source: m.source,
             thumbnail: m.thumbnail,
-            position: typeof m.position === 'number' ? m.position : idx + 1,
-          }))
-      : [];
+            position: typeof m.position === 'number' ? m.position : visualMatches.length + 1,
+          });
+        }
+      }
+    }
+
+    if (Array.isArray(lensJson.related_content)) {
+      for (const rc of lensJson.related_content) {
+        if (rc && rc.link && rc.query) {
+          visualMatches.push({
+            title: `Related Web Topic: ${rc.query}`,
+            link: rc.link,
+            source: 'Related Web Content',
+            thumbnail: rc.thumbnail || dataUrl,
+            position: visualMatches.length + 1,
+          });
+        }
+      }
+    }
 
     res.json({
       frameId,

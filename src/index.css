@@ -46,3 +46,55 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #47443D;
 }
+
+@keyframes ai-anomaly-badge-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.92;
+    box-shadow:
+      0 0 10px rgba(244, 63, 94, 0.45),
+      0 0 0 0px rgba(244, 63, 94, 0.35);
+  }
+  50% {
+    transform: scale(1.024);
+    opacity: 1;
+    box-shadow:
+      0 0 22px rgba(244, 63, 94, 0.92),
+      0 0 0 4px rgba(244, 63, 94, 0);
+  }
+}
+
+.animate-ai-anomaly-badge-pulse {
+  animation: ai-anomaly-badge-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  will-change: transform, opacity, box-shadow;
+}
+
+.logo-svg-root {
+  transform-origin: 50% 50%;
+  will-change: transform;
+}
+
+.logo-transform-center {
+  transform-origin: 50px 50px;
+  will-change: transform, opacity;
+}
+
+@keyframes progress-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(200%);
+  }
+}
+
+.animate-progress-shimmer {
+  animation: progress-shimmer 1.6s ease-in-out infinite;
+}
+
+
+
+
+
+

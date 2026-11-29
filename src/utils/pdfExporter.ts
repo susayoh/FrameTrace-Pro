@@ -5,12 +5,18 @@ import {
   GeminiDetectiveReport,
   VideoBookmark,
 } from '../types/frametrace';
-import { buildMarkdownReport } from './frameMath';
+import {
+  buildMarkdownReport,
+  computeLensMatchTypeDistribution,
+  computeSyntheticAnomalyScan,
+  computeVideoContentAutoTags,
+} from './frameMath';
 
 /**
  * Generates and downloads a formatted, publication-grade PDF investigation report
- * by utilizing the existing `buildMarkdownReport` utility and rendering its
- * structured sections into a multi-page A4 document.
+ * containing all identified metadata (auto-tag buckets, title, studio, release date, cast),
+ * forensic markers (AI anomaly scan verdict, per-frame risk scores, bookmarks, ROI annotations),
+ * and web match summaries (match type distribution, cross-platform footprint, ranked visual matches, and press mentions).
  */
 export function exportInvestigationToPdf(params: {
   videoFilename: string;
@@ -21,6 +27,17 @@ export function exportInvestigationToPdf(params: {
   bookmarks?: VideoBookmark[];
 }): string {
   const markdownText = buildMarkdownReport(params);
+  const autoTags = computeVideoContentAutoTags({
+    geminiReport: params.geminiReport,
+    videoFilename: params.videoFilename,
+  });
+  const anomalyScan = computeSyntheticAnomalyScan({
+    frames: params.frames || [],
+    geminiReport: params.geminiReport,
+    lensMatches: params.lensMatches,
+  });
+  const matchDist = computeLensMatchTypeDistribution(params.lensMatches);
+
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'pt',
@@ -42,25 +59,56 @@ export function exportInvestigationToPdf(params: {
 
   // Top Header Strip (Anthropic/Claude warm editorial dossier bar)
   doc.setFillColor(26, 25, 23); // #1A1917
-  doc.rect(0, 0, pageWidth, 74, 'F');
+  doc.rect(0, 0, pageWidth, 78, 'F');
   doc.setFillColor(217, 119, 87); // #D97757 Terracotta accent rule
-  doc.rect(0, 71, pageWidth, 3, 'F');
+  doc.rect(0, 75, pageWidth, 3, 'F');
 
   doc.setTextColor(236, 234, 228);
   doc.setFont('times', 'bold');
   doc.setFontSize(18);
-  doc.text('FrameTrace Forensic Investigation Dossier', marginX, 34);
+  doc.text('FrameTrace Forensic Investigation Report', marginX, 32);
 
   doc.setFont('courier', 'normal');
-  doc.setFontSize(9.5);
+  doc.setFontSize(9);
   doc.setTextColor(196, 192, 183);
   doc.text(
-    `SOURCE: ${params.videoFilename}  |  KEYFRAMES: ${params.frameCount}  |  GENERATED: ${new Date().toISOString().slice(0, 19).replace('T', ' ')} UTC`,
+    `SOURCE: ${params.videoFilename}  |  CATEGORY: ${autoTags.primaryCategory.toUpperCase()}  |  KEYFRAMES: ${params.frameCount}`,
     marginX,
-    54
+    50
+  );
+  doc.text(
+    `AI VERDICT: ${anomalyScan.overallSequenceRisk.toUpperCase()} (${anomalyScan.flaggedFramesCount} FLAGGED)  |  WEB MATCHES: ${matchDist.totalMatches}  |  GENERATED: ${new Date().toISOString().slice(0, 19).replace('T', ' ')} UTC`,
+    marginX,
+    64
   );
 
   cursorY = 98;
+
+  // Executive Summary Scorecard Strip on Page 1
+  doc.setFillColor(248, 246, 241);
+  doc.setDrawColor(217, 119, 87);
+  doc.setLineWidth(0.8);
+  doc.rect(marginX, cursorY - 10, maxWidth, 44, 'FD');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(26, 25, 23);
+  doc.text(
+    `IDENTIFIED SOURCE: ${params.geminiReport?.likelyTitle || params.videoFilename}`,
+    marginX + 10,
+    cursorY + 6
+  );
+
+  doc.setFont('courier', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(90, 86, 80);
+  doc.text(
+    `AUTO-TAG: ${autoTags.primaryCategory} (${autoTags.secondaryTags.join(', ')})  |  MATCH BREAKDOWN: ${matchDist.completePercent}% Complete / ${matchDist.partialPercent}% Partial / ${matchDist.editedPercent}% Edited`,
+    marginX + 10,
+    cursorY + 22
+  );
+
+  cursorY += 52;
 
   // Parse the structured lines produced by buildMarkdownReport
   const rawLines = markdownText.split('\n');
@@ -161,3 +209,4 @@ export function exportInvestigationToPdf(params: {
   doc.save(filename);
   return filename;
 }
+

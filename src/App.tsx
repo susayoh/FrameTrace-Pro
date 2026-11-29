@@ -32,6 +32,8 @@ import {
   AlertTriangle,
   ChevronLeft,
   ChevronRight,
+  Tag,
+  Music,
 } from 'lucide-react';
 import {
   AggregatedLensMatch,
@@ -61,6 +63,8 @@ import {
   computeGeminiQuotaTelemetry,
   computeMagnifierLensTransform,
   computeMagnifierSnapshotCropRect,
+  computeSearchProgressStepInfo,
+  computeVideoContentAutoTags,
   computeVideoPlayerAnomalyOverlayState,
   createForensicZoomSnapshot,
   decodeShareableTracePayload,
@@ -102,6 +106,7 @@ import { CodebaseDetailsView, computeLiveCodebaseTelemetry } from './components/
 import { BrandLogoMark, StartupSplashScreen } from './components/StartupSplashScreen';
 import { ReverseImageSearchPanel } from './components/ReverseImageSearchPanel';
 import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal';
+import { StudioMusicPlayerPanel } from './components/StudioMusicPlayerPanel';
 
 const LOCAL_STORAGE_HISTORY_KEY = 'frametrace_history_v4';
 const LOCAL_STORAGE_SERPAPI_KEY = 'frametrace_serpapi_key_v1';
@@ -236,6 +241,120 @@ const INITIAL_SAMPLE_REPORT: GeminiDetectiveReport = {
     partialMatchesFound: 1,
     editedVersionsFound: 1,
   },
+  webIntelligence: {
+    firstSeenOrReleaseDate: 'December 2026 (Theatrical Release) · Official Trailer Premiered 2026',
+    mediaFormatAndGenre: 'Sci-Fi / Superhero Action Feature Film (2.39:1 Cinemascope, 24 fps)',
+    officialDistributorOrNetwork: 'Marvel Studios / Walt Disney Studios Motion Pictures',
+    castAndKeyCredits: [
+      'Robert Downey Jr. (Victor von Doom / Doctor Doom)',
+      'Chris Hemsworth (Thor Odinson)',
+      'Anthony & Joe Russo (Directors)',
+      'Stephen McFeely (Screenplay)',
+      'Kevin Feige (Producer)',
+    ],
+    publicReceptionOrViralContext:
+      'Surpassed 140M+ cross-platform trailer views in 24 hours across YouTube, X, and TikTok, sparking widespread entertainment press coverage and r/marvelstudios frame-by-frame breakdowns of the Doctor Doom mask reveal and X-Mansion incursion sequence.',
+    webMentions: [
+      {
+        title: 'Avengers: Doomsday — Official Movie Page, Synopsis & Theatrical Release Details',
+        sourceName: 'Marvel.com',
+        category: 'Official Release',
+        publishedOrSeenDate: 'December 2026 Release',
+        snippet:
+          'Official Marvel Studios theatrical portal featuring full trailer stream, cast credits, and December 2026 theatrical release schedule.',
+        url: 'https://www.marvel.com/movies/avengers-doomsday',
+      },
+      {
+        title: "Marvel Studios' Avengers: Doomsday | Official Theatrical Trailer (4K Master)",
+        sourceName: 'YouTube · Marvel Entertainment',
+        category: 'Official Release',
+        publishedOrSeenDate: '2026 Trailer Premiere',
+        snippet:
+          'Verified 2.39:1 4K theatrical trailer broadcast showing Victor von Doom, the X-Mansion incursion battle, and the December 2026 title slate.',
+        url: 'https://www.youtube.com/watch?v=Wb8Tq_HD4E8',
+      },
+      {
+        title: "Avengers: Doomsday Trailer Breakdown — Russo Brothers & Doctor Doom's Multiverse Incursion",
+        sourceName: 'Variety / Entertainment Press',
+        category: 'News & Press',
+        publishedOrSeenDate: '2026 Press Coverage',
+        snippet:
+          'Industry coverage analyzing Anthony and Joe Russo’s return to Marvel Studios, Robert Downey Jr.’s Doctor Doom armor design, and X-Mansion visual clues.',
+        url: 'https://news.google.com/search?q=Avengers%20Doomsday%20Marvel%20Studios%20Trailer',
+      },
+      {
+        title: '[Megathread] Avengers: Doomsday Official Trailer — Frame-by-Frame Easter Eggs & Timestamps',
+        sourceName: 'Reddit · r/marvelstudios',
+        category: 'Social & Community',
+        publishedOrSeenDate: 'Active Community Thread',
+        snippet:
+          'Community discussion thread cataloging all 6 major scene transitions, Citadel throne architecture, and Mjolnir lightning keyframes.',
+        url: 'https://www.reddit.com/search/?q=Avengers%20Doomsday%20Official%20Trailer',
+      },
+      {
+        title: 'Avengers: Doomsday (2026) — Full Cast, Crew, Technical Specs & Production Trivia',
+        sourceName: 'IMDb & Wikipedia Index',
+        category: 'Database & Wiki',
+        publishedOrSeenDate: 'Updated 2026',
+        snippet:
+          'Comprehensive production database listing cast credits, 2.39:1 Dolby Vision / IMAX aspect ratio specifications, and filming locations.',
+        url: 'https://www.imdb.com/find/?q=Avengers%20Doomsday',
+      },
+      {
+        title: 'Avengers: Doomsday Trailer [4K ProRes Theatrical Master Preservation]',
+        sourceName: 'Internet Archive',
+        category: 'Official Release',
+        publishedOrSeenDate: 'Archival Master',
+        snippet:
+          'Uncompressed preservation mirror of the 24 fps theatrical preview trailer used for frame-accurate keyframe forensics.',
+        url: 'https://archive.org/details/avengers-doomsday-trailer-5-4k-prores',
+      },
+    ],
+    crossPlatformFootprint: [
+      {
+        platform: 'YouTube',
+        status: 'Official Trailer & Breakdowns',
+        matchCountEstimate: 'Full & Clipped Videos',
+        searchUrl: 'https://www.youtube.com/results?search_query=Avengers+Doomsday+Official+Trailer',
+      },
+      {
+        platform: 'Google News',
+        status: 'Entertainment Press & Reviews',
+        matchCountEstimate: 'News Articles',
+        searchUrl: 'https://news.google.com/search?q=Avengers+Doomsday+Marvel+Studios',
+      },
+      {
+        platform: 'Reddit',
+        status: 'r/marvelstudios Threads',
+        matchCountEstimate: 'Community Posts',
+        searchUrl: 'https://www.reddit.com/search/?q=Avengers+Doomsday+Trailer',
+      },
+      {
+        platform: 'X / Twitter',
+        status: 'Viral Clips & Reactions',
+        matchCountEstimate: 'Social Reposts',
+        searchUrl: 'https://x.com/search?q=Avengers%20Doomsday',
+      },
+      {
+        platform: 'TikTok',
+        status: '9:16 Edits & Easter Eggs',
+        matchCountEstimate: 'Short-Form Cuts',
+        searchUrl: 'https://www.tiktok.com/search?q=Avengers%20Doomsday%20trailer',
+      },
+      {
+        platform: 'IMDb / Wiki',
+        status: 'Cast & Production Specs',
+        matchCountEstimate: 'Database Entry',
+        searchUrl: 'https://www.imdb.com/find/?q=Avengers%20Doomsday',
+      },
+      {
+        platform: 'Internet Archive',
+        status: '4K ProRes Masters',
+        matchCountEstimate: 'Archival Media',
+        searchUrl: 'https://archive.org/search?query=Avengers+Doomsday',
+      },
+    ],
+  },
 };
 
 const INITIAL_SAMPLE_LENS_MATCHES: AggregatedLensMatch[] = [
@@ -336,6 +455,8 @@ export default function App() {
   // Search Execution, Task Queue, Exponential Backoff Retry & Real-Time Quota Telemetry State
   const [isSearching, setIsSearching] = useState<boolean>(false);
   const [searchStepText, setSearchStepText] = useState<string>('');
+  const [searchProgressPercent, setSearchProgressPercent] = useState<number>(0);
+  const [searchRemainingSeconds, setSearchRemainingSeconds] = useState<number>(0);
   const [searchTaskQueue, setSearchTaskQueue] = useState<SearchTaskQueueItem[]>([]);
   const [retryState, setRetryState] = useState<ExponentialBackoffRetryState>({
     isRetrying: false,
@@ -378,8 +499,8 @@ export default function App() {
   const [isVideoPlaying, setIsVideoPlaying] = useState<boolean>(false);
 
   // Settings, Codebase Telemetry, DevTools, Startup Screen, Workstation Mode & History
-  const [showStartupScreen, setShowStartupScreen] = useState<boolean>(true);
-  const [studioWorkstationMode, setStudioWorkstationMode] = useState<'dual' | 'video' | 'image'>('dual');
+  const [showStartupScreen, setShowStartupScreen] = useState<boolean>(false);
+  const [studioWorkstationMode, setStudioWorkstationMode] = useState<'dual' | 'video' | 'image' | 'songs'>('video');
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [isCodebaseViewOpen, setIsCodebaseViewOpen] = useState<boolean>(false);
   const liveCodebaseTelemetry = computeLiveCodebaseTelemetry();
@@ -388,9 +509,11 @@ export default function App() {
   const [isCompareMode, setIsCompareMode] = useState<boolean>(false);
   const [isAnomalyFlaggingEnabled, setIsAnomalyFlaggingEnabled] = useState<boolean>(() => {
     try {
-      return localStorage.getItem(LOCAL_STORAGE_AI_ANOMALY_DETECTION_KEY) === 'true';
+      const raw = localStorage.getItem(LOCAL_STORAGE_AI_ANOMALY_DETECTION_KEY);
+      if (raw === 'false') return false;
+      return true;
     } catch {
-      return false;
+      return true;
     }
   });
   const [anomalyConfidenceThreshold, setAnomalyConfidenceThreshold] = useState<number>(() => {
@@ -450,6 +573,10 @@ export default function App() {
   const [trimEndTime, setTrimEndTime] = useState<number>(115.0);
   const [trimFeedbackNotice, setTrimFeedbackNotice] = useState<string | null>(null);
   const [isShortcutsModalOpen, setIsShortcutsModalOpen] = useState<boolean>(false);
+  const [isDevToolsUnlocked, setIsDevToolsUnlocked] = useState<boolean>(false);
+  const [isDevToolsPasswordModalOpen, setIsDevToolsPasswordModalOpen] = useState<boolean>(false);
+  const [devToolsPasswordInput, setDevToolsPasswordInput] = useState<string>('');
+  const [devToolsPasswordError, setDevToolsPasswordError] = useState<string | null>(null);
   const [metadataExportFormat, setMetadataExportFormat] = useState<MetadataExportFormat>('csv');
   const [metadataExportNotice, setMetadataExportNotice] = useState<string | null>(null);
   const [magnifierSnapshotNotice, setMagnifierSnapshotNotice] = useState<string | null>(null);
@@ -484,6 +611,19 @@ export default function App() {
     return true;
   });
   const [lastAutoSavedAt, setLastAutoSavedAt] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isSearching) return;
+    const progressTimer = window.setInterval(() => {
+      setSearchProgressPercent((prev) => {
+        if (prev >= 94) return prev;
+        const step = prev < 50 ? 4 : prev < 78 ? 2 : 1;
+        return Math.min(94, prev + step);
+      });
+      setSearchRemainingSeconds((prev) => Math.max(1, prev - 1));
+    }, 850);
+    return () => window.clearInterval(progressTimer);
+  }, [isSearching]);
 
   useEffect(() => {
     if (!isSearching && recentGeminiRequestTimestamps.length === 0) return;
@@ -629,7 +769,9 @@ export default function App() {
               setIsCompareMode(restored.settings.isCompareMode);
               setResolutionDisplayMode(restored.settings.resolutionDisplayMode);
               setIsSnapToNearestKeyframe(restored.settings.isSnapToNearestKeyframe);
-              setStudioWorkstationMode(restored.settings.studioWorkstationMode);
+              setStudioWorkstationMode(
+                restored.settings.studioWorkstationMode === 'image' ? 'image' : 'video'
+              );
               setIsTrimEnabled(restored.settings.isTrimEnabled);
               setTrimStartTime(restored.settings.trimStartTime);
               setTrimEndTime(restored.settings.trimEndTime);
@@ -820,7 +962,7 @@ export default function App() {
           isCompareMode,
           resolutionDisplayMode,
           isSnapToNearestKeyframe,
-          studioWorkstationMode,
+          studioWorkstationMode: studioWorkstationMode === 'songs' ? 'video' : studioWorkstationMode,
           retentionPolicy,
           isTrimEnabled,
           trimStartTime,
@@ -1301,10 +1443,10 @@ export default function App() {
       previewImageUrl: restored.previewImageUrl,
     });
     setRestoredHistoryNotice(restored.bannerText);
-    if (studioWorkstationMode === 'image' && restored.mediaType === 'video') {
-      setStudioWorkstationMode('dual');
-    } else if (studioWorkstationMode === 'video' && restored.mediaType === 'image') {
-      setStudioWorkstationMode('dual');
+    if (restored.mediaType === 'image') {
+      setStudioWorkstationMode('image');
+    } else {
+      setStudioWorkstationMode('video');
     }
     window.setTimeout(() => {
       const targetId =
@@ -2105,6 +2247,11 @@ export default function App() {
       setGeminiError(null);
       setLensError(null);
       setSearchesPerformedCount((prev) => prev + 1);
+      const initialEstSeconds = isDeepSearch
+        ? Math.max(6, taskFrames.length + 4)
+        : Math.max(4, taskFrames.length + 2);
+      setSearchProgressPercent(12);
+      setSearchRemainingSeconds(initialEstSeconds);
 
       const trimResult = filterAndClipFramesForTrimRange({
         frames: taskFrames,
@@ -2127,12 +2274,13 @@ export default function App() {
             searchTaskQueueRef.current.length > 0
               ? `[Queue: ${searchTaskQueueRef.current.length} pending] `
               : '';
+          setSearchProgressPercent(24);
           setSearchStepText(
             activeNormalizedTrim.enabled
-              ? `${queuePrefix}Engine A · Analyzing trimmed video clip (${activeNormalizedTrim.formattedStart} – ${activeNormalizedTrim.formattedEnd}, ${activeNormalizedTrim.clipDuration}s) & ${geminiInputFrames.length} in-range keyframes with Gemini Detective...`
+              ? `${queuePrefix}Analyzing trimmed video clip (${activeNormalizedTrim.formattedStart} – ${activeNormalizedTrim.formattedEnd}, ${activeNormalizedTrim.clipDuration}s) & ${geminiInputFrames.length} keyframes...`
               : isDeepSearch
-                ? `${queuePrefix}DeepSearch · Analyzing full-timeline (1%–99%) keyframes & video stream (${Math.max(taskFrames.length * 5, Math.round(taskDuration * 24)).toLocaleString()} frames covered)...`
-                : `${queuePrefix}Engine A · Analyzing ${taskFrames.length} keyframes with Gemini Multimodal Detective & Google Search Grounding...`
+                ? `${queuePrefix}DeepSearch · Analyzing full video timeline & keyframes...`
+                : `${queuePrefix}Analyzing ${taskFrames.length} keyframes to identify video source...`
           );
 
           let videoBase64: string | null = null;
@@ -2145,8 +2293,8 @@ export default function App() {
           ) {
             setSearchStepText(
               activeNormalizedTrim.enabled
-                ? `Clipping video + audio stream to trimmed window (${activeNormalizedTrim.formattedStart} – ${activeNormalizedTrim.formattedEnd}) for Gemini Multimodal Detective...`
-                : `DeepSearch · Encoding full video + audio stream (${(videoFile.size / (1024 * 1024)).toFixed(1)} MB) for dialogue, text/logo & authenticity verification...`
+                ? `Clipping video + audio to trimmed range (${activeNormalizedTrim.formattedStart} – ${activeNormalizedTrim.formattedEnd})...`
+                : `DeepSearch · Scanning video & audio (${(videoFile.size / (1024 * 1024)).toFixed(1)} MB) for dialogue, titles & logos...`
             );
             const rawVideoB64 = await fileToBase64(videoFile);
             videoBase64 = activeNormalizedTrim.enabled
@@ -2160,8 +2308,6 @@ export default function App() {
             videoMimeType = videoFile.type || 'video/mp4';
           }
 
-          // Exponential backoff retry mechanism: automatically waits and retries the Gemini API request
-          // if a 429 status code (or GEMINI_QUOTA_EXCEEDED) is received, up to 3 times.
           let resp: Response | null = null;
           let data: { report?: GeminiDetectiveReport; error?: string; code?: string; status?: number } = {};
 
@@ -2208,10 +2354,10 @@ export default function App() {
                   delayMs: backoffDelayMs,
                   nextRetryTimestampMs: Date.now() + backoffDelayMs,
                   lastErrorStatus: 429,
-                  reason: 'HTTP 429 rate limit received from Gemini API',
+                  reason: 'Server busy',
                 });
                 setSearchStepText(
-                  `Engine A · HTTP 429 rate limit received · Exponential backoff retry ${attemptNumber}/${MAX_GEMINI_BACKOFF_RETRIES} in ${(backoffDelayMs / 1000).toFixed(1)}s...`
+                  `Retrying search request (${attemptNumber}/${MAX_GEMINI_BACKOFF_RETRIES}) in ${(backoffDelayMs / 1000).toFixed(1)}s...`
                 );
                 await new Promise((resolve) => window.setTimeout(resolve, backoffDelayMs));
                 continue;
@@ -2233,12 +2379,11 @@ export default function App() {
           });
 
           if (!resp || !resp.ok || data.error) {
-            setGeminiError(data.error || `Gemini analysis returned HTTP ${resp?.status ?? 500}`);
+            setGeminiError(data.error || `Video search returned status ${resp?.status ?? 500}`);
           } else if (data.report) {
             nextGeminiReport = data.report;
             setGeminiReport(data.report);
 
-            // Synthesize visual matches immediately from the new report and active keyframes so visual matches never stay stuck on the sample video
             const synthesizedMatches = synthesizeVisualMatchesFromGeminiReport(
               data.report,
               taskFrames
@@ -2246,7 +2391,6 @@ export default function App() {
             nextLensMatches = synthesizedMatches;
             setLensMatches(synthesizedMatches);
 
-            // In DeepSearch mode, automatically label frames using detected visibleTextAndLogos & scene descriptions
             if (isDeepSearch && taskAutoLabel) {
               const suggestions = suggestFrameAutoLabels({
                 frames,
@@ -2262,13 +2406,16 @@ export default function App() {
         }
 
         const hasActiveSerpApiKey = serpApiKey.trim() !== '' || hasServerSerpApiKey;
+        setSearchProgressPercent(66);
+        setSearchRemainingSeconds((prev) => Math.min(prev, Math.max(2, Math.ceil(taskFrames.length * 0.8))));
         if (taskEnableLens && (hasActiveSerpApiKey || nextLensMatches.length === 0)) {
           const framePayloads: FrameMatchPayload[] = [];
           let encounteredKeyError = false;
 
           if (isDeepSearch) {
+            setSearchProgressPercent(76);
             setSearchStepText(
-              `DeepSearch · Executing concurrent batch Google Lens visual queries across all ${taskFrames.length} keyframes...`
+              `DeepSearch · Matching all ${taskFrames.length} keyframes across web & video platforms...`
             );
 
             const batchResponses = await Promise.all(
@@ -2293,7 +2440,7 @@ export default function App() {
               if (!item.ok || item.lensData.error) {
                 if (nextLensMatches.length === 0) {
                   setLensError(
-                    item.lensData.error || `Google Lens failed on frame ${item.idx + 1}`
+                    item.lensData.error || `Visual match failed on frame ${item.idx + 1}`
                   );
                 }
                 if (item.lensData.code === 'MISSING_SERPAPI_KEY') {
@@ -2312,8 +2459,14 @@ export default function App() {
           } else {
             for (let i = 0; i < taskFrames.length; i++) {
               const frame = taskFrames[i];
+              const framePct = Math.min(
+                94,
+                68 + Math.round(((i + 1) / Math.max(1, taskFrames.length)) * 26)
+              );
+              setSearchProgressPercent(framePct);
+              setSearchRemainingSeconds(Math.max(1, taskFrames.length - i));
               setSearchStepText(
-                `Engine B · Searching frame ${i + 1}/${taskFrames.length} (${frame.formattedTime}) via Google Lens...`
+                `Matching frame ${i + 1}/${taskFrames.length} (${frame.formattedTime}) across web sources...`
               );
 
               const lensResp = await fetch('/api/search/lens-frame', {
@@ -2331,7 +2484,7 @@ export default function App() {
               const lensData = await lensResp.json();
               if (!lensResp.ok || lensData.error) {
                 if (nextLensMatches.length === 0) {
-                  setLensError(lensData.error || `Google Lens failed on frame ${i + 1}`);
+                  setLensError(lensData.error || `Visual match failed on frame ${i + 1}`);
                 }
                 if (lensData.code === 'MISSING_SERPAPI_KEY') {
                   encounteredKeyError = true;
@@ -2380,6 +2533,8 @@ export default function App() {
       activeTask = nextQueuedTask;
     }
 
+    setSearchProgressPercent(100);
+    setSearchRemainingSeconds(0);
     isSearchingRef.current = false;
     setIsSearching(false);
     setSearchStepText('');
@@ -2849,6 +3004,21 @@ export default function App() {
     magnifierTransform.zoomFactor,
   ]);
 
+  const videoAutoTags = React.useMemo(
+    () => computeVideoContentAutoTags({ geminiReport, videoFilename }),
+    [geminiReport, videoFilename]
+  );
+
+  const searchStepInfo = React.useMemo(
+    () =>
+      computeSearchProgressStepInfo({
+        progressPercent: searchProgressPercent,
+        searchStepText,
+        isImageSearch: false,
+      }),
+    [searchProgressPercent, searchStepText]
+  );
+
   return (
     <div className="min-h-screen bg-[#1A1917] text-[#ECEAE4] flex flex-col">
       {/* Professional Startup Screen Tailored to FrameTrace Forensics Engine */}
@@ -2873,7 +3043,7 @@ export default function App() {
         >
           <BrandLogoMark
             size={20}
-            className="transition-transform duration-500 group-hover:rotate-90"
+            spin={isSearching}
           />
           <span>FrameTrace</span>
         </a>
@@ -2881,60 +3051,52 @@ export default function App() {
         {/* Zone 2: 4 concise single-line text navigation links */}
         <nav
           aria-label="Primary Workspace Navigation"
-          className="hidden md:flex items-center gap-6 text-xs font-medium text-[#A6A29A]"
+          className="hidden lg:flex items-center gap-4 xl:gap-6 text-xs font-medium text-[#A6A29A]"
         >
           <a
             href="#workspace"
+            onClick={() => setStudioWorkstationMode('video')}
             className="hover:text-[#ECEAE4] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
           >
             Video Monitor
           </a>
           <a
             href="#filmstrip"
+            onClick={() => setStudioWorkstationMode('video')}
             className="hover:text-[#ECEAE4] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
           >
             Keyframes ({frames.length})
           </a>
           <a
             href="#reverse-image-search"
-            onClick={() => {
-              if (studioWorkstationMode === 'video') {
-                setStudioWorkstationMode('dual');
-              }
-            }}
+            onClick={() => setStudioWorkstationMode('image')}
             className="hover:text-[#ECEAE4] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
           >
             Image Search
           </a>
-          <a
-            href="#results-dashboard"
-            className="hover:text-[#ECEAE4] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
-          >
-            Forensic Report
-          </a>
           <button
             type="button"
+            data-testid="topbar-songs-nav-btn"
+            onClick={() => setStudioWorkstationMode('songs')}
+            className={`inline-flex items-center gap-1 hover:text-[#1ed760] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              studioWorkstationMode === 'songs' ? 'text-[#1ed760] font-semibold' : ''
+            }`}
+          >
+            <Music className="w-3.5 h-3.5 text-[#1DB954]" />
+            <span>Songs</span>
+          </button>
+          <a
+            href="#results-dashboard"
             onClick={() => {
-              setSettingsInitialTab('general');
-              setIsSettingsOpen(true);
+              if (studioWorkstationMode === 'songs') setStudioWorkstationMode('video');
             }}
             className="hover:text-[#ECEAE4] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
           >
-            Settings &amp; DevTools
-          </button>
-          <button
-            type="button"
-            onClick={() => setIsCodebaseViewOpen(true)}
-            className="hover:text-[#ECEAE4] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
-          >
-            <span>Code</span>
-            <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-[10px] font-mono text-emerald-300">
-              {liveCodebaseTelemetry.totalLines.toLocaleString()} lines
-            </span>
-          </button>
+            Search Results
+          </a>
         </nav>
 
-        {/* Zone 3: Mobile History Trigger, Code Telemetry, Save Session JSON, Settings/DevTools Trigger & Primary Trace Action */}
+        {/* Zone 3: Mobile History Trigger, Save Session JSON & Primary Search Action */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
@@ -2947,33 +3109,72 @@ export default function App() {
             <span className="text-[11px] font-mono">{history.length}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setIsCodebaseViewOpen(true)}
-            data-testid="topbar-code-btn"
-            aria-label="Open Codebase Metrics and Details"
-            className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Code2 className="w-3.5 h-3.5 text-[#D4A853]" />
-            <span className="hidden xs:inline sm:inline">Code</span>
-            <span className="hidden lg:inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-emerald-500/10 border border-emerald-500/30 text-[10px] font-mono text-emerald-300">
-              {liveCodebaseTelemetry.totalLines.toLocaleString()}
-            </span>
-          </button>
+          {isDevToolsUnlocked && (
+            <button
+              type="button"
+              onClick={() => setIsCodebaseViewOpen(true)}
+              data-testid="topbar-code-btn"
+              aria-label="Open Codebase Metrics and Details"
+              className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Code2 className="w-3.5 h-3.5 text-[#D4A853]" />
+              <span className="hidden xs:inline sm:inline">Code</span>
+              <span className="hidden lg:inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-emerald-500/10 border border-emerald-500/30 text-[10px] font-mono text-emerald-300">
+                {liveCodebaseTelemetry.totalLines.toLocaleString()}
+              </span>
+            </button>
+          )}
 
           <button
             type="button"
             onClick={() => {
-              setSettingsInitialTab('devtools');
-              setIsSettingsOpen(true);
+              if (isDevToolsUnlocked) {
+                setSettingsInitialTab('devtools');
+                setIsSettingsOpen(true);
+              } else {
+                setDevToolsPasswordInput('');
+                setDevToolsPasswordError(null);
+                setIsDevToolsPasswordModalOpen(true);
+              }
             }}
             data-testid="topbar-devtools-btn"
-            aria-label="Open Settings and DevTools"
-            className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 text-xs font-medium text-[#A6A29A] hover:text-[#ECEAE4] bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap shrink-0"
+            aria-label={
+              isDevToolsUnlocked
+                ? 'Open unlocked DevTools and Engine Controls'
+                : 'Enter password to unlock DevTools'
+            }
+            className={`inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              isDevToolsUnlocked
+                ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/50 text-emerald-300'
+                : 'bg-[#22211E] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
+            }`}
           >
+            {isDevToolsUnlocked ? (
+              <Unlock className="w-3.5 h-3.5 text-emerald-400" />
+            ) : (
+              <Lock className="w-3.5 h-3.5 text-[#D97757]" />
+            )}
             <Wrench className="w-3.5 h-3.5 text-[#D97757]" />
-            <span className="hidden sm:inline">DevTools</span>
+            <span className="hidden sm:inline">
+              {isDevToolsUnlocked ? 'DevTools' : 'DevTools'}
+            </span>
           </button>
+
+          {isDevToolsUnlocked && (
+            <button
+              type="button"
+              onClick={() => {
+                setIsDevToolsUnlocked(false);
+                setShowDevTelemetry(false);
+              }}
+              data-testid="topbar-lock-devtools-btn"
+              title="Lock DevTools and hide engine details"
+              className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-mono text-[#A6A29A] hover:text-[#ECEAE4] bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Lock className="w-3 h-3 text-[#D4A853]" />
+              <span className="hidden md:inline">Lock</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -3000,22 +3201,22 @@ export default function App() {
             data-testid="topbar-trace-btn"
             disabled={selectedFramesCount === 0}
             onClick={handleRunSearchPipeline}
-            className="px-2.5 sm:px-3.5 py-1.5 text-xs font-semibold text-[#141311] bg-[#D97757] hover:bg-[#E28769] disabled:opacity-40 rounded-md transition-colors whitespace-nowrap shrink-0"
+            className="px-3 sm:px-4 py-1.5 text-xs font-semibold text-[#141311] bg-[#D97757] hover:bg-[#E28769] disabled:opacity-40 rounded-md transition-colors whitespace-nowrap shrink-0 shadow-sm cursor-pointer"
           >
             {isSearching ? (
               <>
                 <span className="sm:hidden">
-                  Trace +Queue{searchTaskQueue.length > 0 ? ` (${searchTaskQueue.length})` : ''}
+                  Queue{searchTaskQueue.length > 0 ? ` (${searchTaskQueue.length})` : ''}
                 </span>
                 <span className="hidden sm:inline">
-                  Trace · Queue Request
+                  Searching · Queue Next
                   {searchTaskQueue.length > 0 ? ` (${searchTaskQueue.length} Pending)` : ''}
                 </span>
               </>
             ) : (
               <>
-                <span className="sm:hidden">Trace ({selectedFramesCount})</span>
-                <span className="hidden sm:inline">Trace {selectedFramesCount} Keyframes</span>
+                <span className="sm:hidden">Search ({selectedFramesCount})</span>
+                <span className="hidden sm:inline">Find Video Source ({selectedFramesCount} Frames)</span>
               </>
             )}
           </button>
@@ -3030,6 +3231,7 @@ export default function App() {
         <div className="flex items-center gap-3">
           <a
             href="#workspace"
+            onClick={() => setStudioWorkstationMode('video')}
             className="hover:text-[#ECEAE4] whitespace-nowrap shrink-0"
           >
             Monitor
@@ -3037,6 +3239,7 @@ export default function App() {
           <span aria-hidden="true" className="text-[#3E3B36]">·</span>
           <a
             href="#filmstrip"
+            onClick={() => setStudioWorkstationMode('video')}
             className="hover:text-[#ECEAE4] whitespace-nowrap shrink-0"
           >
             Keyframes ({frames.length})
@@ -3044,18 +3247,25 @@ export default function App() {
           <span aria-hidden="true" className="text-[#3E3B36]">·</span>
           <a
             href="#reverse-image-search"
-            onClick={() => {
-              if (studioWorkstationMode === 'video') {
-                setStudioWorkstationMode('dual');
-              }
-            }}
+            onClick={() => setStudioWorkstationMode('image')}
             className="hover:text-[#ECEAE4] whitespace-nowrap shrink-0"
           >
             Image Search
           </a>
           <span aria-hidden="true" className="text-[#3E3B36]">·</span>
+          <button
+            type="button"
+            onClick={() => setStudioWorkstationMode('songs')}
+            className="hover:text-[#1ed760] whitespace-nowrap shrink-0 text-[#1DB954] font-semibold cursor-pointer"
+          >
+            Songs
+          </button>
+          <span aria-hidden="true" className="text-[#3E3B36]">·</span>
           <a
             href="#results-dashboard"
+            onClick={() => {
+              if (studioWorkstationMode === 'songs') setStudioWorkstationMode('video');
+            }}
             className="hover:text-[#ECEAE4] whitespace-nowrap shrink-0"
           >
             Report
@@ -3147,26 +3357,38 @@ export default function App() {
             </div>
           )}
 
-           {/* Editorial Workspace Header & Dual Modality Switcher (Reverse Video Search + Standalone Reverse Image Search) */}
-          <div className="space-y-3 pb-3 border-b border-[#2A2824]">
-            <div className="flex flex-wrap items-end justify-between gap-3 sm:gap-4">
-              <div className="space-y-1">
+           {/* Editorial Workspace Header, 3-Step Quick Guide & Modality Switcher */}
+          <div className="space-y-4 pb-4 border-b border-[#2A2824]">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="space-y-1.5">
                 <div className="flex items-center gap-2">
                   <BrandLogoMark size={15} />
-                  <p className="text-[11px] sm:text-xs font-mono text-[#D97757]">
-                    MULTIMODAL REVERSE VIDEO &amp; IMAGE INTELLIGENCE
+                  <p className="text-[11px] sm:text-xs font-mono uppercase tracking-wider text-[#D97757] font-semibold">
+                    Reverse Video &amp; Image Search Engine
                   </p>
                 </div>
                 <h1 className="text-xl sm:text-3xl font-serif-editorial font-semibold text-[#ECEAE4] tracking-tight">
-                  Keyframe Forensic Studio &amp; Source Attribution
+                  Find the Original Source of Any Video Clip
                 </h1>
+                <p className="text-xs sm:text-sm text-[#A6A29A] max-w-2xl leading-relaxed">
+                  Upload a video or inspect extracted keyframes to identify the movie, show, creator, spoken quotes, and exact matching links across YouTube, TikTok, Reddit, and the web.
+                </p>
               </div>
               <div className="flex flex-col items-start sm:items-end gap-1.5">
                 <div className="flex flex-wrap items-center gap-2">
-                  <p className="text-xs font-mono text-[#A6A29A] break-all sm:break-normal">
-                    Active Video: <span className="text-[#ECEAE4]">{videoFilename}</span> ·{' '}
-                    {(videoSizeBytes / (1024 * 1024)).toFixed(1)} MB
-                  </p>
+                  <div className="px-2.5 py-1 rounded-md bg-[#22211E] border border-[#312F2B] text-xs font-mono text-[#A6A29A] inline-flex flex-wrap items-center gap-1.5">
+                    <span>
+                      Active Clip: <span className="text-[#ECEAE4] font-semibold">{videoFilename}</span> ·{' '}
+                      {(videoSizeBytes / (1024 * 1024)).toFixed(1)} MB
+                    </span>
+                    <span
+                      title={videoAutoTags.rationale}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#D97757]/15 border border-[#D97757]/45 text-[10px] font-mono font-semibold text-[#D97757]"
+                    >
+                      <Tag className="w-2.5 h-2.5 shrink-0" />
+                      <span>{videoAutoTags.primaryCategory}</span>
+                    </span>
+                  </div>
                   <button
                     type="button"
                     data-testid="autosave-status-indicator"
@@ -3175,7 +3397,7 @@ export default function App() {
                       setIsSettingsOpen(true);
                     }}
                     title="Click to configure periodic session auto-save in Studio Settings"
-                    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#141311] hover:bg-[#22211E] border border-[#2A2824] text-[10px] font-mono text-[#A6A29A] transition-colors"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#141311] hover:bg-[#22211E] border border-[#2A2824] text-[11px] font-mono text-[#A6A29A] transition-colors cursor-pointer"
                   >
                     <span
                       className={`w-1.5 h-1.5 rounded-full ${
@@ -3187,13 +3409,12 @@ export default function App() {
                     <span>
                       {isAutoSaveEnabled && retentionPolicy !== 'clear_on_close'
                         ? lastAutoSavedAt
-                          ? `Auto-saved ${new Date(lastAutoSavedAt).toLocaleTimeString([], {
+                          ? `Saved ${new Date(lastAutoSavedAt).toLocaleTimeString([], {
                               hour: '2-digit',
                               minute: '2-digit',
-                              second: '2-digit',
                             })}`
-                          : 'Auto-save ready (15s)'
-                        : 'Auto-save paused'}
+                          : 'Auto-save ON'
+                        : 'Auto-save OFF'}
                     </span>
                   </button>
                   {lastShortcutTriggered && (
@@ -3239,44 +3460,84 @@ export default function App() {
               </div>
             </div>
 
-            {/* Workstation Modality Switcher: Reverse Video Search + Standalone Reverse Image Search */}
+            {/* 3-Step Visual Workflow Strip: Makes the Reverse Video Search Engine Immediately Understandable */}
+            <div
+              data-testid="reverse-video-quick-guide"
+              className="grid grid-cols-1 md:grid-cols-3 gap-2.5 p-3 rounded-lg bg-[#22211E]/90 border border-[#312F2B]"
+            >
+              <a
+                href="#workspace"
+                className="flex items-start gap-3 p-2.5 rounded-md bg-[#1A1917] hover:bg-[#262420] border border-[#2A2824] transition-colors"
+              >
+                <span className="w-6 h-6 rounded-full bg-[#D97757]/20 border border-[#D97757]/50 text-[#D97757] font-mono text-xs font-bold inline-flex items-center justify-center shrink-0 mt-0.5">
+                  1
+                </span>
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[#ECEAE4]">Load or Preview Video</p>
+                  <p className="text-[11px] text-[#A6A29A] leading-snug mt-0.5">
+                    Upload an <code className="font-mono text-[#ECEAE4]">.mp4/.mov/.webm</code> clip or scrub the preloaded trailer below.
+                  </p>
+                </div>
+              </a>
+
+              <a
+                href="#filmstrip"
+                className="flex items-start gap-3 p-2.5 rounded-md bg-[#1A1917] hover:bg-[#262420] border border-[#2A2824] transition-colors"
+              >
+                <span className="w-6 h-6 rounded-full bg-[#D97757]/20 border border-[#D97757]/50 text-[#D97757] font-mono text-xs font-bold inline-flex items-center justify-center shrink-0 mt-0.5">
+                  2
+                </span>
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[#ECEAE4]">
+                    Review Keyframes ({selectedFramesCount} of {frames.length} Selected)
+                  </p>
+                  <p className="text-[11px] text-[#A6A29A] leading-snug mt-0.5">
+                    Smart extraction picks the clearest frames automatically, or click <strong>Capture Frame</strong> at any timestamp.
+                  </p>
+                </div>
+              </a>
+
+              <a
+                href="#results-dashboard"
+                className="flex items-start gap-3 p-2.5 rounded-md bg-[#1A1917] hover:bg-[#262420] border border-[#2A2824] transition-colors"
+              >
+                <span className="w-6 h-6 rounded-full bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 font-mono text-xs font-bold inline-flex items-center justify-center shrink-0 mt-0.5">
+                  3
+                </span>
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[#ECEAE4]">
+                    Run Search &amp; Read Findings
+                  </p>
+                  <p className="text-[11px] text-[#A6A29A] leading-snug mt-0.5">
+                    See the identified title, creator, verified links, and visual matches ({lensMatches.length} found).
+                  </p>
+                </div>
+              </a>
+            </div>
+
+            {/* Simple Workstation Mode Switcher: Reverse Video Search, Reverse Image Search, or Songs */}
             <div
               data-testid="workstation-modality-switcher"
-              className="flex flex-wrap items-center justify-between gap-2 pt-1"
+              className="flex flex-wrap items-center justify-between gap-2"
             >
               <div
                 role="tablist"
-                aria-label="Select forensic search workstation mode"
+                aria-label="Select search mode"
                 className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#141311] border border-[#312F2B] rounded-md"
               >
                 <button
                   type="button"
                   role="tab"
-                  data-testid="workstation-mode-dual-btn"
-                  aria-selected={studioWorkstationMode === 'dual'}
-                  onClick={() => setStudioWorkstationMode('dual')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xs transition-colors ${
-                    studioWorkstationMode === 'dual'
+                  data-testid="workstation-mode-video-btn"
+                  aria-selected={studioWorkstationMode === 'video' || studioWorkstationMode === 'dual'}
+                  onClick={() => setStudioWorkstationMode('video')}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
+                    studioWorkstationMode === 'video' || studioWorkstationMode === 'dual'
                       ? 'bg-[#D97757] text-[#141311] font-semibold'
                       : 'text-[#A6A29A] hover:text-[#ECEAE4]'
                   }`}
                 >
-                  <Layers className="w-3.5 h-3.5" />
-                  <span>Video + Image Studio (Side-by-Side)</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  data-testid="workstation-mode-video-btn"
-                  aria-selected={studioWorkstationMode === 'video'}
-                  onClick={() => setStudioWorkstationMode('video')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xs transition-colors ${
-                    studioWorkstationMode === 'video'
-                      ? 'bg-[#2C2A26] text-[#ECEAE4] font-semibold'
-                      : 'text-[#A6A29A] hover:text-[#ECEAE4]'
-                  }`}
-                >
-                  <Film className="w-3.5 h-3.5 text-[#D97757]" />
+                  <Film className="w-3.5 h-3.5" />
                   <span>Reverse Video Search</span>
                 </button>
                 <button
@@ -3285,38 +3546,55 @@ export default function App() {
                   data-testid="workstation-mode-image-btn"
                   aria-selected={studioWorkstationMode === 'image'}
                   onClick={() => setStudioWorkstationMode('image')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xs transition-colors ${
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
                     studioWorkstationMode === 'image'
-                      ? 'bg-[#2C2A26] text-[#ECEAE4] font-semibold'
+                      ? 'bg-[#D97757] text-[#141311] font-semibold'
                       : 'text-[#A6A29A] hover:text-[#ECEAE4]'
                   }`}
                 >
-                  <ImageIcon className="w-3.5 h-3.5 text-[#D97757]" />
-                  <span>Standalone Reverse Image Search</span>
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  <span>Reverse Image Search</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  data-testid="workstation-mode-songs-btn"
+                  aria-selected={studioWorkstationMode === 'songs'}
+                  onClick={() => setStudioWorkstationMode('songs')}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
+                    studioWorkstationMode === 'songs'
+                      ? 'bg-[#1DB954] text-[#0b0e0c] font-bold shadow-[0_0_15px_rgba(29,185,84,0.35)]'
+                      : 'text-[#A6A29A] hover:text-[#1ed760]'
+                  }`}
+                >
+                  <Music className="w-3.5 h-3.5" />
+                  <span>Songs</span>
                 </button>
               </div>
 
-              <a
-                href="#reverse-image-search"
-                onClick={() => {
-                  if (studioWorkstationMode === 'video') {
-                    setStudioWorkstationMode('dual');
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 text-xs font-mono text-[#D97757] hover:text-[#E28769] underline underline-offset-4"
-              >
-                <ImageIcon className="w-3.5 h-3.5" />
-                <span>Jump to Standalone Image Search →</span>
-              </a>
+              {studioWorkstationMode !== 'image' && studioWorkstationMode !== 'songs' && (
+                <div className="flex items-center gap-3">
+                  <a
+                    href="#results-dashboard"
+                    className="inline-flex items-center gap-1.5 text-xs font-mono text-emerald-400 hover:text-emerald-300 underline underline-offset-4"
+                  >
+                    <span>Jump to Search Results ↓</span>
+                  </a>
+                </div>
+              )}
             </div>
           </div>
 
-          {/* Standalone Reverse Image Search Panel when 'image' mode is focused at top */}
+          {/* Hi-Fi Studio Music Player when 'songs' tab is active */}
+          {studioWorkstationMode === 'songs' && <StudioMusicPlayerPanel />}
+
+          {/* Standalone Reverse Image Search Panel when 'image' mode is active */}
           {studioWorkstationMode === 'image' && (
             <ReverseImageSearchPanel
               serpApiKey={serpApiKey}
               videoFrames={frames}
               restoredHistoryTrace={restoredHistoryTrace}
+              showDevToolsMode={isDevToolsUnlocked}
               onOpenSettings={() => {
                 setSettingsInitialTab('general');
                 setIsSettingsOpen(true);
@@ -3364,7 +3642,7 @@ export default function App() {
           )}
 
           {/* Section 1: Unified Studio Monitor & Pipeline Control Deck */}
-          <div className={studioWorkstationMode === 'image' ? 'hidden' : 'space-y-6'}>
+          <div className={studioWorkstationMode === 'image' || studioWorkstationMode === 'songs' ? 'hidden' : 'space-y-6'}>
           <section
             id="workspace"
             aria-label="Video Upload, Scrubber & Smart Keyframe Extraction"
@@ -3375,131 +3653,210 @@ export default function App() {
               {/* Top Monitor Bar & Video Metadata Display Panel */}
               <div
                 data-testid="source-monitor-metadata-panel"
-                className="px-5 py-3.5 border-b border-[#312F2B] flex flex-wrap items-center justify-between gap-3"
+                className="px-4 sm:px-5 py-3 border-b border-[#312F2B] space-y-2.5 bg-[#1A1917]/50"
               >
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <h2 className="text-base font-serif-editorial font-semibold text-[#ECEAE4] tracking-tight">
-                    Source Monitor
-                  </h2>
-                  <span
-                    data-testid="source-monitor-metadata"
-                    className="px-2 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-xs font-mono text-[#ECEAE4]"
-                  >
-                    {sourceMonitorResolution.detailText}
-                  </span>
-
-                  {/* Frame-by-Frame Resolution Toggle */}
-                  <button
-                    type="button"
-                    data-testid="frame-resolution-toggle-btn"
-                    aria-pressed={resolutionDisplayMode === 'frame'}
-                    onClick={() =>
-                      setResolutionDisplayMode((prev) => (prev === 'source' ? 'frame' : 'source'))
-                    }
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-mono border transition-colors whitespace-nowrap ${
-                      resolutionDisplayMode === 'frame'
-                        ? 'bg-[#D97757] border-[#D97757] text-[#141311] font-semibold'
-                        : 'bg-[#1A1917] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
-                    }`}
-                  >
-                    <Layers className="w-3 h-3 shrink-0" />
-                    <span>
-                      {resolutionDisplayMode === 'frame'
-                        ? `Frame-by-Frame Resolution (${sourceMonitorResolution.resolutionText})`
-                        : 'Frame-by-Frame Resolution'}
-                    </span>
-                  </button>
-
-                  {/* Real-Time Magnifying Glass Toggle (Hold 'Z' or Click) */}
-                  <button
-                    type="button"
-                    data-testid="source-monitor-magnifier-toggle-btn"
-                    aria-pressed={isMagnifierActive}
-                    onClick={() => setIsMagnifierPinned((prev) => !prev)}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-mono border transition-colors whitespace-nowrap cursor-pointer ${
-                      isMagnifierActive
-                        ? 'bg-[#D97757] border-[#D97757] text-[#141311] font-semibold'
-                        : 'bg-[#1A1917] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
-                    }`}
-                  >
-                    <ZoomIn className="w-3 h-3 shrink-0" />
-                    <span>{isMagnifierActive ? 'Magnifier Active (2.5×)' : 'Magnifier (Hold Z)'}</span>
-                  </button>
-
-                  {/* Persistent Magnifier Zoom Snapshot Capture Button */}
-                  <button
-                    type="button"
-                    data-testid="source-monitor-capture-zoom-snapshot-btn"
-                    disabled={frames.length === 0}
-                    onClick={() => handleCaptureMagnifierZoomSnapshot()}
-                    title="Save a persistent high-resolution cropped zoom snapshot of the current magnifier coordinates into the active frame's forensic metadata"
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-mono bg-[#1A1917] hover:bg-[#2C2A26] border border-sky-500/50 text-sky-300 hover:text-sky-200 disabled:opacity-40 transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    <Camera className="w-3 h-3 text-sky-400 shrink-0" />
-                    <span>Save Zoom Snapshot</span>
-                  </button>
-
-                  {magnifierSnapshotNotice && (
+                {/* Row 1: Primary Video Title, Resolution Info & Upload Video CTA */}
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <h2 className="text-base font-serif-editorial font-semibold text-[#ECEAE4] tracking-tight">
+                      1. Video Preview &amp; Timeline
+                    </h2>
                     <span
-                      data-testid="magnifier-snapshot-saved-notice"
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/15 border border-sky-400/40 text-[11px] font-mono text-sky-300"
+                      data-testid="source-monitor-metadata"
+                      title={sourceMonitorResolution.detailText}
+                      className="px-2 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-xs font-mono text-[#ECEAE4] truncate max-w-full sm:max-w-[340px]"
                     >
-                      <Check className="w-3 h-3 text-sky-400 shrink-0" />
-                      <span>{magnifierSnapshotNotice}</span>
+                      {sourceMonitorResolution.detailText}
                     </span>
-                  )}
+                  </div>
 
-                  {/* Trim Video Analysis Range Toggle Button */}
-                  <button
-                    type="button"
-                    data-testid="source-monitor-trim-toggle-btn"
-                    aria-pressed={isTrimPanelOpen || isTrimEnabled}
-                    onClick={() => {
-                      setIsTrimPanelOpen((prev) => {
-                        const next = !prev;
-                        if (next && !isTrimEnabled) {
-                          setIsTrimEnabled(true);
-                        }
-                        return next;
-                      });
-                    }}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-mono border transition-colors whitespace-nowrap cursor-pointer ${
-                      isTrimEnabled
-                        ? 'bg-[#D97757] border-[#D97757] text-[#141311] font-semibold'
-                        : 'bg-[#1A1917] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
-                    }`}
-                  >
-                    <Scissors className="w-3 h-3 shrink-0" />
-                    <span>
-                      {isTrimEnabled
-                        ? `Trim Video (${formatTimestamp(trimStartTime)}–${formatTimestamp(trimEndTime)})`
-                        : 'Trim Video'}
-                    </span>
-                  </button>
-
-                  {/* Real-Time Video Player Anomaly Heatmap Overlay Toggle Button */}
-                  <button
-                    type="button"
-                    data-testid="source-monitor-anomaly-heatmap-overlay-toggle"
-                    aria-pressed={isVideoPlayerHeatmapOverlayEnabled}
-                    onClick={() => setIsVideoPlayerHeatmapOverlayEnabled((prev) => !prev)}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-mono border transition-colors whitespace-nowrap cursor-pointer ${
-                      isVideoPlayerHeatmapOverlayEnabled
-                        ? 'bg-rose-500/20 border-rose-500/70 text-rose-200 font-semibold shadow-[0_0_12px_rgba(244,63,94,0.22)]'
-                        : 'bg-[#1A1917] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
-                    }`}
-                  >
-                    <Activity className="w-3 h-3 text-rose-400 shrink-0" />
-                    <span>
-                      {isVideoPlayerHeatmapOverlayEnabled
-                        ? `Anomaly Heatmap Overlay (${videoPlayerAnomalyOverlay.pointsOfConcern.length} Flagged)`
-                        : 'Anomaly Heatmap Overlay'}
-                    </span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {videoObjectUrl !== DEFAULT_SAMPLE_VIDEO_URL && (
+                      <button
+                        type="button"
+                        onClick={handleLoadBundledSampleVideo}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#A6A29A] hover:text-[#ECEAE4] bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <Film className="w-3.5 h-3.5 text-[#D97757]" />
+                        <span>Load Sample Trailer</span>
+                      </button>
+                    )}
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept=".mp4,.mov,.webm,video/mp4,video/quicktime,video/webm"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) handleVideoFileSelected(f);
+                      }}
+                      className="hidden"
+                      id="video-upload-input"
+                    />
+                    <label
+                      htmlFor="video-upload-input"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#141311] bg-[#D97757] hover:bg-[#E28769] rounded-md cursor-pointer transition-colors whitespace-nowrap shadow-xs"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Upload Video (.mp4, .mov, .webm)</span>
+                    </label>
+                  </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  {/* Export Metadata (CSV or JSON) Control Group in Source Monitor Panel */}
+                {/* Auto-Tagged Video Content Category & Genre Bucket Strip in Video Metadata Panel */}
+                <div
+                  data-testid="video-auto-tag-panel"
+                  title={videoAutoTags.rationale}
+                  className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-[#141311] border border-[#312F2B]"
+                >
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                    <span className="text-[10px] font-mono uppercase tracking-wider text-[#A6A29A] mr-0.5">
+                      Auto-Tag Category:
+                    </span>
+                    <span
+                      data-testid="video-auto-tag-primary-bucket"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#D97757]/20 border border-[#D97757]/55 text-xs font-mono font-bold text-[#F2A88D]"
+                    >
+                      <Tag className="w-3 h-3 text-[#D97757] shrink-0" />
+                      <span>{videoAutoTags.primaryCategory}</span>
+                    </span>
+
+                    <div
+                      data-testid="video-auto-tag-secondary-list"
+                      className="flex flex-wrap items-center gap-1"
+                    >
+                      {videoAutoTags.secondaryTags.map((tag, idx) => (
+                        <span
+                          key={`${tag}_${idx}`}
+                          className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#2A2824] text-[11px] font-mono text-[#ECEAE4]"
+                        >
+                          {tag}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+
+                  <span className="text-[10px] font-mono text-emerald-400 shrink-0">
+                    {videoAutoTags.confidence === 'High'
+                      ? 'Verified Report Tag'
+                      : 'AI Content Tag'}
+                  </span>
+                </div>
+
+                {/* Row 2: Secondary Inspection & Export Tools */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#2A2824]">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {/* Trim Video Analysis Range Toggle Button */}
+                    <button
+                      type="button"
+                      data-testid="source-monitor-trim-toggle-btn"
+                      aria-pressed={isTrimPanelOpen || isTrimEnabled}
+                      onClick={() => {
+                        setIsTrimPanelOpen((prev) => {
+                          const next = !prev;
+                          if (next && !isTrimEnabled) {
+                            setIsTrimEnabled(true);
+                          }
+                          return next;
+                        });
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-mono border transition-colors whitespace-nowrap cursor-pointer ${
+                        isTrimEnabled
+                          ? 'bg-[#D97757] border-[#D97757] text-[#141311] font-semibold'
+                          : 'bg-[#141311] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
+                      }`}
+                    >
+                      <Scissors className="w-3 h-3 shrink-0" />
+                      <span>
+                        {isTrimEnabled
+                          ? `Trim (${formatTimestamp(trimStartTime)}–${formatTimestamp(trimEndTime)})`
+                          : 'Trim Clip'}
+                      </span>
+                    </button>
+
+                    {/* Real-Time Magnifying Glass Toggle (Hold 'Z' or Click) */}
+                    <button
+                      type="button"
+                      data-testid="source-monitor-magnifier-toggle-btn"
+                      aria-pressed={isMagnifierActive}
+                      onClick={() => setIsMagnifierPinned((prev) => !prev)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-mono border transition-colors whitespace-nowrap cursor-pointer ${
+                        isMagnifierActive
+                          ? 'bg-[#D97757] border-[#D97757] text-[#141311] font-semibold'
+                          : 'bg-[#141311] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
+                      }`}
+                    >
+                      <ZoomIn className="w-3 h-3 shrink-0" />
+                      <span>{isMagnifierActive ? 'Loupe 2.5× ON' : 'Magnifier (Z)'}</span>
+                    </button>
+
+                    {/* Persistent Magnifier Zoom Snapshot Capture Button */}
+                    <button
+                      type="button"
+                      data-testid="source-monitor-capture-zoom-snapshot-btn"
+                      disabled={frames.length === 0}
+                      onClick={() => handleCaptureMagnifierZoomSnapshot()}
+                      title="Save a persistent high-resolution cropped zoom snapshot of the current magnifier coordinates into the active frame's forensic metadata"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-mono bg-[#141311] hover:bg-[#2C2A26] border border-sky-500/40 text-sky-300 hover:text-sky-200 disabled:opacity-40 transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <Camera className="w-3 h-3 text-sky-400 shrink-0" />
+                      <span>Zoom Snapshot</span>
+                    </button>
+
+                    {magnifierSnapshotNotice && (
+                      <span
+                        data-testid="magnifier-snapshot-saved-notice"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/15 border border-sky-400/40 text-[11px] font-mono text-sky-300"
+                      >
+                        <Check className="w-3 h-3 text-sky-400 shrink-0" />
+                        <span>{magnifierSnapshotNotice}</span>
+                      </span>
+                    )}
+
+                    {/* Simple AI Detector Overlay Toggle Button */}
+                    <button
+                      type="button"
+                      data-testid="source-monitor-anomaly-heatmap-overlay-toggle"
+                      aria-pressed={isVideoPlayerHeatmapOverlayEnabled}
+                      onClick={() => setIsVideoPlayerHeatmapOverlayEnabled((prev) => !prev)}
+                      title="Show or hide the AI Detector check overlay on the video player"
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-mono border transition-colors whitespace-nowrap cursor-pointer ${
+                        isVideoPlayerHeatmapOverlayEnabled
+                          ? 'bg-rose-500/20 border-rose-500/70 text-rose-200 font-semibold'
+                          : 'bg-[#141311] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
+                      }`}
+                    >
+                      <ShieldCheck className="w-3 h-3 text-rose-400 shrink-0" />
+                      <span>
+                        {isVideoPlayerHeatmapOverlayEnabled
+                          ? `AI Check (${videoPlayerAnomalyOverlay.pointsOfConcern.length} Flagged)`
+                          : 'AI Check'}
+                      </span>
+                    </button>
+
+                    {/* Frame-by-Frame Resolution Toggle */}
+                    <button
+                      type="button"
+                      data-testid="frame-resolution-toggle-btn"
+                      aria-pressed={resolutionDisplayMode === 'frame'}
+                      onClick={() =>
+                        setResolutionDisplayMode((prev) => (prev === 'source' ? 'frame' : 'source'))
+                      }
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-mono border transition-colors whitespace-nowrap cursor-pointer ${
+                        resolutionDisplayMode === 'frame'
+                          ? 'bg-[#D97757] border-[#D97757] text-[#141311] font-semibold'
+                          : 'bg-[#141311] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
+                      }`}
+                    >
+                      <Layers className="w-3 h-3 shrink-0" />
+                      <span>
+                        {resolutionDisplayMode === 'frame'
+                          ? `Frame Res (${sourceMonitorResolution.resolutionText})`
+                          : 'Frame Res'}
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* Export Metadata (CSV or JSON) Control Group */}
                   <div
                     data-testid="source-monitor-export-metadata-group"
                     className="inline-flex items-center rounded-md bg-[#141311] border border-[#312F2B] p-0.5"
@@ -3509,7 +3866,7 @@ export default function App() {
                       data-testid="source-monitor-export-metadata-btn"
                       onClick={() => handleExportVideoMetadata(metadataExportFormat)}
                       title="Export video technical metadata (resolution, frame rate, mime type) and keyframe timestamps"
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-[#ECEAE4] hover:text-white hover:bg-[#22211E] rounded-xs transition-colors whitespace-nowrap cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-[#ECEAE4] hover:text-white hover:bg-[#22211E] rounded-xs transition-colors whitespace-nowrap cursor-pointer"
                     >
                       {metadataExportNotice ? (
                         <>
@@ -3521,7 +3878,7 @@ export default function App() {
                       ) : (
                         <>
                           <Download className="w-3.5 h-3.5 text-[#D97757] shrink-0" />
-                          <span>Export Metadata</span>
+                          <span>Metadata</span>
                         </>
                       )}
                     </button>
@@ -3555,35 +3912,6 @@ export default function App() {
                       <span>JSON</span>
                     </button>
                   </div>
-
-                  {videoObjectUrl !== DEFAULT_SAMPLE_VIDEO_URL && (
-                    <button
-                      type="button"
-                      onClick={handleLoadBundledSampleVideo}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#A6A29A] hover:text-[#ECEAE4] bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap"
-                    >
-                      <Film className="w-3.5 h-3.5 text-[#D97757]" />
-                      <span>Sample Reel</span>
-                    </button>
-                  )}
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept=".mp4,.mov,.webm,video/mp4,video/quicktime,video/webm"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) handleVideoFileSelected(f);
-                    }}
-                    className="hidden"
-                    id="video-upload-input"
-                  />
-                  <label
-                    htmlFor="video-upload-input"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md cursor-pointer transition-colors whitespace-nowrap"
-                  >
-                    <Upload className="w-3.5 h-3.5 text-[#D97757]" />
-                    <span>Load Video (.mp4, .mov, .webm)</span>
-                  </label>
                 </div>
               </div>
 
@@ -3698,7 +4026,7 @@ export default function App() {
                   )}
                 </div>
 
-                {/* Real-Time Video Player Anomaly Heatmap Overlay (Spatial Frame Highlights + Live HUD + Direct Point-of-Concern Scrubbing) */}
+                {/* Simple AI Detection Badge Overlay on Video Player */}
                 {isVideoPlayerHeatmapOverlayEnabled && (
                   <div
                     data-testid="video-player-anomaly-heatmap-overlay"
@@ -3707,77 +4035,41 @@ export default function App() {
                     }
                     className="absolute inset-0 z-20 pointer-events-none flex flex-col justify-between"
                   >
-                    {/* Live Spatial Thermal Heatmap Regions when Playhead is on or near a Flagged Anomaly Keyframe */}
                     {videoPlayerAnomalyOverlay.activePointOfConcern && (
                       <div
                         data-testid="video-player-spatial-anomaly-zones"
-                        className="absolute inset-0 pointer-events-none overflow-hidden"
-                      >
-                        <div className="absolute inset-0 border-2 border-rose-500/75 shadow-[inset_0_0_36px_rgba(244,63,94,0.38)]" />
-                        {videoPlayerAnomalyOverlay.activePointOfConcern.spatialZones.map(
-                          (zone, zIdx) => (
-                            <div
-                              key={zone.id}
-                              data-testid={`video-player-spatial-zone-${zIdx}`}
-                              style={{
-                                left: `${zone.xPercent}%`,
-                                top: `${zone.yPercent}%`,
-                                width: `${zone.widthPercent}%`,
-                                height: `${zone.heightPercent}%`,
-                                background:
-                                  'radial-gradient(circle, rgba(244,63,94,0.38) 0%, rgba(245,158,11,0.22) 52%, rgba(244,63,94,0) 78%)',
-                              }}
-                              className="absolute rounded-lg border border-rose-400/75 flex items-start justify-start p-1.5"
-                            >
-                              <span className="px-1.5 py-0.5 rounded bg-[#141311]/90 border border-rose-400/70 text-[9px] font-mono font-bold text-rose-200 shadow">
-                                {zone.label} · {zone.intensityScore}%
-                              </span>
-                            </div>
-                          )
-                        )}
-                      </div>
+                        className="absolute inset-0 pointer-events-none border-2 border-rose-500/75"
+                      />
                     )}
 
-                    {/* Top-Right Real-Time Anomaly Telemetry HUD Badge on Video Player */}
+                    {/* Top-Right Simple AI Check Status Pill on Video Player */}
                     <div className="flex justify-end p-3">
                       <div
                         data-testid="video-player-active-anomaly-hud"
-                        className={`pointer-events-auto flex items-center gap-2 px-2.5 py-1 rounded border backdrop-blur-xs text-[11px] font-mono shadow-lg transition-colors ${
+                        className={`pointer-events-auto flex items-center gap-2 px-2.5 py-1 rounded border backdrop-blur-xs text-xs font-mono shadow-lg transition-colors ${
                           videoPlayerAnomalyOverlay.activePointOfConcern
                             ? 'bg-rose-950/90 border-rose-400 text-rose-100'
-                            : 'bg-[#141311]/88 border-[#3E3B36] text-[#ECEAE4]'
+                            : 'bg-[#141311]/90 border-emerald-500/40 text-emerald-200'
                         }`}
                       >
                         {videoPlayerAnomalyOverlay.activePointOfConcern ? (
                           <>
                             <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0 animate-pulse" />
-                            <span className="font-bold text-rose-200">
-                              FLAGGED ANOMALY · FRAME #
+                            <span className="font-bold">
+                              Possible AI / Edit · Frame #
                               {String(
                                 videoPlayerAnomalyOverlay.activePointOfConcern.frameNumber
                               ).padStart(2, '0')}
                             </span>
-                            <span className="text-rose-300/70">·</span>
-                            <span>
-                              {videoPlayerAnomalyOverlay.activePointOfConcern.anomalyCategory} (
-                              {
-                                videoPlayerAnomalyOverlay.activePointOfConcern
-                                  .combinedAnomalyRiskScore
-                              }
-                              % Risk)
+                            <span className="text-rose-300">
+                              ({videoPlayerAnomalyOverlay.activePointOfConcern.combinedAnomalyRiskScore}% AI Risk)
                             </span>
                           </>
                         ) : (
                           <>
-                            <Activity className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                            <span className="text-emerald-300 font-semibold">
-                              LIVE AUTHENTICITY:{' '}
-                              {videoPlayerAnomalyOverlay.liveAuthenticityConfidenceAtPlayhead}%
-                            </span>
-                            <span className="text-[#6E6A63]">·</span>
-                            <span className="text-[#A6A29A]">
-                              {videoPlayerAnomalyOverlay.pointsOfConcern.length} Flagged Point
-                              {videoPlayerAnomalyOverlay.pointsOfConcern.length === 1 ? '' : 's'}
+                            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                            <span className="font-semibold">
+                              Looks Real ({videoPlayerAnomalyOverlay.liveAuthenticityConfidenceAtPlayhead}% Authentic)
                             </span>
                           </>
                         )}
@@ -3985,153 +4277,51 @@ export default function App() {
                 )}
               </motion.div>
 
-              {/* Real-Time Video Player Anomaly Heatmap Scrub & Jump-to-Concern Bar */}
+              {/* Simple AI Check Strip below Video Player when AI Check is enabled */}
               {isVideoPlayerHeatmapOverlayEnabled && (
                 <div
                   data-testid="video-player-points-of-concern-bar"
-                  className="px-5 py-2.5 bg-[#151213] border-t border-rose-500/35 space-y-2"
+                  className="px-4 sm:px-5 py-2.5 bg-[#151213] border-t border-rose-500/35 flex flex-wrap items-center justify-between gap-2 text-xs"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="inline-flex items-center gap-1.5 text-rose-300 font-bold">
-                        <Activity className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                        <span>
-                          REAL-TIME PLAYER ANOMALY HEATMAP OVERLAY (
-                          {videoPlayerAnomalyOverlay.pointsOfConcern.length} POINTS OF CONCERN)
-                        </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-rose-200 font-semibold">
+                      <ShieldCheck className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                      <span>
+                        AI Check: {videoPlayerAnomalyOverlay.pointsOfConcern.length} suspicious frame
+                        {videoPlayerAnomalyOverlay.pointsOfConcern.length === 1 ? '' : 's'} found
                       </span>
-                      <span className="text-[#A6A29A] text-[10px]">
-                        {videoPlayerAnomalyOverlay.statusBannerText}
-                      </span>
-                    </div>
+                    </span>
 
-                    {/* Prev / Next Point of Concern Instant Jump Controls */}
-                    {videoPlayerAnomalyOverlay.pointsOfConcern.length > 0 && (
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          data-testid="video-player-prev-anomaly-btn"
-                          onClick={() => {
-                            if (videoPlayerAnomalyOverlay.previousPointOfConcern) {
-                              handleJumpToTimestamp(
-                                videoPlayerAnomalyOverlay.previousPointOfConcern.timestamp,
-                                videoPlayerAnomalyOverlay.previousPointOfConcern.frameId
-                              );
-                            }
-                          }}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#1F1A1B] hover:bg-rose-500/25 border border-rose-500/40 text-rose-200 text-[10px] font-mono cursor-pointer transition-colors"
-                        >
-                          <ChevronLeft className="w-3 h-3" />
-                          <span>Prev Concern</span>
-                        </button>
-                        <button
-                          type="button"
-                          data-testid="video-player-next-anomaly-btn"
-                          onClick={() => {
-                            if (videoPlayerAnomalyOverlay.nextPointOfConcern) {
-                              handleJumpToTimestamp(
-                                videoPlayerAnomalyOverlay.nextPointOfConcern.timestamp,
-                                videoPlayerAnomalyOverlay.nextPointOfConcern.frameId
-                              );
-                            }
-                          }}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500 hover:bg-rose-400 text-[#141311] text-[10px] font-mono font-bold cursor-pointer transition-colors"
-                        >
-                          <span>Next Concern</span>
-                          <ChevronRight className="w-3 h-3" />
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Interactive Full-Duration Thermal Anomaly Scrub Track Overlaid on Player Timeline */}
-                  <div
-                    data-testid="video-player-anomaly-scrub-track"
-                    onClick={(e) => {
-                      const rect = e.currentTarget.getBoundingClientRect();
-                      if (rect.width > 0) {
-                        const ratio = Math.max(
-                          0,
-                          Math.min(1, (e.clientX - rect.left) / rect.width)
-                        );
-                        handleJumpToTimestamp(Number((ratio * videoDuration).toFixed(2)));
-                      }
-                    }}
-                    className="relative h-5 w-full rounded bg-[#1A1917] border border-[#312F2B] overflow-hidden cursor-pointer"
-                  >
-                    {/* Flagged Point-of-Concern Thermal Hotspot Zones */}
                     {videoPlayerAnomalyOverlay.pointsOfConcern.map((poc, idx) => {
-                      const isCurrent =
+                      const isActive =
                         videoPlayerAnomalyOverlay.activePointOfConcern?.id === poc.id;
                       return (
                         <button
                           key={poc.id}
                           type="button"
-                          data-testid={`video-player-anomaly-zone-marker-${idx}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleJumpToTimestamp(poc.timestamp, poc.frameId);
-                          }}
-                          style={{
-                            left: `${poc.leftPercent}%`,
-                            width: `${poc.widthPercent}%`,
-                          }}
-                          title={`Jump to Anomaly Frame #${String(poc.frameNumber).padStart(
-                            2,
-                            '0'
-                          )} @ TC ${poc.formattedTime} (${poc.combinedAnomalyRiskScore}% risk — ${
-                            poc.anomalyCategory
-                          })`}
-                          className={`absolute top-0 bottom-0 transition-all cursor-pointer ${
-                            isCurrent
-                              ? 'bg-rose-500/85 border-x-2 border-white shadow-[0_0_12px_rgba(244,63,94,0.9)]'
-                              : 'bg-gradient-to-r from-rose-600/45 via-rose-500/75 to-amber-400/55 hover:brightness-125 border-x border-rose-400/80'
+                          data-testid={`video-player-jump-anomaly-btn-${idx}`}
+                          onClick={() => handleJumpToTimestamp(poc.timestamp, poc.frameId)}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-mono border transition-colors cursor-pointer ${
+                            isActive
+                              ? 'bg-rose-500 text-[#141311] border-rose-300 font-bold'
+                              : 'bg-[#1F181A] hover:bg-rose-500/25 border-rose-500/50 text-rose-200'
                           }`}
-                        />
+                        >
+                          <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                          <span>
+                            Frame #{String(poc.frameNumber).padStart(2, '0')} ({poc.formattedTime} · {poc.combinedAnomalyRiskScore}% AI)
+                          </span>
+                        </button>
                       );
                     })}
-
-                    {/* Live Playhead Cursor on Anomaly Heatmap Scrub Bar */}
-                    <div
-                      data-testid="video-player-anomaly-playhead"
-                      style={{
-                        left: `${Math.max(
-                          0,
-                          Math.min(100, (currentPlayerTime / Math.max(1, videoDuration)) * 100)
-                        )}%`,
-                      }}
-                      className="absolute top-0 bottom-0 w-0.5 bg-white shadow-[0_0_6px_#fff] pointer-events-none z-10"
-                    />
                   </div>
 
-                  {/* Direct Jump Pill Buttons for All Flagged Points of Concern */}
-                  {videoPlayerAnomalyOverlay.pointsOfConcern.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                      {videoPlayerAnomalyOverlay.pointsOfConcern.map((poc, idx) => {
-                        const isActive =
-                          videoPlayerAnomalyOverlay.activePointOfConcern?.id === poc.id;
-                        return (
-                          <button
-                            key={poc.id}
-                            type="button"
-                            data-testid={`video-player-jump-anomaly-btn-${idx}`}
-                            onClick={() => handleJumpToTimestamp(poc.timestamp, poc.frameId)}
-                            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-mono border transition-all cursor-pointer ${
-                              isActive
-                                ? 'bg-rose-500 text-[#141311] border-rose-300 font-bold shadow-[0_0_10px_rgba(244,63,94,0.65)]'
-                                : 'bg-[#1F181A] hover:bg-rose-500/25 border-rose-500/50 text-rose-200'
-                            }`}
-                          >
-                            <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
-                            <span>
-                              Jump Frame #{String(poc.frameNumber).padStart(2, '0')} · TC{' '}
-                              {poc.formattedTime} ({poc.combinedAnomalyRiskScore}% Risk)
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
+                  <a
+                    href="#forensic-anomaly-section"
+                    className="text-[11px] font-mono text-rose-300 hover:text-rose-200 underline underline-offset-4"
+                  >
+                    Open AI Detector ↓
+                  </a>
                 </div>
               )}
 
@@ -4418,9 +4608,9 @@ export default function App() {
                     >
                       <Crosshair className="w-3.5 h-3.5 text-[#D97757]" />
                       <span>
-                        Seek to Nearest Keyframe
+                        Nearest Keyframe
                         {nearestKeyframeResult.nearestFrame
-                          ? ` (TC ${nearestKeyframeResult.nearestFrame.formattedTime})`
+                          ? ` (${nearestKeyframeResult.nearestFrame.formattedTime})`
                           : ''}
                       </span>
                     </button>
@@ -4431,7 +4621,7 @@ export default function App() {
                       onClick={handleBookmarkCurrentTimestamp}
                       data-testid="scrubber-bookmark-btn"
                       aria-label={`Bookmark current timestamp ${formatTimestamp(currentPlayerTime)}`}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#ECEAE4] bg-[#22211E] hover:bg-[#2C2A26] disabled:opacity-45 border border-[#D97757]/60 rounded-md transition-colors whitespace-nowrap shrink-0"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#ECEAE4] bg-[#22211E] hover:bg-[#2C2A26] disabled:opacity-45 border border-[#D97757]/60 rounded-md transition-colors whitespace-nowrap shrink-0"
                     >
                       <Bookmark className="w-3.5 h-3.5 text-[#D97757] fill-[#D97757]/30" />
                       <span>
@@ -4443,10 +4633,10 @@ export default function App() {
                       type="button"
                       disabled={isReadOnlySharedView}
                       onClick={handleCaptureCurrentFrame}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#ECEAE4] bg-[#22211E] hover:bg-[#2C2A26] disabled:opacity-45 border border-[#3E3B36] rounded-md transition-colors whitespace-nowrap shrink-0"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#ECEAE4] bg-[#22211E] hover:bg-[#2C2A26] disabled:opacity-45 border border-[#3E3B36] rounded-md transition-colors whitespace-nowrap shrink-0"
                     >
                       <Camera className="w-3.5 h-3.5 text-[#D97757]" />
-                      <span>+ Capture Current Frame</span>
+                      <span>+ Capture Frame</span>
                     </button>
                   </div>
                 </div>
@@ -4478,7 +4668,7 @@ export default function App() {
                         <div className="flex flex-wrap items-center gap-2">
                           <Scissors className="w-3.5 h-3.5 text-[#D97757]" />
                           <span className="text-xs font-semibold text-[#ECEAE4]">
-                            Trim Video Analysis Window (Clips Stream Sent to Gemini Detective)
+                            Trim Video Search Range
                           </span>
                           <span
                             data-testid="trim-range-summary-badge"
@@ -4680,7 +4870,7 @@ export default function App() {
                             </span>
                           ) : (
                             <span>
-                              Gemini Detective will analyze only keyframes &amp; video stream between{' '}
+                              Video search will focus on keyframes &amp; clip range between{' '}
                               <strong className="text-[#ECEAE4]">{normTrim.formattedStart}</strong> and{' '}
                               <strong className="text-[#ECEAE4]">{normTrim.formattedEnd}</strong>.
                             </span>
@@ -4881,21 +5071,26 @@ export default function App() {
               />
             </div>
 
-            {/* Right 5 Columns: Search Mode Selector, Extraction Density & Search Engine Deck */}
+            {/* Right 5 Columns: Clear Step-by-Step Reverse Video Search Control Deck */}
             <div className="lg:col-span-5 flex flex-col justify-between divide-y divide-[#312F2B]">
-              {/* Search Mode Switcher: Standard vs Reverse Video Search: DeepSearch */}
+              {/* Step 1: Search Mode Switcher (Standard vs DeepSearch) */}
               <div
                 data-testid="search-mode-panel"
                 className="p-5 space-y-3 bg-[#1A1917]/60"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-[#ECEAE4]">
-                    Reverse Video Search Mode
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="px-1.5 py-0.5 rounded bg-[#D97757]/15 border border-[#D97757]/40 text-[10px] font-mono font-bold text-[#D97757]">
+                      STEP 1
+                    </span>
+                    <span className="text-xs font-semibold text-[#ECEAE4]">
+                      Choose Search Depth
+                    </span>
+                  </div>
                   <span className="text-[11px] font-mono text-[#A6A29A]">
                     {searchMode === 'deepsearch'
-                      ? '1%–99% Full Timeline'
-                      : '5%–95% Trimmed'}
+                      ? 'Full 1%–99% Video Sweep'
+                      : 'Fast 5%–95% Keyframe Scan'}
                   </span>
                 </div>
 
@@ -4904,7 +5099,7 @@ export default function App() {
                     type="button"
                     data-testid="mode-standard-btn"
                     onClick={() => handleSelectSearchMode('standard')}
-                    className={`py-2 px-3 rounded-xs text-xs font-medium transition-colors ${
+                    className={`py-2 px-3 rounded-xs text-xs font-medium transition-colors cursor-pointer ${
                       searchMode === 'standard'
                         ? 'bg-[#2C2A26] text-[#ECEAE4] font-semibold'
                         : 'text-[#A6A29A] hover:text-[#ECEAE4]'
@@ -4916,93 +5111,58 @@ export default function App() {
                     type="button"
                     data-testid="mode-deepsearch-btn"
                     onClick={() => handleSelectSearchMode('deepsearch')}
-                    className={`py-2 px-3 rounded-xs text-xs font-medium transition-colors flex items-center justify-center gap-1.5 ${
+                    className={`py-2 px-3 rounded-xs text-xs font-medium transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
                       searchMode === 'deepsearch'
                         ? 'bg-[#D97757] text-[#141311] font-semibold'
                         : 'text-[#A6A29A] hover:text-[#ECEAE4]'
                     }`}
                   >
                     <Zap className="w-3.5 h-3.5 shrink-0" />
-                    <span>DeepSearch</span>
+                    <span>DeepSearch (Full Clip)</span>
                   </button>
                 </div>
 
-                {/* Functional DeepSearch Pipeline Configuration & Live Action Controls */}
+                {/* DeepSearch Options */}
                 {searchMode === 'deepsearch' && (
                   <div
                     data-testid="deepsearch-controls-panel"
                     className="p-3.5 rounded-md bg-[#141311] border border-[#D97757]/40 space-y-3"
                   >
-                    <div className="grid grid-cols-3 gap-2 text-center">
-                      <div className="p-2 rounded bg-[#1A1917] border border-[#2A2824]">
-                        <span className="block text-[10px] font-mono text-[#A6A29A]">
-                          SCAN WINDOW
-                        </span>
-                        <span className="text-xs font-mono font-semibold text-[#ECEAE4]">
-                          1% – 99%
-                        </span>
-                      </div>
-                      <div className="p-2 rounded bg-[#1A1917] border border-[#2A2824]">
-                        <span className="block text-[10px] font-mono text-[#A6A29A]">
-                          LENS BATCH
-                        </span>
-                        <span className="text-xs font-mono font-semibold text-[#D97757]">
-                          Concurrent
-                        </span>
-                      </div>
-                      <div className="p-2 rounded bg-[#1A1917] border border-[#2A2824]">
-                        <span className="block text-[10px] font-mono text-[#A6A29A]">
-                          OCR CLUES
-                        </span>
-                        <span className="text-xs font-mono font-semibold text-emerald-400">
-                          {geminiReport?.visibleTextAndLogos?.length || 0} Detected
-                        </span>
-                      </div>
-                    </div>
-
-                    <label className="flex items-start gap-2.5 text-xs cursor-pointer">
-                      <input
-                        type="checkbox"
-                        data-testid="deepsearch-autolabel-toggle"
-                        checked={autoLabelOnDeepSearch}
-                        onChange={(e) => setAutoLabelOnDeepSearch(e.target.checked)}
-                        className="mt-0.5 accent-[#D97757] rounded-xs"
-                      />
-                      <span className="text-[#A6A29A] leading-snug">
-                        <strong className="text-[#ECEAE4]">Auto-label keyframes</strong> using
-                        detected <code className="text-[#ECEAE4] font-mono">visibleTextAndLogos</code>{' '}
-                        and scene descriptions during DeepSearch
-                      </span>
-                    </label>
+                    <p className="text-xs text-[#A6A29A] leading-relaxed">
+                      Scans the full video timeline (1%–99%) and checks every extracted frame for matching titles, scenes, and web links.
+                    </p>
 
                     <button
                       type="button"
                       disabled={isExtracting}
                       data-testid="deepsearch-rescan-btn"
                       onClick={handleDeepSearchRescanAndAutoLabel}
-                      className="w-full py-1.5 px-3 rounded bg-[#22211E] hover:bg-[#2C2A26] border border-[#3E3B36] hover:border-[#D97757]/60 text-xs font-medium text-[#ECEAE4] flex items-center justify-center gap-1.5 transition-colors"
+                      className="w-full py-1.5 px-3 rounded bg-[#22211E] hover:bg-[#2C2A26] border border-[#3E3B36] hover:border-[#D97757]/60 text-xs font-medium text-[#ECEAE4] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                     >
                       <Wand2 className="w-3.5 h-3.5 text-[#D97757]" />
                       <span>
                         {isExtracting
-                          ? 'Scanning 1%–99% Timeline...'
-                          : 'Scan Full Timeline (1%–99%) & Auto-Label'}
+                          ? 'Scanning Full Timeline...'
+                          : 'Re-Scan Full Timeline & Auto-Label'}
                       </span>
                     </button>
                   </div>
                 )}
               </div>
 
-              {/* Auto-Extract Segment Selector */}
+              {/* Step 2: Auto-Extract Keyframe Count */}
               <div className="p-5 space-y-3">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-[#ECEAE4]">
-                    Auto-Extract Keyframe Density
-                  </span>
-                  <span className="text-xs font-mono text-[#A6A29A]">
-                    {searchMode === 'deepsearch'
-                      ? '1%–99% full sweep · scene-change delta'
-                      : '5% trim · 5 samples/seg'}
+                  <div className="flex items-center gap-2">
+                    <span className="px-1.5 py-0.5 rounded bg-[#D97757]/15 border border-[#D97757]/40 text-[10px] font-mono font-bold text-[#D97757]">
+                      STEP 2
+                    </span>
+                    <span className="text-xs font-semibold text-[#ECEAE4]">
+                      Keyframes to Extract
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-mono text-[#A6A29A]">
+                    {selectedFramesCount} of {frames.length} selected
                   </span>
                 </div>
 
@@ -5015,13 +5175,18 @@ export default function App() {
                         type="button"
                         disabled={isExtracting}
                         onClick={() => handleFrameCountChange(cnt)}
-                        className={`py-1.5 px-3 rounded-xs text-xs font-medium transition-colors whitespace-nowrap ${
+                        title={
+                          cnt === 6 && searchMode === 'deepsearch'
+                            ? '6 Frames (Recommended for DeepSearch)'
+                            : `${cnt} Frames`
+                        }
+                        className={`py-1.5 px-2 rounded-xs text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
                           active
                             ? 'bg-[#2C2A26] text-[#ECEAE4] font-semibold'
                             : 'text-[#A6A29A] hover:text-[#ECEAE4]'
                         }`}
                       >
-                        {cnt} Frames{cnt === 6 && searchMode === 'deepsearch' ? ' (Deep)' : ''}
+                        {cnt} Frames
                       </button>
                     );
                   })}
@@ -5035,112 +5200,227 @@ export default function App() {
                 )}
               </div>
 
-              {/* Search Pipeline Engine Toggles (Clean Hairline Rows, No Box-Inside-Box) */}
+              {/* Step 3: Search Options (or Full Engine A/B Controls when DevTools is unlocked) */}
               <div className="p-5 flex-1 space-y-3">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-[#ECEAE4]">
-                    Search Pipeline Engines
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSettingsInitialTab('general');
-                      setIsSettingsOpen(true);
-                    }}
-                    className="inline-flex items-center gap-1 text-xs font-mono text-[#D97757] hover:text-[#E28769] underline underline-offset-4"
-                  >
-                    <Settings className="w-3 h-3" />
-                    <span>Settings &amp; API Key</span>
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <span className="px-1.5 py-0.5 rounded bg-[#D97757]/15 border border-[#D97757]/40 text-[10px] font-mono font-bold text-[#D97757]">
+                      STEP 3
+                    </span>
+                    <span className="text-xs font-semibold text-[#ECEAE4]">
+                      {isDevToolsUnlocked ? 'Active Search Engines (DevTools)' : 'Search Options'}
+                    </span>
+                  </div>
+                  {isDevToolsUnlocked && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSettingsInitialTab('general');
+                        setIsSettingsOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1 text-xs font-mono text-[#D97757] hover:text-[#E28769] underline underline-offset-4 cursor-pointer"
+                    >
+                      <Settings className="w-3 h-3" />
+                      <span>API Keys &amp; Settings</span>
+                    </button>
+                  )}
                 </div>
 
                 <div className="divide-y divide-[#312F2B] border-t border-b border-[#312F2B]">
-                  {/* Engine A */}
-                  <label className="py-3 flex items-start gap-3 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={enableGeminiEngine}
-                      onChange={(e) => setEnableGeminiEngine(e.target.checked)}
-                      className="mt-0.5 accent-[#D97757] rounded-xs"
-                    />
-                    <div className="space-y-0.5 text-xs">
-                      <span className="font-semibold text-[#ECEAE4] block">
-                        Engine A — Gemini Multimodal Detective
-                      </span>
-                      <p className="text-[#A6A29A] leading-relaxed">
-                        Extracts source title, creator, on-screen captions, quotes, authenticity
-                        verification, and verified web links via Google Search Grounding.
-                      </p>
-                    </div>
-                  </label>
+                  {isDevToolsUnlocked && (
+                    <label className="py-2.5 flex items-start gap-3 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={enableGeminiEngine}
+                        onChange={(e) => setEnableGeminiEngine(e.target.checked)}
+                        className="mt-0.5 accent-[#D97757] rounded-xs"
+                      />
+                      <div className="space-y-0.5 text-xs">
+                        <span className="font-semibold text-[#ECEAE4] block">
+                          Engine A — AI Video Detective (Gemini + Google Search)
+                        </span>
+                        <p className="text-[#A6A29A] leading-relaxed">
+                          Identifies title, creator, on-screen captions, quotes, and verified web links.
+                        </p>
+                      </div>
+                    </label>
+                  )}
 
                   {/* Full Video + Audio Option */}
                   <label
                     className={`py-3 flex items-start gap-3 text-xs ${
-                      isClipUnder15MB && enableGeminiEngine
+                      isClipUnder15MB
                         ? 'cursor-pointer'
                         : 'opacity-45 cursor-not-allowed'
                     }`}
                   >
                     <input
                       type="checkbox"
-                      disabled={!isClipUnder15MB || !enableGeminiEngine}
+                      disabled={!isClipUnder15MB}
                       checked={analyzeFullVideoAudio && isClipUnder15MB}
                       onChange={(e) => setAnalyzeFullVideoAudio(e.target.checked)}
                       className="mt-0.5 accent-[#D97757] rounded-xs"
                     />
                     <div className="space-y-0.5">
-                      <span className="font-medium text-[#ECEAE4] block">
-                        Analyze Full Video + Audio (clips ≤ 15 MB)
+                      <span className="font-semibold text-[#ECEAE4] block">
+                        Include Audio &amp; Spoken Dialogue
                       </span>
                       <p className="text-[#A6A29A] leading-relaxed">
                         {isClipUnder15MB
-                          ? 'Includes the full video & audio stream for comprehensive frame-by-frame and dialogue analysis.'
-                          : 'Current file exceeds 15 MB — analyzing extracted keyframes only.'}
+                          ? 'Listens to dialogue, music, and motion alongside your keyframes (clips ≤ 15 MB).'
+                          : 'Clip exceeds 15 MB — searching with extracted keyframes.'}
                       </p>
                     </div>
                   </label>
 
-                  {/* Engine B */}
-                  <label className="py-3 flex items-start gap-3 cursor-pointer">
+                  {isDevToolsUnlocked && (
+                    <label className="py-2.5 flex items-start gap-3 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={enableLensEngine}
+                        onChange={(e) => setEnableLensEngine(e.target.checked)}
+                        className="mt-0.5 accent-[#D97757] rounded-xs"
+                      />
+                      <div className="space-y-0.5 text-xs">
+                        <span className="font-semibold text-[#ECEAE4] block">
+                          Engine B — Visual Frame Matcher (Google Lens / SerpApi)
+                        </span>
+                        <p className="text-[#A6A29A] leading-relaxed">
+                          Finds exact, partial, and re-edited visual matches across YouTube, TikTok, Reddit, and news sites.
+                        </p>
+                      </div>
+                    </label>
+                  )}
+
+                  {/* Auto-label keyframes option */}
+                  <label className="py-3 flex items-start gap-3 text-xs cursor-pointer">
                     <input
                       type="checkbox"
-                      checked={enableLensEngine}
-                      onChange={(e) => setEnableLensEngine(e.target.checked)}
+                      data-testid="deepsearch-autolabel-toggle"
+                      checked={autoLabelOnDeepSearch}
+                      onChange={(e) => setAutoLabelOnDeepSearch(e.target.checked)}
                       className="mt-0.5 accent-[#D97757] rounded-xs"
                     />
-                    <div className="space-y-0.5 text-xs">
+                    <div className="space-y-0.5">
                       <span className="font-semibold text-[#ECEAE4] block">
-                        Engine B — Exact Visual Match via Google Lens (SerpApi)
+                        Auto-Label Keyframes
                       </span>
                       <p className="text-[#A6A29A] leading-relaxed">
-                        {searchMode === 'deepsearch'
-                          ? 'Executes concurrent batch queries across all selected keyframes and classifies Complete, Partial, and Edited matches.'
-                          : 'Queries each selected JPEG sequentially and ranks deduplicated web matches by keyframe hit count.'}
+                        Automatically tags keyframes with detected scene descriptions and on-screen titles.
                       </p>
                     </div>
                   </label>
                 </div>
               </div>
 
-              {/* Execute Pipeline Button (Supports queueing while a request is in progress) */}
-              <div className="p-5 bg-[#1A1917]">
+              {/* Primary Execute Search Button & Live Progress Bar */}
+              <div className="p-5 bg-[#1A1917] space-y-3">
                 <button
                   type="button"
                   data-testid="run-search-pipeline-btn"
                   disabled={selectedFramesCount === 0}
                   onClick={handleRunSearchPipeline}
-                  className="w-full py-2.5 px-4 rounded-md bg-[#D97757] hover:bg-[#E28769] disabled:opacity-40 text-xs font-semibold text-[#141311] transition-colors whitespace-nowrap flex items-center justify-center gap-2"
+                  className="w-full py-3 px-4 rounded-md bg-[#D97757] hover:bg-[#E28769] disabled:opacity-40 text-xs sm:text-sm font-semibold text-[#141311] transition-colors whitespace-nowrap flex items-center justify-center gap-2 shadow-md cursor-pointer"
                 >
-                  {searchMode === 'deepsearch' && <Zap className="w-3.5 h-3.5 shrink-0" />}
+                  {isSearching ? (
+                    <BrandLogoMark size={18} spin />
+                  ) : (
+                    searchMode === 'deepsearch' && <Zap className="w-4 h-4 shrink-0" />
+                  )}
                   <span>
                     {isSearching
-                      ? `Queue Trace Request (${searchTaskQueue.length} Pending in Queue)`
+                      ? `Searching (${searchProgressPercent}% · ~${searchRemainingSeconds}s left)`
                       : searchMode === 'deepsearch'
-                        ? `Run Reverse Video Search: DeepSearch (${selectedFramesCount} Frames)`
-                        : `Run Reverse Video Search (${selectedFramesCount} Selected Frames)`}
+                        ? `Run DeepSearch (${selectedFramesCount} Keyframes)`
+                        : `Find Video Source (${selectedFramesCount} Keyframes)`}
                   </span>
                 </button>
+
+                {isSearching && (
+                  <div
+                    data-testid="control-panel-search-progress"
+                    className="p-3.5 rounded-md bg-[#141311] border border-[#D97757]/55 space-y-2.5 shadow-inner"
+                  >
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="p-1 rounded-full bg-[#1A1917] border border-[#D97757]/45 shrink-0">
+                          <BrandLogoMark size={20} spin />
+                        </div>
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              data-testid="control-panel-progress-step-badge"
+                              className="px-1.5 py-0.5 rounded bg-[#D97757]/20 border border-[#D97757]/50 text-[10px] font-mono font-bold text-[#D97757]"
+                            >
+                              {searchStepInfo.stepBadgeText}
+                            </span>
+                            <span className="text-xs font-semibold text-[#ECEAE4] truncate">
+                              {searchStepInfo.stepTitle}
+                            </span>
+                          </div>
+                          <p className="text-[11px] font-mono text-[#A6A29A] truncate">
+                            {searchStepInfo.detailMessage}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="text-xs font-mono text-[#D97757] font-bold shrink-0">
+                        {searchProgressPercent}% · ~{searchRemainingSeconds}s left
+                      </span>
+                    </div>
+
+                    {/* Progress Track with Shimmer Fill & Animated Logo Playhead */}
+                    <div className="relative pt-1 pb-1">
+                      <div className="relative w-full h-2.5 rounded-full bg-[#22211E] overflow-hidden border border-[#312F2B]">
+                        <div
+                          style={{ width: `${Math.max(8, searchProgressPercent)}%` }}
+                          className="h-full bg-gradient-to-r from-[#D97757] via-[#F2B89B] to-[#D97757] rounded-full transition-all duration-300 relative overflow-hidden"
+                        >
+                          <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/35 to-transparent animate-progress-shimmer" />
+                        </div>
+                      </div>
+                      <div
+                        style={{
+                          left: `clamp(10px, ${Math.max(8, searchProgressPercent)}%, calc(100% - 10px))`,
+                        }}
+                        className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-5 h-5 rounded-full bg-[#141311] border border-[#D97757] shadow-[0_0_10px_rgba(217,119,87,0.8)] flex items-center justify-center transition-all duration-300 pointer-events-none"
+                      >
+                        <BrandLogoMark size={13} spin />
+                      </div>
+                    </div>
+
+                    {/* 4-Step Pipeline Breakdown Pills */}
+                    <div
+                      data-testid="control-panel-progress-steps-grid"
+                      className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-0.5"
+                    >
+                      {searchStepInfo.steps.map((st) => (
+                        <div
+                          key={st.stepNumber}
+                          className={`px-2 py-1 rounded text-[10px] font-mono border flex items-center gap-1 truncate ${
+                            st.status === 'active'
+                              ? 'bg-[#D97757]/20 border-[#D97757] text-[#ECEAE4] font-semibold'
+                              : st.status === 'completed'
+                                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                : 'bg-[#1A1917] border-[#2A2824] text-[#6E6A63]'
+                          }`}
+                        >
+                          {st.status === 'completed' ? (
+                            <Check className="w-2.5 h-2.5 text-emerald-400 shrink-0" />
+                          ) : st.status === 'active' ? (
+                            <span className="w-1.5 h-1.5 rounded-full bg-[#D97757] animate-ping shrink-0" />
+                          ) : (
+                            <span className="w-1.5 h-1.5 rounded-full bg-[#6E6A63] shrink-0" />
+                          )}
+                          <span className="truncate">{st.shortLabel}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <p className="text-[11px] font-mono text-[#A6A29A] text-center">
+                  Press <kbd className="px-1.5 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-[#ECEAE4]">Enter</kbd> to run search · Results update automatically below
+                </p>
               </div>
             </div>
           </section>
@@ -5196,6 +5476,8 @@ export default function App() {
             lensError={lensError}
             isSearching={isSearching}
             searchStepText={searchStepText}
+            searchProgressPercent={searchProgressPercent}
+            searchRemainingSeconds={searchRemainingSeconds}
             onCopyMarkdown={handleCopyMarkdownReport}
             markdownCopied={markdownCopied}
             onExportPdf={handleExportPdfReport}
@@ -5244,60 +5526,9 @@ export default function App() {
             activeTracePreviewImageUrl={activeTracePreviewImageUrl}
             activeTraceMediaType={activeTraceMediaType}
             currentPlayerTime={currentPlayerTime}
+            showDevToolsMode={isDevToolsUnlocked}
           />
           </div>
-
-          {/* Standalone Reverse Image Search Panel alongside Reverse Video Search in Dual Mode */}
-          {studioWorkstationMode === 'dual' && (
-            <ReverseImageSearchPanel
-              serpApiKey={serpApiKey}
-              videoFrames={frames}
-              restoredHistoryTrace={restoredHistoryTrace}
-              onOpenSettings={() => {
-                setSettingsInitialTab('general');
-                setIsSettingsOpen(true);
-              }}
-              onRecordHistoryTrace={(imgName, gReport, lMatches, imgSnapshot) => {
-                if (gReport) setGeminiReport(gReport);
-                if (Array.isArray(lMatches) && lMatches.length > 0) {
-                  setLensMatches(lMatches);
-                }
-                const singleImageFrames: ExtractedFrame[] = imgSnapshot
-                  ? [
-                      {
-                        id: 'standalone_image_1',
-                        timestamp: 0,
-                        formattedTime: '00:00.0',
-                        dataUrl: imgSnapshot.dataUrl,
-                        originalDataUrl: imgSnapshot.originalDataUrl || imgSnapshot.dataUrl,
-                        width: imgSnapshot.width,
-                        height: imgSnapshot.height,
-                        originalWidth: imgSnapshot.originalWidth,
-                        originalHeight: imgSnapshot.originalHeight,
-                        sizeBytes: imgSnapshot.sizeBytes,
-                        sharpnessScore: imgSnapshot.sharpnessScore,
-                        selected: true,
-                        isCropped: imgSnapshot.isCropped,
-                        source: 'manual',
-                        label: imgName,
-                      },
-                    ]
-                  : frames;
-                setVideoFilename(imgName);
-                setVideoObjectUrl(null);
-                if (imgSnapshot) {
-                  setFrames(singleImageFrames);
-                }
-                saveInvestigationToHistory(imgName, 1, gReport, lMatches, singleImageFrames, {
-                  mediaType: 'image',
-                  videoObjectUrl: '',
-                  previewImageUrl: imgSnapshot?.dataUrl,
-                  videoDuration: 1,
-                  standaloneImageSnapshot: imgSnapshot,
-                });
-              }}
-            />
-          )}
         </main>
       </div>
 
@@ -5402,6 +5633,108 @@ export default function App() {
         isOpen={isCodebaseViewOpen}
         onClose={() => setIsCodebaseViewOpen(false)}
       />
+
+      {/* Password-Protected DevTools Modal (Password: 'Near') */}
+      {isDevToolsPasswordModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="devtools-password-modal-title"
+          data-testid="devtools-password-modal"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md rounded-lg bg-[#22211E] border border-[#D97757]/60 shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 bg-[#1A1917] border-b border-[#312F2B] flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Lock className="w-4 h-4 text-[#D97757]" />
+                <h2
+                  id="devtools-password-modal-title"
+                  className="text-sm font-serif-editorial font-semibold text-[#ECEAE4]"
+                >
+                  Unlock Developer Tools &amp; Engine Controls
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsDevToolsPasswordModalOpen(false)}
+                aria-label="Close DevTools password prompt"
+                className="p-1 text-[#A6A29A] hover:text-[#ECEAE4] rounded cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (devToolsPasswordInput.trim() === 'Near') {
+                  setIsDevToolsUnlocked(true);
+                  setShowDevTelemetry(true);
+                  setIsDevToolsPasswordModalOpen(false);
+                  setDevToolsPasswordError(null);
+                  setSettingsInitialTab('devtools');
+                  setIsSettingsOpen(true);
+                } else {
+                  setDevToolsPasswordError('Incorrect DevTools password. Please try again.');
+                }
+              }}
+              className="p-5 space-y-4"
+            >
+              <p className="text-xs text-[#A6A29A] leading-relaxed">
+                Enter the developer password to unlock DevTools, Engine A / Engine B controls, Side-by-Side Engine Comparison, API Quota Telemetry, and Codebase Metrics.
+              </p>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="devtools-password-input"
+                  className="block text-xs font-mono text-[#ECEAE4]"
+                >
+                  DEVTOOLS PASSWORD
+                </label>
+                <input
+                  id="devtools-password-input"
+                  data-testid="devtools-password-input"
+                  type="password"
+                  autoFocus
+                  value={devToolsPasswordInput}
+                  onChange={(e) => {
+                    setDevToolsPasswordInput(e.target.value);
+                    if (devToolsPasswordError) setDevToolsPasswordError(null);
+                  }}
+                  placeholder="Enter password..."
+                  className="w-full px-3 py-2 rounded-md bg-[#141311] border border-[#312F2B] focus:border-[#D97757] text-xs font-mono text-[#ECEAE4] focus:outline-none"
+                />
+                {devToolsPasswordError && (
+                  <p
+                    data-testid="devtools-password-error"
+                    className="text-xs text-rose-400 font-medium"
+                  >
+                    {devToolsPasswordError}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setIsDevToolsPasswordModalOpen(false)}
+                  className="px-3 py-1.5 rounded-md bg-[#141311] hover:bg-[#2C2A26] border border-[#312F2B] text-xs font-medium text-[#A6A29A] hover:text-[#ECEAE4] transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  data-testid="devtools-password-submit-btn"
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-[#D97757] hover:bg-[#E28769] text-xs font-semibold text-[#141311] transition-colors cursor-pointer"
+                >
+                  <Unlock className="w-3.5 h-3.5" />
+                  <span>Unlock DevTools</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -104,6 +104,74 @@ export interface DeepSearchMetrics {
   editedVersionsFound: number;
 }
 
+export type WebMentionCategory =
+  | 'Official Release'
+  | 'News & Press'
+  | 'Social & Community'
+  | 'Database & Wiki';
+
+export interface WebMentionItem {
+  title: string;
+  sourceName: string;
+  category: WebMentionCategory;
+  publishedOrSeenDate: string;
+  snippet: string;
+  url: string;
+}
+
+export interface CrossPlatformFootprintItem {
+  platform: string;
+  status: string;
+  matchCountEstimate: string;
+  searchUrl: string;
+}
+
+export interface WebIntelligenceProfile {
+  firstSeenOrReleaseDate: string;
+  mediaFormatAndGenre: string;
+  officialDistributorOrNetwork: string;
+  castAndKeyCredits: string[];
+  publicReceptionOrViralContext: string;
+  webMentions: WebMentionItem[];
+  crossPlatformFootprint: CrossPlatformFootprintItem[];
+}
+
+export type VideoContentCategoryBucket =
+  | 'Action'
+  | 'Documentary'
+  | 'Social Media'
+  | 'Sci-Fi & Fantasy'
+  | 'Gaming & Esports'
+  | 'Animation & Anime'
+  | 'News & Broadcast'
+  | 'Drama & Cinema'
+  | 'Music & Performance'
+  | 'Tutorial & Tech';
+
+export interface VideoContentAutoTagProfile {
+  primaryCategory: VideoContentCategoryBucket;
+  secondaryTags: string[];
+  allBucketsMatched: VideoContentCategoryBucket[];
+  confidence: 'High' | 'Medium' | 'Inferred';
+  rationale: string;
+}
+
+export interface SearchProgressStepItem {
+  stepNumber: 1 | 2 | 3 | 4;
+  shortLabel: string;
+  fullTitle: string;
+  status: 'completed' | 'active' | 'pending';
+}
+
+export interface SearchProgressStepInfo {
+  currentStepNumber: 1 | 2 | 3 | 4;
+  totalSteps: 4;
+  stepBadgeText: string;
+  stepTitle: string;
+  detailMessage: string;
+  steps: SearchProgressStepItem[];
+}
+
 export interface GeminiDetectiveReport {
   likelyTitle: string;
   likelyCreatorOrSource: string;
@@ -125,6 +193,8 @@ export interface GeminiDetectiveReport {
   deepSearchMetrics?: DeepSearchMetrics;
   frameAnnotations?: FrameSceneAnnotation[];
   trimmedRange?: VideoTrimRange;
+  webIntelligence?: WebIntelligenceProfile;
+  contentAutoTags?: VideoContentAutoTagProfile;
 }
 
 export interface VideoTrimRange {
@@ -749,4 +819,22 @@ export interface LensMatchDistributionSummary {
   dominantType: MatchClassification;
   summaryHeadline: string;
 }
+
+export interface AiAnomalyBadgePulseAnimationConfig {
+  isFlaggedAnomaly: boolean;
+  severity: 'high' | 'moderate' | 'clean';
+  combinedAnomalyRiskScore: number;
+  pulseKeyframes: {
+    scale: number[];
+    opacity: number[];
+    boxShadow: string[];
+    borderColor: string[];
+  };
+  durationSeconds: number;
+  repeat: number;
+  ease: 'easeInOut';
+  cssAnimationClass: string;
+  indicatorDotClass: string;
+}
+
 
