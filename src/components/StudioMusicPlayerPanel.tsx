@@ -13,6 +13,7 @@ import {
   Search,
   RefreshCw,
   Maximize2,
+  Minimize2,
   ChevronDown,
   ChevronUp,
   CheckCircle2,
@@ -20,6 +21,8 @@ import {
   Disc3,
   X,
   RotateCcw,
+  Crosshair,
+  SlidersHorizontal,
 } from 'lucide-react';
 import {
   trapQueenPlayer,
@@ -33,18 +36,23 @@ import {
 import { IMPORTED_PLAYLIST_TRACKS } from '../audio/importedTracks';
 import {
   fetchSyncedLyricsForTrack,
-  getActiveLyricIndex,
-  getActiveLineProgress,
   getLastLyricsMatchMeta,
   buildTrackSubtitleFallback,
+  analyzeAudioTimestampsForAutoSync,
+  computeLyricLineAutoSyncConfidence,
+  findTrackLyricFragmentMatch,
+  searchCatalogByLyricFragment,
   SyncedLyricLine,
   LyricsMatchMetadata,
 } from '../audio/songLyrics';
 
-const ALL_STUDIO_SONGS: SongTrackDefinition[] = [
+export const ALL_STUDIO_SONGS: SongTrackDefinition[] = [
   ...SONG_TRACKS,
   ...IMPORTED_PLAYLIST_TRACKS,
 ];
+
+// Initialize full 258-song catalog on the singleton immediately at module load
+trapQueenPlayer.setCatalog(ALL_STUDIO_SONGS);
 
 const QUICK_SPEED_PILLS: Array<{ label: string; rate: number }> = [
   { label: '0.75x Slowed', rate: 0.75 },
@@ -108,8 +116,182 @@ function renderWordHighlightedLine(text: string, progress: number) {
   );
 }
 
-export const StudioMusicPlayerPanel: React.FC = () => {
-  // Initialize full 258-song catalog once
+export interface StudioMusicPlayerPanelProps {
+  audioVolume?: number;
+  onChangeAudioVolume?: (volume: number) => void;
+}
+
+interface StudioWaveformProgressBarProps {
+  currentTime: number;
+  duration: number;
+  onSeek: (timeSec: number) => void;
+  testId?: string;
+  compact?: boolean;
+  trackSeed?: string;
+}
+
+const StudioWaveformProgressBar: React.FC<StudioWaveformProgressBarProps> = ({
+  currentTime,
+  duration,
+  onSeek,
+  testId = 'studio-waveform-progress-bar',
+  compact = false,
+  trackSeed = 'default',
+}) => {
+  const barRef = useRef<HTMLDivElement | null>(null);
+  const [hoverRatio, setHoverRatio] = useState<number | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+
+  const safeDuration = Math.max(1, duration || 1);
+  const clampedTime = Math.max(0, Math.min(safeDuration, currentTime || 0));
+  const progressRatio = Math.max(0, Math.min(1, clampedTime / safeDuration));
+
+  // Generate deterministic studio waveform bars per track
+  const waveformBars = useMemo(() => {
+    const count = compact ? 28 : 44;
+    let hash = 2166136261;
+    for (let i = 0; i < trackSeed.length; i++) {
+      hash ^= trackSeed.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    const bars: number[] = [];
+    for (let i = 0; i < count; i++) {
+      hash ^= i + 17;
+      hash = Math.imul(hash, 16777619);
+      const norm = ((hash >>> 0) % 100) / 100;
+      const envelope = Math.sin((i / (count - 1)) * Math.PI);
+      const heightPct = Math.round(28 + (norm * 0.55 + envelope * 0.45) * 72);
+      bars.push(Math.max(24, Math.min(100, heightPct)));
+    }
+    return bars;
+  }, [trackSeed, compact]);
+
+  const computeRatioFromClientX = (clientX: number): number => {
+    const el = barRef.current;
+    if (!el) return progressRatio;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return progressRatio;
+    return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  };
+
+  useEffect(() => {
+    if (!isDragging) return;
+    const onMove = (e: PointerEvent) => {
+      const r = computeRatioFromClientX(e.clientX);
+      setHoverRatio(r);
+      onSeek(Number((r * safeDuration).toFixed(2)));
+    };
+    const onUp = () => {
+      setIsDragging(false);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, [isDragging, safeDuration]);
+
+  return (
+    <div
+      ref={barRef}
+      onPointerDown={(e) => {
+        const r = computeRatioFromClientX(e.clientX);
+        setIsDragging(true);
+        setHoverRatio(r);
+        onSeek(Number((r * safeDuration).toFixed(2)));
+      }}
+      onPointerMove={(e) => {
+        setHoverRatio(computeRatioFromClientX(e.clientX));
+      }}
+      onPointerLeave={() => {
+        if (!isDragging) setHoverRatio(null);
+      }}
+      className={`group relative flex-1 flex items-center select-none cursor-pointer ${
+        compact ? 'h-5' : 'h-6'
+      }`}
+    >
+      {/* Hidden range input for screen readers and automated test compatibility */}
+      <input
+        type="range"
+        aria-label="Seek song position"
+        data-testid={testId}
+        min={0}
+        max={safeDuration}
+        step={0.1}
+        value={clampedTime}
+        onChange={(e) => onSeek(parseFloat(e.target.value))}
+        className="sr-only"
+      />
+
+      {/* Hover Timestamp Preview Pill */}
+      {hoverRatio !== null && (
+        <div
+          style={{ left: `${Math.max(8, Math.min(92, hoverRatio * 100))}%` }}
+          className="pointer-events-none absolute -top-6 -translate-x-1/2 px-1.5 py-0.5 rounded bg-black/90 border border-[#1DB954]/60 text-[10px] font-mono font-bold text-[#1ed760] shadow-lg z-20 whitespace-nowrap"
+        >
+          {formatDurationLabel(hoverRatio * safeDuration)}
+        </div>
+      )}
+
+      {/* Waveform & Glowing Progress Track */}
+      <div
+        className={`relative w-full rounded-full bg-zinc-900/95 border border-white/10 overflow-hidden flex items-center transition-all ${
+          compact
+            ? 'h-2.5 group-hover:h-3'
+            : 'h-3 group-hover:h-3.5'
+        }`}
+      >
+        {/* Subtle Waveform Amplitude Ticks across track */}
+        <div className="absolute inset-0 px-1 flex items-center justify-between gap-[1.5px] opacity-35 pointer-events-none">
+          {waveformBars.map((h, i) => {
+            const barRatio = i / waveformBars.length;
+            const isPlayed = barRatio <= progressRatio;
+            return (
+              <span
+                key={i}
+                style={{ height: `${h}%` }}
+                className={`flex-1 rounded-full transition-colors ${
+                  isPlayed ? 'bg-black/60' : 'bg-white/30'
+                }`}
+              />
+            );
+          })}
+        </div>
+
+        {/* Hover Preview Ghost Fill */}
+        {hoverRatio !== null && hoverRatio > progressRatio && (
+          <div
+            style={{ width: `${Math.round(hoverRatio * 1000) / 10}%` }}
+            className="absolute inset-y-0 left-0 bg-[#1ed760]/20 pointer-events-none"
+          />
+        )}
+
+        {/* Active Illuminated Gradient Progress Fill */}
+        <div
+          style={{ width: `${Math.round(progressRatio * 1000) / 10}%` }}
+          className="relative h-full bg-gradient-to-r from-[#159942] via-[#1DB954] to-[#4ef286] shadow-[0_0_12px_rgba(30,215,96,0.55)] transition-[width] duration-75"
+        />
+      </div>
+
+      {/* Glowing Playhead Scrubber Thumb */}
+      <div
+        style={{ left: `${Math.round(progressRatio * 1000) / 10}%` }}
+        className={`pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 rounded-full bg-white border-2 border-[#1DB954] shadow-[0_0_10px_rgba(30,215,96,0.9)] transition-transform ${
+          compact
+            ? 'w-3 h-3 scale-90 group-hover:scale-110'
+            : 'w-3.5 h-3.5 scale-95 group-hover:scale-125'
+        }`}
+      />
+    </div>
+  );
+};
+
+export const StudioMusicPlayerPanel: React.FC<StudioMusicPlayerPanelProps> = ({
+  audioVolume,
+  onChangeAudioVolume,
+}) => {
+  // Ensure catalog is initialized without resetting existing track states
   useEffect(() => {
     trapQueenPlayer.setCatalog(ALL_STUDIO_SONGS);
   }, []);
@@ -120,28 +302,115 @@ export const StudioMusicPlayerPanel: React.FC = () => {
   const [spectrumBands, setSpectrumBands] = useState<number[]>(() =>
     trapQueenPlayer.getSpectrumBands(16)
   );
-  const [genreFilter, setGenreFilter] = useState<GenreFilter>('All');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [showLyricsStage, setShowLyricsStage] = useState(true);
-  const [lyricViewMode, setLyricViewMode] = useState<LyricViewMode>('teleprompter');
-  const [autoScrollFullLyrics, setAutoScrollFullLyrics] = useState(true);
-  const [showAudioFxDrawer, setShowAudioFxDrawer] = useState(false);
-  const [showVersionOptionsDrawer, setShowVersionOptionsDrawer] = useState(false);
-  const [isDeckMinimized, setIsDeckMinimized] = useState(false);
+  const [genreFilter, setGenreFilter] = useState<GenreFilter>(
+    () => trapQueenPlayer.getPlaylistUiState().genreFilter
+  );
+  const [searchQuery, setSearchQuery] = useState(
+    () => trapQueenPlayer.getPlaylistUiState().searchQuery
+  );
+  const [showLyricsStage, setShowLyricsStage] = useState(
+    () => trapQueenPlayer.getPlaylistUiState().showLyricsStage
+  );
+  const [lyricViewMode, setLyricViewMode] = useState<LyricViewMode>(
+    () => trapQueenPlayer.getPlaylistUiState().lyricViewMode
+  );
+  const [autoScrollFullLyrics, setAutoScrollFullLyrics] = useState(
+    () => trapQueenPlayer.getPlaylistUiState().autoScrollFullLyrics
+  );
+  const [showAudioFxDrawer, setShowAudioFxDrawer] = useState(
+    () => trapQueenPlayer.getPlaylistUiState().showAudioFxDrawer
+  );
+  const [showVersionOptionsDrawer, setShowVersionOptionsDrawer] = useState(
+    () => trapQueenPlayer.getPlaylistUiState().showVersionOptionsDrawer
+  );
+  const [isDeckMinimized, setIsDeckMinimized] = useState(
+    () => trapQueenPlayer.getPlaylistUiState().isDeckMinimized
+  );
   const [lightboxSong, setLightboxSong] = useState<SongTrackDefinition | null>(null);
-  const [isShuffleEnabled, setIsShuffleEnabled] = useState(false);
-  const [isMuted, setIsMuted] = useState(false);
-  const [preMuteVolume, setPreMuteVolume] = useState(0.9);
+  const [isShuffleEnabled, setIsShuffleEnabled] = useState(
+    () => trapQueenPlayer.getPlaylistUiState().isShuffleEnabled
+  );
+  const [isMuted, setIsMuted] = useState(
+    () => trapQueenPlayer.getPlaylistUiState().isMuted
+  );
+  const [preMuteVolume, setPreMuteVolume] = useState(
+    () => trapQueenPlayer.getPlaylistUiState().preMuteVolume
+  );
 
-  // Lyrics & Sync state
-  const [lyricVariantIndex, setLyricVariantIndex] = useState(0);
-  const [syncOffsetSec, setSyncOffsetSec] = useState(0);
+  // Lyrics & Per-Track Persisted Calibration state
+  const [lyricVariantIndex, setLyricVariantIndex] = useState(
+    () =>
+      trapQueenPlayer.getTrackLyricCalibration(playerState.trackId).variantIndex ??
+      trapQueenPlayer.getPlaylistUiState().lyricVariantIndex
+  );
+  const [syncOffsetSec, setSyncOffsetSec] = useState(
+    () =>
+      trapQueenPlayer.getTrackLyricCalibration(playerState.trackId).syncOffsetSec ??
+      trapQueenPlayer.getPlaylistUiState().syncOffsetSec
+  );
+  const [tempoScaleOverride, setTempoScaleOverride] = useState<number | null>(
+    () =>
+      trapQueenPlayer.getTrackLyricCalibration(playerState.trackId).tempoScaleOverride ??
+      null
+  );
+  const [customLyricQueryInput, setCustomLyricQueryInput] = useState(
+    () =>
+      trapQueenPlayer.getTrackLyricCalibration(playerState.trackId).customSearchQuery ??
+      ''
+  );
+  const [appliedCustomLyricQuery, setAppliedCustomLyricQuery] = useState(
+    () =>
+      trapQueenPlayer.getTrackLyricCalibration(playerState.trackId).customSearchQuery ??
+      ''
+  );
+  const [showLyricMatcherDrawer, setShowLyricMatcherDrawer] = useState(false);
+  const [isAutoSyncEnabled, setIsAutoSyncEnabled] = useState(true);
+  const [autoSyncFeedbackNotice, setAutoSyncFeedbackNotice] = useState<string | null>(null);
+  const [remoteLyricFragmentMatches, setRemoteLyricFragmentMatches] = useState<
+    Record<string, SyncedLyricLine>
+  >({});
+  const [isSearchingLyricFragments, setIsSearchingLyricFragments] = useState(false);
   const [lyricLines, setLyricLines] = useState<SyncedLyricLine[]>([]);
   const [lyricMeta, setLyricMeta] = useState<LyricsMatchMetadata | undefined>(undefined);
+  const [isLoadingLyrics, setIsLoadingLyrics] = useState(false);
   const [isRetryingVersion, setIsRetryingVersion] = useState(false);
   const [versionFeedbackMsg, setVersionFeedbackMsg] = useState<string | null>(null);
 
   const fullLyricsContainerRef = useRef<HTMLDivElement | null>(null);
+  const prevTrackIdRef = useRef<string>(playerState.trackId);
+
+  // Persist playlist UI state to the audio controller singleton so workspace changes never reset it
+  useEffect(() => {
+    trapQueenPlayer.updatePlaylistUiState({
+      genreFilter,
+      searchQuery,
+      showLyricsStage,
+      lyricViewMode,
+      autoScrollFullLyrics,
+      showAudioFxDrawer,
+      showVersionOptionsDrawer,
+      isDeckMinimized,
+      isShuffleEnabled,
+      isMuted,
+      preMuteVolume,
+      lyricVariantIndex,
+      syncOffsetSec,
+    });
+  }, [
+    genreFilter,
+    searchQuery,
+    showLyricsStage,
+    lyricViewMode,
+    autoScrollFullLyrics,
+    showAudioFxDrawer,
+    showVersionOptionsDrawer,
+    isDeckMinimized,
+    isShuffleEnabled,
+    isMuted,
+    preMuteVolume,
+    lyricVariantIndex,
+    syncOffsetSec,
+  ]);
 
   useEffect(() => {
     const unsub = trapQueenPlayer.subscribe((next) => {
@@ -149,6 +418,20 @@ export const StudioMusicPlayerPanel: React.FC = () => {
     });
     return unsub;
   }, []);
+
+  // Synchronize external global audioVolume prop with the singleton audio controller
+  useEffect(() => {
+    if (typeof audioVolume === 'number' && Number.isFinite(audioVolume)) {
+      const clamped = Math.max(0, Math.min(1, Number(audioVolume.toFixed(2))));
+      if (Math.abs(trapQueenPlayer.getState().volume - clamped) > 0.005) {
+        trapQueenPlayer.setVolume(clamped);
+      }
+      setIsMuted(clamped === 0);
+      if (clamped > 0.05) {
+        setPreMuteVolume(clamped);
+      }
+    }
+  }, [audioVolume]);
 
   // Poll 16-band spectrum analyzer at 60ms interval
   useEffect(() => {
@@ -171,48 +454,176 @@ export const StudioMusicPlayerPanel: React.FC = () => {
     );
   }, [catalog, playerState.trackId]);
 
-  // Reset variant when switching tracks
+  // Hydrate saved per-track lyric calibration when switching to a different track
   useEffect(() => {
-    setLyricVariantIndex(0);
-    setVersionFeedbackMsg(null);
+    if (prevTrackIdRef.current !== activeSong.id) {
+      prevTrackIdRef.current = activeSong.id;
+      const savedCal = trapQueenPlayer.getTrackLyricCalibration(activeSong.id);
+      setLyricVariantIndex(savedCal.variantIndex);
+      setSyncOffsetSec(savedCal.syncOffsetSec);
+      setTempoScaleOverride(savedCal.tempoScaleOverride);
+      setCustomLyricQueryInput(savedCal.customSearchQuery || '');
+      setAppliedCustomLyricQuery(savedCal.customSearchQuery || '');
+      setVersionFeedbackMsg(null);
+    }
   }, [activeSong.id]);
 
-  // Resolve accurate time-coded LRC lyrics whenever track, duration, or variant changes
+  // Persist per-track lyric calibration adjustments whenever offset, variant, scale, or custom query changes
+  useEffect(() => {
+    trapQueenPlayer.setTrackLyricCalibration(activeSong.id, {
+      syncOffsetSec,
+      variantIndex: lyricVariantIndex,
+      tempoScaleOverride,
+      customSearchQuery: appliedCustomLyricQuery || undefined,
+    });
+  }, [
+    activeSong.id,
+    syncOffsetSec,
+    lyricVariantIndex,
+    tempoScaleOverride,
+    appliedCustomLyricQuery,
+  ]);
+
+  // Prefer the real decoded audio stream duration once loadedmetadata fires
+  const effectiveAudioDurationForLyrics = useMemo(() => {
+    if (
+      playerState.decodedAudioDurationSec &&
+      playerState.decodedAudioDurationSec >= 45
+    ) {
+      return Math.round(playerState.decodedAudioDurationSec);
+    }
+    return activeSong.durationSec;
+  }, [playerState.decodedAudioDurationSec, activeSong.durationSec]);
+
+  // Resolve accurate time-coded LRC lyrics whenever track, decoded audio duration, variant, custom query, or tempo scale changes
   useEffect(() => {
     let cancelled = false;
-    const fallbackLines = buildTrackSubtitleFallback(activeSong, playerState.duration);
+    const fallbackLines = buildTrackSubtitleFallback(
+      activeSong,
+      effectiveAudioDurationForLyrics
+    );
     setLyricLines(fallbackLines);
+    setIsLoadingLyrics(true);
 
-    void fetchSyncedLyricsForTrack(activeSong, playerState.duration, {
+    void fetchSyncedLyricsForTrack(activeSong, effectiveAudioDurationForLyrics, {
       variantIndex: lyricVariantIndex,
+      customQuery: appliedCustomLyricQuery || undefined,
+      tempoScaleOverride,
     }).then((resolved) => {
       if (cancelled) return;
       setLyricLines(resolved);
       setLyricMeta(getLastLyricsMatchMeta(activeSong.id));
+      setIsLoadingLyrics(false);
     });
 
     return () => {
       cancelled = true;
     };
-  }, [activeSong, playerState.duration, lyricVariantIndex]);
+  }, [
+    activeSong,
+    effectiveAudioDurationForLyrics,
+    lyricVariantIndex,
+    appliedCustomLyricQuery,
+    tempoScaleOverride,
+  ]);
 
-  const activeLineIndex = useMemo(
-    () => getActiveLyricIndex(lyricLines, playerState.currentTime, syncOffsetSec),
-    [lyricLines, playerState.currentTime, syncOffsetSec]
-  );
+  // Snap a specific lyric line's timestamp to the current audio playhead position
+  const handleSyncLineToCurrentTime = (
+    lineTimeSec: number,
+    e?: React.MouseEvent
+  ) => {
+    if (e) {
+      e.stopPropagation();
+    }
+    const newOffset = Math.max(
+      -45,
+      Math.min(45, Number((lineTimeSec - playerState.currentTime - 0.12).toFixed(2)))
+    );
+    setSyncOffsetSec(newOffset);
+  };
 
-  const activeLineProgress = useMemo(
+  const handleResetTrackLyricCalibration = () => {
+    setSyncOffsetSec(0);
+    setLyricVariantIndex(0);
+    setTempoScaleOverride(null);
+    setCustomLyricQueryInput('');
+    setAppliedCustomLyricQuery('');
+  };
+
+  // Auto-Sync Engine: analyzes live audio timestamps, decoded duration, and vocal-band FFT energy against LRC timestamps
+  const autoSyncAnalysis = useMemo(
     () =>
-      getActiveLineProgress(
-        lyricLines,
-        activeLineIndex,
-        playerState.currentTime,
-        syncOffsetSec
-      ),
-    [lyricLines, activeLineIndex, playerState.currentTime, syncOffsetSec]
+      analyzeAudioTimestampsForAutoSync({
+        lines: lyricLines,
+        currentTimeSec: playerState.currentTime,
+        audioDurationSec: effectiveAudioDurationForLyrics,
+        currentSyncOffsetSec: syncOffsetSec,
+        spectrumBands,
+        isAutoSyncEnabled,
+      }),
+    [
+      lyricLines,
+      playerState.currentTime,
+      effectiveAudioDurationForLyrics,
+      syncOffsetSec,
+      spectrumBands,
+      isAutoSyncEnabled,
+    ]
   );
 
-  // Auto-scroll in Full Lyrics mode
+  const activeLineIndex = autoSyncAnalysis.activeIdx;
+  const activeLineProgress = autoSyncAnalysis.lineProgress;
+
+  // One-click Auto-Sync calibration: analyzes audio stream duration & vocal onset vs. LRC timestamps
+  const handleRunAutoSyncCalibration = () => {
+    setIsAutoSyncEnabled(true);
+    const nextOffset = autoSyncAnalysis.recommendedOffsetSec;
+    setSyncOffsetSec(nextOffset);
+    if (
+      tempoScaleOverride !== null &&
+      Math.abs(tempoScaleOverride - autoSyncAnalysis.recommendedTempoScale) > 0.04
+    ) {
+      setTempoScaleOverride(null);
+    }
+    setAutoSyncFeedbackNotice(
+      `Auto-Sync calibrated (${nextOffset >= 0 ? `+${nextOffset.toFixed(2)}s` : `${nextOffset.toFixed(2)}s`} · ${autoSyncAnalysis.cadenceLockPct}% Lock)`
+    );
+    window.setTimeout(() => {
+      setAutoSyncFeedbackNotice(null);
+    }, 3800);
+  };
+
+  // Accurate visual auto-scroll helper using getBoundingClientRect() so offsetParent never skews centering
+  const scrollActiveLyricIntoCenter = React.useCallback(
+    (behavior: ScrollBehavior = 'smooth') => {
+      const container = fullLyricsContainerRef.current;
+      if (!container || activeLineIndex < 0) return;
+      const activeEl = container.querySelector<HTMLElement>(
+        `[data-lyric-idx="${activeLineIndex}"]`
+      );
+      if (!activeEl) return;
+
+      const containerRect = container.getBoundingClientRect();
+      const activeRect = activeEl.getBoundingClientRect();
+      const elementTopInScroll =
+        activeRect.top - containerRect.top + container.scrollTop;
+      const intraLineProgressShift =
+        (activeLineProgress - 0.5) * activeRect.height * 0.22;
+      const targetScroll =
+        elementTopInScroll -
+        containerRect.height / 2 +
+        activeRect.height / 2 +
+        intraLineProgressShift;
+
+      container.scrollTo({
+        top: Math.max(0, targetScroll),
+        behavior,
+      });
+    },
+    [activeLineIndex, activeLineProgress]
+  );
+
+  // Visual auto-scroll in Full Lyrics mode whenever active line, playback progress, or view mode updates
   useEffect(() => {
     if (
       lyricViewMode === 'full' &&
@@ -220,35 +631,109 @@ export const StudioMusicPlayerPanel: React.FC = () => {
       fullLyricsContainerRef.current &&
       activeLineIndex >= 0
     ) {
-      const container = fullLyricsContainerRef.current;
-      const activeEl = container.querySelector<HTMLElement>(
-        `[data-lyric-idx="${activeLineIndex}"]`
+      scrollActiveLyricIntoCenter('smooth');
+    }
+  }, [
+    activeLineIndex,
+    lyricViewMode,
+    autoScrollFullLyrics,
+    lyricLines.length,
+    syncOffsetSec,
+    scrollActiveLyricIntoCenter,
+  ]);
+
+  // Continuous gentle centering while audio is actively playing in Full Lyrics mode
+  useEffect(() => {
+    if (
+      lyricViewMode === 'full' &&
+      autoScrollFullLyrics &&
+      playerState.isPlaying &&
+      fullLyricsContainerRef.current &&
+      activeLineIndex >= 0
+    ) {
+      scrollActiveLyricIntoCenter('smooth');
+    }
+  }, [
+    Math.floor(playerState.currentTime * 2),
+    lyricViewMode,
+    autoScrollFullLyrics,
+    playerState.isPlaying,
+    activeLineIndex,
+    scrollActiveLyricIntoCenter,
+  ]);
+
+  // Debounced live LRCLIB lyric-fragment search when user types 3+ characters into the playlist filter bar
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (q.length < 3) {
+      setRemoteLyricFragmentMatches({});
+      setIsSearchingLyricFragments(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsSearchingLyricFragments(true);
+    const timer = window.setTimeout(() => {
+      void searchCatalogByLyricFragment(q, catalog).then((matchedMap) => {
+        if (cancelled) return;
+        setRemoteLyricFragmentMatches(matchedMap);
+        setIsSearchingLyricFragments(false);
+      });
+    }, 240);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [searchQuery, catalog]);
+
+  const songLyricMatchesMap = useMemo(() => {
+    const q = searchQuery.trim();
+    if (!q) return new Map<string, SyncedLyricLine>();
+    const map = new Map<string, SyncedLyricLine>();
+    for (const song of catalog) {
+      const res = findTrackLyricFragmentMatch(
+        song,
+        q,
+        remoteLyricFragmentMatches,
+        { trackId: activeSong.id, lines: lyricLines }
       );
-      if (activeEl) {
-        const targetScroll =
-          activeEl.offsetTop - container.clientHeight / 2 + activeEl.clientHeight / 2;
-        container.scrollTo({
-          top: Math.max(0, targetScroll),
-          behavior: 'smooth',
-        });
+      if (res.matches && res.matchedLyricLine) {
+        map.set(song.id, res.matchedLyricLine);
       }
     }
-  }, [activeLineIndex, lyricViewMode, autoScrollFullLyrics]);
+    return map;
+  }, [
+    catalog,
+    searchQuery,
+    remoteLyricFragmentMatches,
+    activeSong.id,
+    lyricLines,
+  ]);
 
   const filteredSongs = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = searchQuery.trim();
     return catalog.filter((song) => {
       const matchesGenre =
         genreFilter === 'All' || (song.genreTag || 'Hip-Hop / Trap') === genreFilter;
-      const matchesSearch =
-        !q ||
-        song.title.toLowerCase().includes(q) ||
-        song.subtitle.toLowerCase().includes(q) ||
-        song.artistName.toLowerCase().includes(q) ||
-        (song.genreTag || '').toLowerCase().includes(q);
-      return matchesGenre && matchesSearch;
+      if (!matchesGenre) return false;
+      if (!q) return true;
+      const matchRes = findTrackLyricFragmentMatch(
+        song,
+        q,
+        remoteLyricFragmentMatches,
+        { trackId: activeSong.id, lines: lyricLines }
+      );
+      return matchRes.matches;
     });
-  }, [catalog, genreFilter, searchQuery]);
+  }, [
+    catalog,
+    genreFilter,
+    searchQuery,
+    remoteLyricFragmentMatches,
+    activeSong.id,
+    lyricLines,
+  ]);
 
   const activeVersionInfo = trapQueenPlayer.getTrackVersionInfo(activeSong.id);
   const fileSizeMb = useMemo(() => {
@@ -291,15 +776,28 @@ export const StudioMusicPlayerPanel: React.FC = () => {
     }
   };
 
+  const effectiveVolume =
+    typeof audioVolume === 'number' && Number.isFinite(audioVolume)
+      ? Math.max(0, Math.min(1, audioVolume))
+      : playerState.volume;
+
+  const handleSetVolume = (nextVol: number) => {
+    const clamped = Math.max(0, Math.min(1, Number(nextVol.toFixed(2))));
+    trapQueenPlayer.setVolume(clamped);
+    onChangeAudioVolume?.(clamped);
+    setIsMuted(clamped === 0);
+    if (clamped > 0.05) {
+      setPreMuteVolume(clamped);
+    }
+  };
+
   const handleToggleMute = () => {
-    if (isMuted || playerState.volume === 0) {
+    if (isMuted || effectiveVolume === 0) {
       const restored = preMuteVolume > 0.05 ? preMuteVolume : 0.85;
-      trapQueenPlayer.setVolume(restored);
-      setIsMuted(false);
+      handleSetVolume(restored);
     } else {
-      setPreMuteVolume(playerState.volume);
-      trapQueenPlayer.setVolume(0);
-      setIsMuted(true);
+      setPreMuteVolume(effectiveVolume);
+      handleSetVolume(0);
     }
   };
 
@@ -560,15 +1058,58 @@ export const StudioMusicPlayerPanel: React.FC = () => {
                 {lyricMeta?.confidencePct ?? 98}%)
               </span>
               <span
+                data-testid="lyric-tempo-scale-badge"
+                className="px-2 py-0.5 rounded bg-black/40 border border-white/10 text-[11px] font-mono text-[#1ed760]"
+                title="Active timestamp tempo scaling ratio (1.00x = Studio Lock)"
+              >
+                Tempo: {(lyricMeta?.timeScale ?? 1.0).toFixed(2)}x
+                {tempoScaleOverride !== null ? ' (Locked)' : ''}
+              </span>
+              <span
                 data-testid="lyric-line-counter"
                 className="px-2 py-0.5 rounded bg-white/5 text-[11px] font-mono text-zinc-400"
               >
                 Line {Math.max(1, activeLineIndex + 1)} / {Math.max(1, lyricLines.length)}
               </span>
+              {autoSyncFeedbackNotice && (
+                <span
+                  data-testid="lyric-autosync-feedback-badge"
+                  className="px-2 py-0.5 rounded bg-[#1DB954]/20 border border-[#1DB954]/50 text-[11px] font-mono text-[#1ed760]"
+                >
+                  {autoSyncFeedbackNotice}
+                </span>
+              )}
             </div>
 
-            {/* Right Toolbar Controls: View Modes, Alt Lyrics #N, +-0.25s Vocal Sync Offset */}
+            {/* Right Toolbar Controls: Auto-Sync, View Modes, Match & Calibrate Drawer, Alt Lyrics #N, +-0.25s Vocal Sync Offset */}
             <div className="flex flex-wrap items-center gap-2">
+              {/* Auto-Sync Audio Timestamp Analyzer Toggle + One-Click Calibrate */}
+              <div className="inline-flex items-center rounded-lg bg-black/50 p-0.5 border border-[#1DB954]/40">
+                <button
+                  type="button"
+                  onClick={() => setIsAutoSyncEnabled((prev) => !prev)}
+                  data-testid="lyric-auto-sync-toggle-btn"
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-mono font-bold transition-colors cursor-pointer ${
+                    isAutoSyncEnabled
+                      ? 'bg-[#1DB954] text-black'
+                      : 'text-zinc-400 hover:text-white'
+                  }`}
+                  title="Auto-Sync analyzes audio timestamps and vocal-band energy against LRC lines to highlight the active lyric line accurately"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Auto-Sync: {isAutoSyncEnabled ? `ON (${autoSyncAnalysis.cadenceLockPct}%)` : 'OFF'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRunAutoSyncCalibration}
+                  data-testid="lyric-auto-sync-calibrate-btn"
+                  className="px-2 py-1 rounded-md text-[11px] font-mono text-[#1ed760] hover:bg-white/10 transition-colors cursor-pointer"
+                  title="Analyze current audio playhead and vocal cadence to auto-align lyric timestamps"
+                >
+                  Analyze Now
+                </button>
+              </div>
+
               <div className="inline-flex rounded-lg bg-black/50 p-0.5 border border-white/10">
                 {(
                   [
@@ -580,7 +1121,15 @@ export const StudioMusicPlayerPanel: React.FC = () => {
                   <button
                     key={mode.id}
                     type="button"
-                    onClick={() => setLyricViewMode(mode.id)}
+                    onClick={() => {
+                      setLyricViewMode(mode.id);
+                      if (mode.id === 'full') {
+                        setAutoScrollFullLyrics(true);
+                        window.setTimeout(() => {
+                          scrollActiveLyricIntoCenter('smooth');
+                        }, 40);
+                      }
+                    }}
                     data-testid={`lyric-view-mode-${mode.id}`}
                     className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
                       lyricViewMode === mode.id
@@ -594,23 +1143,50 @@ export const StudioMusicPlayerPanel: React.FC = () => {
               </div>
 
               {lyricViewMode === 'full' && (
-                <button
-                  type="button"
-                  onClick={() => setAutoScrollFullLyrics((prev) => !prev)}
-                  data-testid="lyric-autoscroll-toggle"
-                  className={`px-2.5 py-1 rounded-lg border text-xs font-mono cursor-pointer ${
-                    autoScrollFullLyrics
-                      ? 'bg-[#1DB954]/20 border-[#1DB954] text-[#1ed760]'
-                      : 'bg-black/40 border-white/10 text-zinc-400'
-                  }`}
-                >
-                  Auto-Scroll: {autoScrollFullLyrics ? 'ON' : 'OFF'}
-                </button>
+                <div className="inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !autoScrollFullLyrics;
+                      setAutoScrollFullLyrics(next);
+                      if (next) {
+                        window.setTimeout(() => {
+                          scrollActiveLyricIntoCenter('smooth');
+                        }, 30);
+                      }
+                    }}
+                    data-testid="lyric-autoscroll-toggle"
+                    className={`px-2.5 py-1 rounded-lg border text-xs font-mono cursor-pointer ${
+                      autoScrollFullLyrics
+                        ? 'bg-[#1DB954]/20 border-[#1DB954] text-[#1ed760] font-bold'
+                        : 'bg-black/40 border-white/10 text-zinc-400'
+                    }`}
+                  >
+                    Auto-Scroll: {autoScrollFullLyrics ? 'ON' : 'OFF'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAutoScrollFullLyrics(true);
+                      scrollActiveLyricIntoCenter('smooth');
+                    }}
+                    data-testid="lyric-center-active-line-btn"
+                    className="px-2 py-1 rounded-lg bg-black/40 hover:bg-black/60 border border-white/15 text-xs font-mono text-[#1ed760] cursor-pointer"
+                    title="Center active lyric line in view"
+                  >
+                    Center Line
+                  </button>
+                </div>
               )}
 
               <button
                 type="button"
-                onClick={() => setLyricVariantIndex((prev) => (prev + 1) % 5)}
+                onClick={() =>
+                  setLyricVariantIndex((prev) => {
+                    const total = lyricMeta?.candidates?.length || 5;
+                    return (prev + 1) % Math.max(1, total);
+                  })
+                }
                 data-testid="alt-lyrics-cycle-btn"
                 className="px-2.5 py-1 rounded-lg bg-black/40 hover:bg-black/60 border border-white/15 text-xs font-mono text-zinc-200 cursor-pointer"
                 title="Cycle alternative LRC transcripts"
@@ -618,13 +1194,28 @@ export const StudioMusicPlayerPanel: React.FC = () => {
                 Alt Lyrics #{lyricVariantIndex + 1}
               </button>
 
-              {/* ±0.25s Vocal Sync Offset Calibrator (-10s to +10s) */}
+              <button
+                type="button"
+                onClick={() => setShowLyricMatcherDrawer((prev) => !prev)}
+                data-testid="lyric-matcher-drawer-toggle-btn"
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-mono transition-colors cursor-pointer ${
+                  showLyricMatcherDrawer
+                    ? 'bg-[#1DB954] text-black border-[#1DB954] font-bold'
+                    : 'bg-black/40 hover:bg-black/60 border-white/15 text-[#1ed760]'
+                }`}
+                title="Choose exact LRC transcript, search custom song/artist, or calibrate tempo scale"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                Match & Calibrate
+              </button>
+
+              {/* ±0.25s Vocal Sync Offset Calibrator (-45s to +45s) */}
               <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-black/50 border border-white/10 text-[11px] font-mono">
                 <button
                   type="button"
                   onClick={() =>
                     setSyncOffsetSec((prev) =>
-                      Math.max(-10, Number((prev - 0.25).toFixed(2)))
+                      Math.max(-45, Number((prev - 0.25).toFixed(2)))
                     )
                   }
                   data-testid="lyric-offset-minus-btn"
@@ -633,17 +1224,22 @@ export const StudioMusicPlayerPanel: React.FC = () => {
                 >
                   -0.25s
                 </button>
-                <span
+                <button
+                  type="button"
+                  onClick={() => setSyncOffsetSec(0)}
                   data-testid="lyric-offset-display"
-                  className="px-1 text-[#1ed760] font-bold"
+                  className="px-1 text-[#1ed760] font-bold hover:underline cursor-pointer"
+                  title="Click to reset vocal offset to 0.00s"
                 >
-                  {syncOffsetSec >= 0 ? `+${syncOffsetSec.toFixed(2)}s` : `${syncOffsetSec.toFixed(2)}s`}
-                </span>
+                  {syncOffsetSec >= 0
+                    ? `+${syncOffsetSec.toFixed(2)}s`
+                    : `${syncOffsetSec.toFixed(2)}s`}
+                </button>
                 <button
                   type="button"
                   onClick={() =>
                     setSyncOffsetSec((prev) =>
-                      Math.min(10, Number((prev + 0.25).toFixed(2)))
+                      Math.min(45, Number((prev + 0.25).toFixed(2)))
                     )
                   }
                   data-testid="lyric-offset-plus-btn"
@@ -655,6 +1251,219 @@ export const StudioMusicPlayerPanel: React.FC = () => {
               </div>
             </div>
           </div>
+
+          {/* COLLAPSIBLE LYRICS MATCHER & TEMPO CALIBRATOR DRAWER */}
+          {showLyricMatcherDrawer && (
+            <div
+              data-testid="lyric-matcher-drawer"
+              className="p-3.5 rounded-xl bg-black/55 border border-[#1DB954]/35 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-bold uppercase tracking-wider text-[#1ed760]">
+                    Lyrics Matcher & Tempo Lock Calibrator
+                  </span>
+                  <span className="text-[11px] font-mono text-zinc-400">
+                    Audio Stream: {formatDurationLabel(effectiveAudioDurationForLyrics)} (
+                    {effectiveAudioDurationForLyrics}s)
+                    {playerState.decodedAudioDurationSec
+                      ? ' · Verified Live Stream'
+                      : ' · Catalog Metadata'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] text-zinc-400">
+                    Tip: Click <strong className="text-[#1ed760]">Sync Here</strong> on any
+                    lyric line the moment the singer sings it to snap alignment.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleResetTrackLyricCalibration}
+                    data-testid="reset-lyric-calibration-btn"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-white/15 text-[11px] font-mono text-zinc-300 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Reset Sync
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                {/* Left: Candidate LRC Transcripts & Custom Search */}
+                <div className="p-3 rounded-lg bg-zinc-950/70 border border-white/10 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-mono uppercase tracking-wider text-zinc-300">
+                      1. Select Synced LRC Transcript ({lyricMeta?.candidates?.length || 1}{' '}
+                      Matches)
+                    </span>
+                    {isLoadingLyrics && (
+                      <span className="text-[11px] font-mono text-[#1ed760] animate-pulse">
+                        Searching LRCLIB...
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Custom LRCLIB Search Bar */}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      setLyricVariantIndex(0);
+                      setAppliedCustomLyricQuery(customLyricQueryInput.trim());
+                    }}
+                    className="flex items-center gap-1.5"
+                  >
+                    <input
+                      type="text"
+                      value={customLyricQueryInput}
+                      onChange={(e) => setCustomLyricQueryInput(e.target.value)}
+                      placeholder={`Custom search (e.g. "${activeSong.title} ${activeSong.artistName}")`}
+                      data-testid="custom-lyric-search-input"
+                      className="flex-1 px-2.5 py-1.5 rounded-lg bg-black/70 border border-white/15 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#1DB954]"
+                    />
+                    <button
+                      type="submit"
+                      data-testid="custom-lyric-search-submit-btn"
+                      className="px-3 py-1.5 rounded-lg bg-[#1DB954] hover:bg-[#1ed760] text-black font-bold text-xs cursor-pointer"
+                    >
+                      Search LRC
+                    </button>
+                    {appliedCustomLyricQuery && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCustomLyricQueryInput('');
+                          setAppliedCustomLyricQuery('');
+                          setLyricVariantIndex(0);
+                        }}
+                        className="px-2 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-300 cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </form>
+
+                  {/* Candidate List */}
+                  {lyricMeta?.candidates && lyricMeta.candidates.length > 0 && (
+                    <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
+                      {lyricMeta.candidates.map((cand) => {
+                        const isSelected = lyricVariantIndex === cand.variantIndex;
+                        return (
+                          <button
+                            key={`${cand.variantIndex}-${cand.trackName}-${cand.durationSec}`}
+                            type="button"
+                            onClick={() => setLyricVariantIndex(cand.variantIndex)}
+                            data-testid={`lyric-candidate-option-${cand.variantIndex}`}
+                            className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs font-mono transition-colors cursor-pointer ${
+                              isSelected
+                                ? 'bg-[#1DB954]/20 border border-[#1DB954] text-white'
+                                : 'bg-black/40 hover:bg-white/5 border border-white/5 text-zinc-300'
+                            }`}
+                          >
+                            <span className="truncate">
+                              #{cand.variantIndex + 1} {cand.artistName} — {cand.trackName}
+                            </span>
+                            <span className="shrink-0 text-[10px] text-[#1ed760]">
+                              {formatDurationLabel(cand.durationSec)} · {cand.lineCount}L ·{' '}
+                              {cand.confidencePct}%
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Right: Tempo Ratio & Vocal Offset Fine Calibration */}
+                <div className="p-3 rounded-lg bg-zinc-950/70 border border-white/10 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-mono uppercase tracking-wider text-zinc-300">
+                      2. Tempo Scaling & Drift Elimination
+                    </span>
+                    <span className="text-[11px] font-mono text-[#1ed760]">
+                      Active Scale: {(tempoScaleOverride ?? lyricMeta?.timeScale ?? 1.0).toFixed(3)}x
+                    </span>
+                  </div>
+
+                  {/* Quick Tempo Mode Buttons */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setTempoScaleOverride(null)}
+                      data-testid="tempo-scale-auto-btn"
+                      className={`px-2.5 py-1 rounded-md text-xs font-mono border cursor-pointer ${
+                        tempoScaleOverride === null
+                          ? 'bg-[#1DB954] text-black border-[#1DB954] font-bold'
+                          : 'bg-zinc-900 text-zinc-300 border-white/10 hover:border-white/25'
+                      }`}
+                    >
+                      Auto Smart Lock
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTempoScaleOverride(1.0)}
+                      data-testid="tempo-scale-1x-lock-btn"
+                      className={`px-2.5 py-1 rounded-md text-xs font-mono border cursor-pointer ${
+                        tempoScaleOverride !== null && Math.abs(tempoScaleOverride - 1.0) < 0.005
+                          ? 'bg-[#1DB954] text-black border-[#1DB954] font-bold'
+                          : 'bg-zinc-900 text-zinc-300 border-white/10 hover:border-white/25'
+                      }`}
+                    >
+                      1.00x Studio Lock (No Stretch)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTempoScaleOverride(0.83)}
+                      className={`px-2.5 py-1 rounded-md text-xs font-mono border cursor-pointer ${
+                        tempoScaleOverride !== null && Math.abs(tempoScaleOverride - 0.83) < 0.02
+                          ? 'bg-[#1DB954] text-black border-[#1DB954] font-bold'
+                          : 'bg-zinc-900 text-zinc-300 border-white/10 hover:border-white/25'
+                      }`}
+                    >
+                      0.83x Sped-Up
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTempoScaleOverride(1.18)}
+                      className={`px-2.5 py-1 rounded-md text-xs font-mono border cursor-pointer ${
+                        tempoScaleOverride !== null && Math.abs(tempoScaleOverride - 1.18) < 0.02
+                          ? 'bg-[#1DB954] text-black border-[#1DB954] font-bold'
+                          : 'bg-zinc-900 text-zinc-300 border-white/10 hover:border-white/25'
+                      }`}
+                    >
+                      1.18x Slowed
+                    </button>
+                  </div>
+
+                  {/* Continuous Tempo Scale Slider (0.65x to 1.45x) */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px] font-mono text-zinc-400">
+                      <span>Fine Tempo Ratio (0.65x – 1.45x)</span>
+                      <span>
+                        Vocal Offset:{' '}
+                        <strong className="text-[#1ed760]">
+                          {syncOffsetSec >= 0
+                            ? `+${syncOffsetSec.toFixed(2)}s`
+                            : `${syncOffsetSec.toFixed(2)}s`}
+                        </strong>
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.65}
+                      max={1.45}
+                      step={0.005}
+                      value={tempoScaleOverride ?? lyricMeta?.timeScale ?? 1.0}
+                      onChange={(e) =>
+                        setTempoScaleOverride(Number(parseFloat(e.target.value).toFixed(3)))
+                      }
+                      data-testid="lyric-tempo-scale-slider"
+                      className="w-full accent-[#1DB954] cursor-pointer"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* MODE 1: TELEPROMPTER (5-line rolling view) */}
           {lyricViewMode === 'teleprompter' && (
@@ -676,6 +1485,14 @@ export const StudioMusicPlayerPanel: React.FC = () => {
                   );
                 }
                 const isActive = offset === 0;
+                const lineConf = computeLyricLineAutoSyncConfidence({
+                  lines: lyricLines,
+                  lineIdx: idx,
+                  activeIdx: activeLineIndex,
+                  baseConfidencePct: lyricMeta?.confidencePct ?? 98,
+                  cadenceLockPct: autoSyncAnalysis.cadenceLockPct,
+                  vocalEnergyPct: autoSyncAnalysis.vocalEnergyPct,
+                });
                 return (
                   <div
                     key={`${line.timeSec}-${idx}`}
@@ -698,9 +1515,41 @@ export const StudioMusicPlayerPanel: React.FC = () => {
                           ? renderWordHighlightedLine(line.text, activeLineProgress)
                           : line.text}
                       </div>
-                      <span className="text-[10px] font-mono text-zinc-500 group-hover:text-[#1ed760] shrink-0">
-                        {formatDurationLabel(line.timeSec)}
-                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span
+                          data-testid={`lyric-line-confidence-${idx}`}
+                          title={`Auto-Sync Timestamp Match Confidence: ${lineConf.confidencePct}% (${lineConf.wordsPerSec} words/s · ${lineConf.spanSec}s span)`}
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono border ${
+                            isActive
+                              ? 'bg-[#1DB954]/20 border-[#1DB954]/50 text-[#1ed760] font-bold'
+                              : 'bg-black/35 border-white/10 text-zinc-400'
+                          }`}
+                        >
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              lineConf.tier === 'high'
+                                ? 'bg-[#1ed760]'
+                                : lineConf.tier === 'good'
+                                ? 'bg-emerald-400'
+                                : 'bg-amber-400'
+                            }`}
+                          />
+                          {lineConf.confidencePct}%
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => handleSyncLineToCurrentTime(line.timeSec, e)}
+                          data-testid={`teleprompter-sync-here-btn-${idx}`}
+                          className="opacity-0 group-hover:opacity-100 focus:opacity-100 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#1DB954]/20 hover:bg-[#1DB954] text-[#1ed760] hover:text-black border border-[#1DB954]/40 text-[10px] font-mono font-bold transition-all cursor-pointer"
+                          title="Click when the singer sings this line to lock vocal sync offset"
+                        >
+                          <Crosshair className="w-2.5 h-2.5" />
+                          Sync Here
+                        </button>
+                        <span className="text-[10px] font-mono text-zinc-500 group-hover:text-[#1ed760]">
+                          {formatDurationLabel(line.timeSec)}
+                        </span>
+                      </div>
                     </div>
                     {isActive && (
                       <div className="w-full h-1 rounded-full bg-white/10 overflow-hidden">
@@ -729,11 +1578,19 @@ export const StudioMusicPlayerPanel: React.FC = () => {
                   return <div key={`cinema-empty-${offset}`} className="h-6" />;
                 }
                 const isActive = offset === 0;
+                const lineConf = computeLyricLineAutoSyncConfidence({
+                  lines: lyricLines,
+                  lineIdx: idx,
+                  activeIdx: activeLineIndex,
+                  baseConfidencePct: lyricMeta?.confidencePct ?? 98,
+                  cadenceLockPct: autoSyncAnalysis.cadenceLockPct,
+                  vocalEnergyPct: autoSyncAnalysis.vocalEnergyPct,
+                });
                 return (
                   <div
                     key={`cinema-${line.timeSec}-${idx}`}
                     onClick={() => trapQueenPlayer.seek(line.timeSec)}
-                    className={`max-w-3xl w-full px-4 py-2 rounded-xl transition-all cursor-pointer ${
+                    className={`group max-w-3xl w-full px-4 py-2 rounded-xl transition-all cursor-pointer ${
                       isActive
                         ? 'text-xl sm:text-2xl md:text-3xl font-black scale-[1.02] bg-[#1DB954]/10 border border-[#1DB954]/40 py-3'
                         : Math.abs(offset) === 1
@@ -741,10 +1598,41 @@ export const StudioMusicPlayerPanel: React.FC = () => {
                         : 'text-xs sm:text-sm text-zinc-500 hover:text-zinc-300'
                     }`}
                   >
-                    <div>
-                      {isActive
-                        ? renderWordHighlightedLine(line.text, activeLineProgress)
-                        : line.text}
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <span>
+                        {isActive
+                          ? renderWordHighlightedLine(line.text, activeLineProgress)
+                          : line.text}
+                      </span>
+                      <span
+                        data-testid={`lyric-line-confidence-${idx}`}
+                        title={`Auto-Sync Timestamp Match Confidence: ${lineConf.confidencePct}% (${lineConf.wordsPerSec} words/s · ${lineConf.spanSec}s span)`}
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono border shrink-0 ${
+                          isActive
+                            ? 'bg-[#1DB954]/20 border-[#1DB954]/50 text-[#1ed760] font-bold'
+                            : 'bg-black/35 border-white/10 text-zinc-400'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            lineConf.tier === 'high'
+                              ? 'bg-[#1ed760]'
+                              : lineConf.tier === 'good'
+                              ? 'bg-emerald-400'
+                              : 'bg-amber-400'
+                          }`}
+                        />
+                        {lineConf.confidencePct}%
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => handleSyncLineToCurrentTime(line.timeSec, e)}
+                        className="opacity-0 group-hover:opacity-100 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#1DB954]/20 hover:bg-[#1DB954] text-[#1ed760] hover:text-black border border-[#1DB954]/40 text-[10px] font-mono font-bold transition-all cursor-pointer shrink-0"
+                        title="Snap this lyric line to current playback time"
+                      >
+                        <Crosshair className="w-2.5 h-2.5" />
+                        Sync Here
+                      </button>
                     </div>
                     {isActive && (
                       <div className="mt-2 mx-auto max-w-md h-1.5 rounded-full bg-white/10 overflow-hidden">
@@ -760,37 +1648,86 @@ export const StudioMusicPlayerPanel: React.FC = () => {
             </div>
           )}
 
-          {/* MODE 3: FULL LYRICS (Scrollable complete transcript) */}
+          {/* MODE 3: FULL LYRICS (Scrollable complete transcript with visual center-locking auto-scroll) */}
           {lyricViewMode === 'full' && (
-            <div
-              ref={fullLyricsContainerRef}
-              data-testid="lyric-full-stage"
-              className="max-h-72 overflow-y-auto pr-2 space-y-1.5 rounded-xl bg-black/40 p-3 border border-white/10"
-            >
-              {lyricLines.map((line, idx) => {
-                const isActive = idx === activeLineIndex;
-                return (
-                  <div
-                    key={`full-${line.timeSec}-${idx}`}
-                    data-lyric-idx={idx}
-                    onClick={() => trapQueenPlayer.seek(line.timeSec)}
-                    className={`flex items-center justify-between gap-4 px-3.5 py-2 rounded-lg transition-colors cursor-pointer ${
-                      isActive
-                        ? 'bg-[#1DB954]/20 border border-[#1DB954]/50 text-white'
-                        : 'hover:bg-white/5 text-zinc-400'
-                    }`}
-                  >
-                    <div className="text-sm">
-                      {isActive
-                        ? renderWordHighlightedLine(line.text, activeLineProgress)
-                        : line.text}
+            <div className="relative rounded-xl bg-black/45 border border-white/10 overflow-hidden">
+              {/* Visual Auto-Scroll Center Alignment Horizon Guide */}
+              {autoScrollFullLyrics && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 h-11 border-y border-[#1DB954]/20 bg-[#1DB954]/[0.03] z-0"
+                />
+              )}
+              <div
+                ref={fullLyricsContainerRef}
+                data-testid="lyric-full-stage"
+                className="relative z-10 max-h-80 overflow-y-auto px-3 py-28 space-y-1.5 scroll-smooth"
+              >
+                {lyricLines.map((line, idx) => {
+                  const isActive = idx === activeLineIndex;
+                  const lineConf = computeLyricLineAutoSyncConfidence({
+                    lines: lyricLines,
+                    lineIdx: idx,
+                    activeIdx: activeLineIndex,
+                    baseConfidencePct: lyricMeta?.confidencePct ?? 98,
+                    cadenceLockPct: autoSyncAnalysis.cadenceLockPct,
+                    vocalEnergyPct: autoSyncAnalysis.vocalEnergyPct,
+                  });
+                  return (
+                    <div
+                      key={`full-${line.timeSec}-${idx}`}
+                      data-lyric-idx={idx}
+                      onClick={() => trapQueenPlayer.seek(line.timeSec)}
+                      className={`group flex items-center justify-between gap-4 px-3.5 py-2.5 rounded-lg transition-all cursor-pointer ${
+                        isActive
+                          ? 'bg-[#1DB954]/20 border border-[#1DB954]/60 text-white shadow-lg scale-[1.01]'
+                          : 'hover:bg-white/5 text-zinc-400'
+                      }`}
+                    >
+                      <div className="text-sm leading-snug">
+                        {isActive
+                          ? renderWordHighlightedLine(line.text, activeLineProgress)
+                          : line.text}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span
+                          data-testid={`lyric-line-confidence-${idx}`}
+                          title={`Auto-Sync Timestamp Match Confidence: ${lineConf.confidencePct}% (${lineConf.wordsPerSec} words/s · ${lineConf.spanSec}s span)`}
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono border ${
+                            isActive
+                              ? 'bg-[#1DB954]/25 border-[#1DB954]/60 text-[#1ed760] font-bold'
+                              : 'bg-black/35 border-white/10 text-zinc-400'
+                          }`}
+                        >
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              lineConf.tier === 'high'
+                                ? 'bg-[#1ed760]'
+                                : lineConf.tier === 'good'
+                                ? 'bg-emerald-400'
+                                : 'bg-amber-400'
+                            }`}
+                          />
+                          {lineConf.confidencePct}%
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => handleSyncLineToCurrentTime(line.timeSec, e)}
+                          data-testid={`full-sync-here-btn-${idx}`}
+                          className="opacity-0 group-hover:opacity-100 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#1DB954]/20 hover:bg-[#1DB954] text-[#1ed760] hover:text-black border border-[#1DB954]/40 text-[10px] font-mono font-bold transition-all cursor-pointer"
+                          title="Snap this lyric line to current playback time"
+                        >
+                          <Crosshair className="w-2.5 h-2.5" />
+                          Sync Here
+                        </button>
+                        <span className="text-[11px] font-mono text-zinc-500">
+                          {formatDurationLabel(line.timeSec)}
+                        </span>
+                      </div>
                     </div>
-                    <span className="text-[11px] font-mono text-zinc-500 shrink-0">
-                      {formatDurationLabel(line.timeSec)}
-                    </span>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
           )}
         </section>
@@ -821,18 +1758,39 @@ export const StudioMusicPlayerPanel: React.FC = () => {
             })}
           </div>
 
-          {/* Search Input + Lyric Sync Mode Toggle + Audio FX Drawer Toggle */}
+          {/* Search Input (Artist, Song Title, or Specific Lyric Fragments) + Lyric Sync Mode Toggle + Audio FX Drawer Toggle */}
           <div className="flex flex-wrap items-center gap-2">
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <div className="relative flex items-center">
+              <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search songs in library"
+                placeholder="Search artist, title, or lyric fragment..."
                 data-testid="song-library-search-input"
-                className="pl-8 pr-3 py-1.5 rounded-full bg-black/60 border border-white/15 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#1DB954] w-48 sm:w-60"
+                aria-label="Filter Spotify playlist by artist, song title, or specific lyric fragments"
+                className="pl-8 pr-16 py-1.5 rounded-full bg-black/60 border border-white/15 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#1DB954] w-56 sm:w-80"
               />
+              {searchQuery && (
+                <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
+                  {isSearchingLyricFragments && (
+                    <span
+                      data-testid="lyric-fragment-searching-indicator"
+                      className="w-2 h-2 rounded-full bg-[#1DB954] animate-ping"
+                      title="Searching song lyrics..."
+                    />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    data-testid="song-library-search-clear-btn"
+                    className="p-0.5 rounded-full hover:bg-white/15 text-zinc-400 hover:text-white cursor-pointer"
+                    title="Clear search filter"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
             </div>
 
             <button
@@ -1074,6 +2032,7 @@ export const StudioMusicPlayerPanel: React.FC = () => {
             <tbody className="divide-y divide-white/5 text-sm">
               {filteredSongs.map((song, idx) => {
                 const isCurrent = song.id === activeSong.id;
+                const matchedLyricLine = songLyricMatchesMap.get(song.id);
                 return (
                   <tr
                     key={song.id}
@@ -1109,7 +2068,7 @@ export const StudioMusicPlayerPanel: React.FC = () => {
                       )}
                     </td>
 
-                    {/* Cover Art (click-to-expand) + Title + Subtitle + Artist */}
+                    {/* Cover Art (click-to-expand) + Title + Subtitle + Artist + Matched Lyric Fragment */}
                     <td className="py-2.5 px-3">
                       <div className="flex items-center gap-3">
                         <button
@@ -1143,6 +2102,25 @@ export const StudioMusicPlayerPanel: React.FC = () => {
                             {song.artistName} ·{' '}
                             <span className="text-zinc-500">{song.subtitle}</span>
                           </div>
+                          {matchedLyricLine && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                trapQueenPlayer.selectTrack(song.id, true);
+                                window.setTimeout(() => {
+                                  trapQueenPlayer.seek(matchedLyricLine.timeSec);
+                                }, 120);
+                              }}
+                              data-testid={`tracklist-lyric-match-${song.id}`}
+                              className="mt-1 inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#1DB954]/15 hover:bg-[#1DB954]/25 border border-[#1DB954]/40 text-[11px] font-mono text-[#1ed760] max-w-md truncate cursor-pointer"
+                              title="Click to play song from this matched lyric line"
+                            >
+                              <Mic2 className="w-3 h-3 shrink-0" />
+                              <span>[{formatDurationLabel(matchedLyricLine.timeSec)}]</span>
+                              <span className="truncate">"{matchedLyricLine.text}"</span>
+                            </button>
+                          )}
                         </div>
                       </div>
                     </td>
@@ -1376,23 +2354,18 @@ export const StudioMusicPlayerPanel: React.FC = () => {
                 </button>
               </div>
 
-              <div className="w-full flex items-center gap-2.5 text-[11px] font-mono text-zinc-400">
-                <span className="w-9 text-right">
+              <div className="w-full flex items-center gap-2.5 text-[11px] font-mono text-zinc-300">
+                <span className="w-9 text-right text-[#1ed760] font-semibold">
                   {formatDurationLabel(playerState.currentTime)}
                 </span>
-                <input
-                  type="range"
-                  min={0}
-                  max={Math.max(1, playerState.duration)}
-                  step={0.1}
-                  value={Math.min(playerState.currentTime, playerState.duration)}
-                  onChange={(e) =>
-                    trapQueenPlayer.seek(parseFloat(e.target.value))
-                  }
-                  data-testid="deck-seek-slider"
-                  className="flex-1 accent-[#1DB954] h-1.5 cursor-pointer"
+                <StudioWaveformProgressBar
+                  currentTime={playerState.currentTime}
+                  duration={playerState.duration}
+                  onSeek={(t) => trapQueenPlayer.seek(t)}
+                  testId="deck-seek-slider"
+                  trackSeed={activeSong.id}
                 />
-                <span className="w-9">
+                <span className="w-9 text-zinc-400">
                   {formatDurationLabel(playerState.duration)}
                 </span>
               </div>
@@ -1407,7 +2380,7 @@ export const StudioMusicPlayerPanel: React.FC = () => {
                 className="p-1.5 text-zinc-300 hover:text-white cursor-pointer"
                 title="Mute / Unmute"
               >
-                {isMuted || playerState.volume === 0 ? (
+                {isMuted || effectiveVolume === 0 ? (
                   <VolumeX className="w-4 h-4 text-rose-400" />
                 ) : (
                   <Volume2 className="w-4 h-4" />
@@ -1418,15 +2391,19 @@ export const StudioMusicPlayerPanel: React.FC = () => {
                 min={0}
                 max={1}
                 step={0.01}
-                value={playerState.volume}
+                value={effectiveVolume}
                 onChange={(e) => {
-                  const val = parseFloat(e.target.value);
-                  trapQueenPlayer.setVolume(val);
-                  if (val > 0) setIsMuted(false);
+                  handleSetVolume(parseFloat(e.target.value));
                 }}
                 data-testid="deck-volume-slider"
                 className="w-24 accent-[#1DB954] cursor-pointer"
               />
+              <span
+                data-testid="deck-volume-pct"
+                className="text-[11px] font-mono text-zinc-400 w-9 text-right"
+              >
+                {Math.round(effectiveVolume * 100)}%
+              </span>
               <button
                 type="button"
                 onClick={() => setIsDeckMinimized(true)}
@@ -1514,3 +2491,452 @@ export const StudioMusicPlayerPanel: React.FC = () => {
     </div>
   );
 };
+
+export interface StudioMiniPlayerOverlayProps {
+  isVisible: boolean;
+  onMaximize: () => void;
+  audioVolume?: number;
+  onChangeAudioVolume?: (volume: number) => void;
+}
+
+const LOCAL_STORAGE_MINI_PLAYER_MINIMIZED_KEY = 'frametrace_mini_player_minimized_v1';
+
+export const StudioMiniPlayerOverlay: React.FC<StudioMiniPlayerOverlayProps> = ({
+  isVisible,
+  onMaximize,
+  audioVolume,
+  onChangeAudioVolume,
+}) => {
+  const [playerState, setPlayerState] = useState<TrapQueenPlayerState>(() =>
+    trapQueenPlayer.getState()
+  );
+  const [isShuffleEnabled, setIsShuffleEnabled] = useState<boolean>(
+    () => trapQueenPlayer.getPlaylistUiState().isShuffleEnabled
+  );
+  const [preMuteVolume, setPreMuteVolume] = useState<number>(
+    () => trapQueenPlayer.getPlaylistUiState().preMuteVolume || 0.9
+  );
+  const [isMiniMinimized, setIsMiniMinimized] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(LOCAL_STORAGE_MINI_PLAYER_MINIMIZED_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const handleToggleMiniMinimized = (next: boolean) => {
+    setIsMiniMinimized(next);
+    try {
+      localStorage.setItem(LOCAL_STORAGE_MINI_PLAYER_MINIMIZED_KEY, String(next));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  useEffect(() => {
+    const unsub = trapQueenPlayer.subscribe((next) => {
+      setPlayerState({ ...next });
+      setIsShuffleEnabled(trapQueenPlayer.getPlaylistUiState().isShuffleEnabled);
+    });
+    return unsub;
+  }, []);
+
+  const catalog = useMemo(() => {
+    const validated = trapQueenPlayer.getValidatedCatalog();
+    return validated.length > 0 ? validated : ALL_STUDIO_SONGS;
+  }, [playerState.queueValidation.verifiedQueueCount]);
+
+  const activeSong = useMemo(() => {
+    return (
+      catalog.find((t) => t.id === playerState.trackId) ||
+      ALL_STUDIO_SONGS.find((t) => t.id === playerState.trackId) ||
+      ALL_STUDIO_SONGS[0]
+    );
+  }, [catalog, playerState.trackId]);
+
+  if (!isVisible) return null;
+
+  const effectiveVolume =
+    typeof audioVolume === 'number' && Number.isFinite(audioVolume)
+      ? Math.max(0, Math.min(1, audioVolume))
+      : playerState.volume;
+
+  const handleSetVolume = (nextVol: number) => {
+    const clamped = Math.max(0, Math.min(1, Number(nextVol.toFixed(2))));
+    trapQueenPlayer.setVolume(clamped);
+    onChangeAudioVolume?.(clamped);
+    if (clamped > 0.05) {
+      setPreMuteVolume(clamped);
+      trapQueenPlayer.updatePlaylistUiState({
+        isMuted: false,
+        preMuteVolume: clamped,
+      });
+    } else if (clamped === 0) {
+      trapQueenPlayer.updatePlaylistUiState({ isMuted: true });
+    }
+  };
+
+  const handleToggleMute = () => {
+    if (effectiveVolume === 0) {
+      const restored = preMuteVolume > 0.05 ? preMuteVolume : 0.85;
+      handleSetVolume(restored);
+    } else {
+      setPreMuteVolume(effectiveVolume);
+      trapQueenPlayer.updatePlaylistUiState({ preMuteVolume: effectiveVolume });
+      handleSetVolume(0);
+    }
+  };
+
+  const handleToggleShuffle = () => {
+    const next = !isShuffleEnabled;
+    setIsShuffleEnabled(next);
+    trapQueenPlayer.updatePlaylistUiState({ isShuffleEnabled: next });
+  };
+
+  const handleNextTrack = () => {
+    if (isShuffleEnabled && catalog.length > 1) {
+      const candidates = catalog.filter((t) => t.id !== activeSong.id);
+      const randomNext = candidates[Math.floor(Math.random() * candidates.length)];
+      if (randomNext) {
+        trapQueenPlayer.selectTrack(randomNext.id, true);
+        return;
+      }
+    }
+    trapQueenPlayer.nextTrack();
+  };
+
+  const progressRatio =
+    playerState.duration > 0
+      ? Math.min(1, Math.max(0, playerState.currentTime / playerState.duration))
+      : 0;
+
+  if (isMiniMinimized) {
+    return (
+      <aside
+        role="region"
+        aria-label="Minimized Mini-Player Audio Dock"
+        data-testid="studio-mini-player-overlay"
+        className="fixed bottom-12 right-4 sm:right-6 z-40 w-[268px] max-w-[calc(100vw-2rem)] rounded-full bg-[#121614]/96 backdrop-blur-xl border border-[#1DB954]/55 shadow-[0_10px_28px_rgba(0,0,0,0.85),0_0_18px_rgba(29,185,84,0.22)] overflow-hidden select-none transition-all duration-200"
+      >
+        <div className="px-2.5 py-1.5 flex items-center justify-between gap-2">
+          {/* Thumbnail + Title + Time */}
+          <button
+            type="button"
+            onClick={() => handleToggleMiniMinimized(false)}
+            data-testid="mini-player-expand-pill-btn"
+            className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+            title="Click to expand mini-player controls"
+          >
+            <div className="relative w-8 h-8 rounded-full overflow-hidden shrink-0 border border-[#1DB954]/50 bg-black">
+              <img
+                src={activeSong.artworkUrl || playerState.artworkUrl}
+                alt={activeSong.title || playerState.trackTitle}
+                data-testid="mini-player-thumbnail"
+                className={`w-full h-full object-cover ${
+                  playerState.isPlaying ? 'animate-[spin_12s_linear_infinite]' : ''
+                }`}
+              />
+            </div>
+            <div className="min-w-0 flex-1">
+              <p
+                data-testid="mini-player-song-title"
+                className="text-[11px] font-bold text-white truncate leading-tight"
+              >
+                {activeSong.title || playerState.trackTitle}
+              </p>
+              <p className="text-[10px] font-mono text-[#1ed760] truncate leading-tight">
+                {formatDurationLabel(playerState.currentTime)} /{' '}
+                {formatDurationLabel(playerState.duration)}
+              </p>
+            </div>
+          </button>
+
+          {/* Compact Play/Pause, Next, Expand, Maximize */}
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => void trapQueenPlayer.togglePlay()}
+              data-testid="mini-player-play-pause-btn"
+              aria-label={playerState.isPlaying ? 'Pause song' : 'Play song'}
+              className="w-7 h-7 rounded-full bg-[#1DB954] hover:bg-[#1ed760] text-black flex items-center justify-center shadow cursor-pointer"
+            >
+              {playerState.isPlaying ? (
+                <Pause className="w-3 h-3 fill-current" />
+              ) : (
+                <Play className="w-3 h-3 fill-current ml-0.5" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={handleNextTrack}
+              data-testid="mini-player-next-btn"
+              aria-label="Next track"
+              className="p-1 text-zinc-300 hover:text-white cursor-pointer"
+              title="Next track"
+            >
+              <SkipForward className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => handleToggleMiniMinimized(false)}
+              data-testid="mini-player-expand-btn"
+              aria-label="Expand mini-player"
+              title="Expand mini-player"
+              className="p-1 rounded-full bg-zinc-800/90 hover:bg-zinc-700 text-[#1ed760] cursor-pointer"
+            >
+              <ChevronUp className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onMaximize}
+              data-testid="mini-player-maximize-btn"
+              aria-label="Maximize to full studio music player"
+              title="Open full studio music player"
+              className="p-1 rounded-full bg-zinc-800/90 hover:bg-zinc-700 text-zinc-300 hover:text-white cursor-pointer"
+            >
+              <Maximize2 className="w-3 h-3" />
+            </button>
+          </div>
+        </div>
+
+        {/* Bottom Interactive Glowing Progress Bar Strip */}
+        <div
+          onClick={(e) => {
+            const rect = e.currentTarget.getBoundingClientRect();
+            if (rect.width > 0 && playerState.duration > 0) {
+              const r = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+              trapQueenPlayer.seek(Number((r * playerState.duration).toFixed(2)));
+            }
+          }}
+          className="w-full h-1.5 bg-zinc-900/90 cursor-pointer group"
+          title="Click to seek"
+        >
+          <div
+            data-testid="mini-player-progress-bar"
+            className="h-full bg-gradient-to-r from-[#159942] via-[#1DB954] to-[#57f28c] shadow-[0_0_8px_rgba(30,215,96,0.7)] transition-all duration-100"
+            style={{ width: `${Math.round(progressRatio * 100)}%` }}
+          />
+        </div>
+      </aside>
+    );
+  }
+
+  return (
+    <aside
+      role="region"
+      aria-label="Mini-Player Audio Controller"
+      data-testid="studio-mini-player-overlay"
+      className="fixed bottom-12 right-4 sm:right-6 z-40 w-[364px] max-w-[calc(100vw-2rem)] rounded-2xl bg-[#131715]/96 backdrop-blur-xl border border-[#1DB954]/45 shadow-[0_14px_38px_rgba(0,0,0,0.85),0_0_22px_rgba(29,185,84,0.2)] overflow-hidden select-none transition-all duration-200"
+    >
+      {/* Top Illuminated Progress Strip */}
+      <div className="w-full h-1 bg-zinc-900">
+        <div
+          data-testid="mini-player-progress-bar"
+          className="h-full bg-gradient-to-r from-[#159942] via-[#1DB954] to-[#57f28c] shadow-[0_0_10px_rgba(30,215,96,0.65)] transition-all duration-100"
+          style={{ width: `${Math.round(progressRatio * 100)}%` }}
+        />
+      </div>
+
+      <div className="p-3 space-y-2.5">
+        {/* Row 1: Song Thumbnail + Track Metadata + Minimize & Maximize Buttons */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <div className="relative w-11 h-11 rounded-lg overflow-hidden shrink-0 border border-white/15 bg-black shadow-md">
+              <img
+                src={activeSong.artworkUrl || playerState.artworkUrl}
+                alt={activeSong.title || playerState.trackTitle}
+                data-testid="mini-player-thumbnail"
+                className="w-full h-full object-cover"
+              />
+              {playerState.isPlaying && (
+                <div
+                  data-testid="mini-player-eq-indicator"
+                  className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-black/75 flex items-end gap-0.5 h-3.5"
+                >
+                  <span className="w-0.5 h-full bg-[#1ed760] animate-pulse" />
+                  <span className="w-0.5 h-2/3 bg-[#1DB954] animate-bounce" />
+                  <span className="w-0.5 h-4/5 bg-[#1ed760] animate-pulse" />
+                </div>
+              )}
+            </div>
+
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#1ed760] shrink-0" />
+                <span className="text-[10px] font-mono uppercase tracking-wider text-[#1ed760] font-bold truncate">
+                  {playerState.isPlaying ? 'NOW PLAYING' : 'STUDIO DECK'}
+                </span>
+              </div>
+              <p
+                data-testid="mini-player-song-title"
+                title={activeSong.title || playerState.trackTitle}
+                className="text-xs font-bold text-white truncate leading-tight mt-0.5"
+              >
+                {activeSong.title || playerState.trackTitle}
+              </p>
+              <p
+                data-testid="mini-player-artist-name"
+                title={activeSong.artistName || playerState.artistName}
+                className="text-[11px] text-zinc-400 truncate leading-tight"
+              >
+                {activeSong.artistName || playerState.artistName}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => handleToggleMiniMinimized(true)}
+              data-testid="mini-player-minimize-btn"
+              aria-label="Minimize mini-player to compact pill"
+              title="Minimize mini-player"
+              className="p-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-white/15 text-zinc-300 hover:text-white transition-colors cursor-pointer"
+            >
+              <Minimize2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onMaximize}
+              data-testid="mini-player-maximize-btn"
+              aria-label="Maximize to full studio music player"
+              title="Maximize to full studio music player"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-[#1DB954]/45 hover:border-[#1ed760] text-xs font-semibold text-[#1ed760] hover:text-white transition-colors cursor-pointer"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+              <span>Studio</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Row 2: Upgraded Waveform Glowing Scrubber Progress Bar */}
+        <div className="flex items-center gap-2 text-[10px] font-mono text-zinc-400 pt-0.5">
+          <span className="w-8 text-right shrink-0 text-[#1ed760] font-semibold">
+            {formatDurationLabel(playerState.currentTime)}
+          </span>
+          <StudioWaveformProgressBar
+            currentTime={playerState.currentTime}
+            duration={playerState.duration}
+            onSeek={(t) => trapQueenPlayer.seek(t)}
+            testId="mini-player-seek-slider"
+            compact
+            trackSeed={activeSong.id}
+          />
+          <span className="w-8 shrink-0 text-zinc-400">
+            {formatDurationLabel(playerState.duration)}
+          </span>
+        </div>
+
+        {/* Row 3: Full Music Transport Controls + Volume Slider */}
+        <div className="pt-1 border-t border-white/10 flex items-center justify-between gap-2">
+          {/* Transport Buttons: Shuffle, Prev, Play/Pause, Next, Repeat */}
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={handleToggleShuffle}
+              data-testid="mini-player-shuffle-btn"
+              aria-label="Toggle shuffle"
+              title={isShuffleEnabled ? 'Shuffle: ON' : 'Shuffle: OFF'}
+              className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                isShuffleEnabled
+                  ? 'text-[#1ed760] bg-[#1DB954]/15'
+                  : 'text-zinc-400 hover:text-white hover:bg-white/5'
+              }`}
+            >
+              <Shuffle className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => trapQueenPlayer.prevTrack()}
+              data-testid="mini-player-prev-btn"
+              aria-label="Previous track"
+              title="Previous track"
+              className="p-1.5 rounded-md text-zinc-300 hover:text-white hover:bg-white/5 transition-colors cursor-pointer"
+            >
+              <SkipBack className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void trapQueenPlayer.togglePlay()}
+              data-testid="mini-player-play-pause-btn"
+              aria-label={playerState.isPlaying ? 'Pause song' : 'Play song'}
+              title={playerState.isPlaying ? 'Pause song' : 'Play song'}
+              className="w-8 h-8 rounded-full bg-[#1DB954] hover:bg-[#1ed760] text-black flex items-center justify-center shadow-md shadow-[#1DB954]/25 hover:scale-105 transition-all cursor-pointer mx-0.5"
+            >
+              {playerState.isPlaying ? (
+                <Pause className="w-3.5 h-3.5 fill-current" />
+              ) : (
+                <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleNextTrack}
+              data-testid="mini-player-next-btn"
+              aria-label="Next track"
+              title="Next track"
+              className="p-1.5 rounded-md text-zinc-300 hover:text-white hover:bg-white/5 transition-colors cursor-pointer"
+            >
+              <SkipForward className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => trapQueenPlayer.setLoopTrack(!playerState.loopTrack)}
+              data-testid="mini-player-repeat-btn"
+              aria-label="Toggle repeat track"
+              title={playerState.loopTrack ? 'Repeat Track: ON' : 'Repeat Track: OFF'}
+              className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                playerState.loopTrack
+                  ? 'text-[#1ed760] bg-[#1DB954]/15'
+                  : 'text-zinc-400 hover:text-white hover:bg-white/5'
+              }`}
+            >
+              <Repeat className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {/* Volume Control Group synced with global audioVolume */}
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleToggleMute}
+              data-testid="mini-player-mute-btn"
+              aria-label={effectiveVolume === 0 ? 'Unmute audio' : 'Mute audio'}
+              title={effectiveVolume === 0 ? 'Unmute audio' : 'Mute audio'}
+              className="p-1 text-zinc-300 hover:text-white transition-colors cursor-pointer"
+            >
+              {effectiveVolume === 0 ? (
+                <VolumeX className="w-3.5 h-3.5 text-rose-400" />
+              ) : (
+                <Volume2 className="w-3.5 h-3.5" />
+              )}
+            </button>
+            <input
+              type="range"
+              aria-label="Mini-player volume"
+              data-testid="mini-player-volume-slider"
+              min={0}
+              max={1}
+              step={0.01}
+              value={effectiveVolume}
+              onChange={(e) => handleSetVolume(parseFloat(e.target.value))}
+              className="w-16 accent-[#1DB954] h-1 cursor-pointer"
+            />
+            <span
+              data-testid="mini-player-volume-pct"
+              className="text-[10px] font-mono text-zinc-400 w-7 text-right"
+            >
+              {Math.round(effectiveVolume * 100)}%
+            </span>
+          </div>
+        </div>
+      </div>
+    </aside>
+  );
+};
+
+

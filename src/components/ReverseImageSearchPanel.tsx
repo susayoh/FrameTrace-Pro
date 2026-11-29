@@ -289,6 +289,13 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
   const [isUrlInputOpen, setIsUrlInputOpen] = useState<boolean>(false);
   const [isDraggingImage, setIsDraggingImage] = useState<boolean>(false);
   const [isLoupeActive, setIsLoupeActive] = useState<boolean>(false);
+  const [loupeZoomFactor, setLoupeZoomFactor] = useState<2.5 | 4 | 6 | 8>(2.5);
+  const [isLoupePixelated, setIsLoupePixelated] = useState<boolean>(false);
+  const [loupeSampledHex, setLoupeSampledHex] = useState<string>('#D97757');
+  const [loupeSampledCoords, setLoupeSampledCoords] = useState<{ x: number; y: number }>({
+    x: 640,
+    y: 360,
+  });
   const [isHighContrastStill, setIsHighContrastStill] = useState<boolean>(false);
   const [showOpticalReticleGrid, setShowOpticalReticleGrid] = useState<boolean>(true);
   const [loupePointer, setLoupePointer] = useState<{
@@ -322,6 +329,8 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
   const imageFileInputRef = useRef<HTMLInputElement | null>(null);
+  const previewImgRef = useRef<HTMLImageElement | null>(null);
+  const loupeCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const dragDepthRef = useRef<number>(0);
 
   useEffect(() => {
@@ -776,9 +785,116 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
     normY: loupePointer.normY,
     viewportWidth: loupePointer.viewportWidth,
     viewportHeight: loupePointer.viewportHeight,
-    lensSize: 164,
-    zoomFactor: 2.5,
+    lensSize: 184,
+    zoomFactor: loupeZoomFactor,
   });
+
+  // High-precision HTML5 Canvas Optical Loupe renderer accounting for object-contain letterbox/pillarbox geometry
+  useEffect(() => {
+    if (!isLoupeActive) return;
+    const canvas = loupeCanvasRef.current;
+    const imgEl = previewImgRef.current;
+    if (!canvas || !imgEl || !imgEl.complete || imgEl.naturalWidth === 0 || imgEl.naturalHeight === 0) {
+      return;
+    }
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const natW = imgEl.naturalWidth;
+    const natH = imgEl.naturalHeight;
+    const vpW = Math.max(1, loupePointer.viewportWidth);
+    const vpH = Math.max(1, loupePointer.viewportHeight);
+
+    // Compute exact rendered object-contain rectangle inside the viewport
+    const imgAspect = natW / natH;
+    const vpAspect = vpW / vpH;
+    let renderW = vpW;
+    let renderH = vpH;
+    let offsetX = 0;
+    let offsetY = 0;
+
+    if (imgAspect > vpAspect) {
+      renderW = vpW;
+      renderH = vpW / imgAspect;
+      offsetY = (vpH - renderH) / 2;
+    } else {
+      renderH = vpH;
+      renderW = vpH * imgAspect;
+      offsetX = (vpW - renderW) / 2;
+    }
+
+    const cursorVpX = loupeTransform.clampedNormX * vpW;
+    const cursorVpY = loupeTransform.clampedNormY * vpH;
+    const imgNormX = Math.max(0, Math.min(1, (cursorVpX - offsetX) / Math.max(1, renderW)));
+    const imgNormY = Math.max(0, Math.min(1, (cursorVpY - offsetY) / Math.max(1, renderH)));
+
+    const centerSrcX = imgNormX * natW;
+    const centerSrcY = imgNormY * natH;
+
+    // Sample window size in source image pixels so magnification is strictly relative to the rendered image size
+    const lensPx = loupeTransform.lensSizePx;
+    const scaleX = natW / Math.max(1, renderW);
+    const scaleY = natH / Math.max(1, renderH);
+    const sampleW = Math.max(8, (lensPx / loupeZoomFactor) * scaleX);
+    const sampleH = Math.max(8, (lensPx / loupeZoomFactor) * scaleY);
+    const sx = Math.max(0, Math.min(natW - sampleW, centerSrcX - sampleW / 2));
+    const sy = Math.max(0, Math.min(natH - sampleH, centerSrcY - sampleH / 2));
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#0E0D0C';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.imageSmoothingEnabled = !isLoupePixelated;
+    ctx.imageSmoothingQuality = isLoupePixelated ? 'low' : 'high';
+
+    try {
+      ctx.drawImage(imgEl, sx, sy, sampleW, sampleH, 0, 0, canvas.width, canvas.height);
+
+      // Optional subtle pixel inspection matrix overlay when Pixel Crisp mode is active at high zoom
+      if (isLoupePixelated && loupeZoomFactor >= 4) {
+        const gridStep = Math.max(6, Math.round(canvas.width / Math.max(8, sampleW)));
+        if (gridStep >= 6) {
+          ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+          ctx.lineWidth = 0.5;
+          ctx.beginPath();
+          for (let gx = gridStep; gx < canvas.width; gx += gridStep) {
+            ctx.moveTo(gx, 0);
+            ctx.lineTo(gx, canvas.height);
+          }
+          for (let gy = gridStep; gy < canvas.height; gy += gridStep) {
+            ctx.moveTo(0, gy);
+            ctx.lineTo(canvas.width, gy);
+          }
+          ctx.stroke();
+        }
+      }
+
+      // Sample center pixel color for live forensic hex readout
+      const midX = Math.floor(canvas.width / 2);
+      const midY = Math.floor(canvas.height / 2);
+      const pixel = ctx.getImageData(midX, midY, 1, 1).data;
+      const toHex = (n: number) => n.toString(16).padStart(2, '0').toUpperCase();
+      setLoupeSampledHex(`#${toHex(pixel[0])}${toHex(pixel[1])}${toHex(pixel[2])}`);
+      setLoupeSampledCoords({
+        x: Math.round(imgNormX * imageAsset.width),
+        y: Math.round(imgNormY * imageAsset.height),
+      });
+    } catch {
+      // Fallback if cross-origin taint occurs
+    }
+  }, [
+    isLoupeActive,
+    loupeZoomFactor,
+    isLoupePixelated,
+    imageAsset.dataUrl,
+    imageAsset.width,
+    imageAsset.height,
+    loupePointer.viewportWidth,
+    loupePointer.viewportHeight,
+    loupeTransform.clampedNormX,
+    loupeTransform.clampedNormY,
+    loupeTransform.lensSizePx,
+  ]);
 
   const aspectLabel = formatImageAspectRatioLabel(imageAsset.width, imageAsset.height);
   const kbSize = (imageAsset.sizeBytes / 1024).toFixed(1);
@@ -881,8 +997,45 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                 }`}
               >
                 <ZoomIn className="w-3 h-3" />
-                <span>{isLoupeActive ? 'Loupe 2.5× On' : 'Loupe 2.5×'}</span>
+                <span>{isLoupeActive ? `Loupe ${loupeZoomFactor}× On` : `Loupe ${loupeZoomFactor}×`}</span>
               </button>
+
+              {isLoupeActive && (
+                <div
+                  data-testid="standalone-image-loupe-controls"
+                  className="inline-flex items-center gap-0.5 p-0.5 rounded bg-[#141311] border border-[#312F2B] text-[10px] font-mono"
+                >
+                  {([2.5, 4, 6, 8] as const).map((z) => (
+                    <button
+                      key={z}
+                      type="button"
+                      data-testid={`standalone-image-loupe-zoom-${z}x`}
+                      onClick={() => setLoupeZoomFactor(z)}
+                      className={`px-1.5 py-0.5 rounded transition-colors cursor-pointer ${
+                        loupeZoomFactor === z
+                          ? 'bg-[#D97757] text-[#141311] font-bold'
+                          : 'text-[#A6A29A] hover:text-[#ECEAE4]'
+                      }`}
+                    >
+                      {z}×
+                    </button>
+                  ))}
+                  <div className="w-px h-3 bg-[#312F2B] mx-0.5" />
+                  <button
+                    type="button"
+                    data-testid="standalone-image-loupe-pixel-toggle"
+                    onClick={() => setIsLoupePixelated((prev) => !prev)}
+                    title="Toggle between Smooth HD optical interpolation and Crisp Pixel grid inspection"
+                    className={`px-1.5 py-0.5 rounded transition-colors cursor-pointer ${
+                      isLoupePixelated
+                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-semibold'
+                        : 'text-[#A6A29A] hover:text-[#ECEAE4]'
+                    }`}
+                  >
+                    {isLoupePixelated ? 'Pixel' : 'HD'}
+                  </button>
+                </div>
+              )}
 
               <button
                 type="button"
@@ -911,7 +1064,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
             </div>
           </div>
 
-          {/* Drag & Drop Image Canvas with Ambient Backglow, Optical Reticle HUD & 2.5× Magnifier Loupe */}
+          {/* Drag & Drop Image Canvas with Ambient Backglow, Optical Reticle HUD & Multi-Power Magnifier Loupe */}
           <div
             data-testid="standalone-image-drop-zone"
             onDragEnter={(e) => {
@@ -934,6 +1087,18 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
               setIsDraggingImage(false);
               const file = e.dataTransfer.files?.[0];
               if (file) handleImageFileSelected(file);
+            }}
+            onWheel={(e) => {
+              if (!isLoupeActive) return;
+              e.preventDefault();
+              const levels: Array<2.5 | 4 | 6 | 8> = [2.5, 4, 6, 8];
+              setLoupeZoomFactor((prev) => {
+                const idx = levels.indexOf(prev);
+                if (e.deltaY < 0) {
+                  return levels[Math.min(levels.length - 1, idx + 1)];
+                }
+                return levels[Math.max(0, idx - 1)];
+              });
             }}
             onMouseMove={(e) => {
               const rect = e.currentTarget.getBoundingClientRect();
@@ -961,7 +1126,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
               }
             }}
             className={`relative bg-[#0E0D0C] aspect-video max-h-[380px] w-full flex items-center justify-center overflow-hidden group ${
-              isLoupeActive ? 'cursor-crosshair' : ''
+              isLoupeActive ? 'cursor-none' : ''
             }`}
           >
             {/* Ambient Color-Matched Blurred Backdrop so non-16:9 or letterboxed stills have darkroom depth */}
@@ -979,6 +1144,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
 
             {/* Primary Forensic Still Image */}
             <img
+              ref={previewImgRef}
               src={imageAsset.dataUrl}
               alt={`Forensic still ${imageAsset.filename}`}
               data-testid="standalone-image-preview"
@@ -987,29 +1153,12 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
               className="relative z-10 w-full h-full object-contain select-none shadow-[0_12px_40px_rgba(0,0,0,0.85)]"
             />
 
-            {/* Cinema Darkroom Optical Reticle & Rule-of-Thirds Forensic Framing HUD */}
+            {/* Cinema Darkroom Optical Reticle Framing HUD (clean perimeter brackets without center white crosshairs) */}
             {showOpticalReticleGrid && (
               <div
                 data-testid="standalone-image-optical-reticle-hud"
                 className="absolute inset-0 z-20 pointer-events-none"
               >
-                {/* Rule-of-Thirds Hairline Grid */}
-                <div className="absolute inset-0 grid grid-cols-3 grid-rows-3">
-                  <div className="border-r border-b border-white/10" />
-                  <div className="border-r border-b border-white/10" />
-                  <div className="border-b border-white/10" />
-                  <div className="border-r border-b border-white/10" />
-                  <div className="border-r border-b border-white/10 flex items-center justify-center">
-                    <div className="w-5 h-5 rounded-full border border-[#D97757]/45 flex items-center justify-center">
-                      <div className="w-1 h-1 rounded-full bg-[#D97757]/75" />
-                    </div>
-                  </div>
-                  <div className="border-b border-white/10" />
-                  <div className="border-r border-white/10" />
-                  <div className="border-r border-white/10" />
-                  <div />
-                </div>
-
                 {/* Corner Optical Viewfinder Brackets */}
                 <div className="absolute top-3 left-3 w-4 h-4 border-t-2 border-l-2 border-[#D97757]/75" />
                 <div className="absolute top-3 right-3 w-4 h-4 border-t-2 border-r-2 border-[#D97757]/75" />
@@ -1024,7 +1173,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
               </div>
             )}
 
-            {/* Floating Optical Loupe on Standalone Image */}
+            {/* Floating Optical Loupe on Standalone Image (HTML5 Canvas pixel-accurate zoom, no center crosshair) */}
             {isLoupeActive && (
               <div
                 data-testid="standalone-image-magnifying-glass"
@@ -1039,12 +1188,33 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                   backgroundPosition: `${loupeTransform.bgPosXPercent}% ${loupeTransform.bgPosYPercent}%`,
                   backgroundRepeat: 'no-repeat',
                 }}
-                className="absolute z-30 pointer-events-none rounded-full border-2 border-[#D97757] bg-[#141311] shadow-2xl overflow-hidden"
+                className="absolute z-30 pointer-events-none rounded-full border-2 border-[#D97757] bg-[#141311] shadow-[0_0_0_3px_rgba(20,19,17,0.88),0_14px_34px_rgba(0,0,0,0.9)] overflow-hidden"
               >
-                <div className="absolute inset-0 flex items-center justify-center">
-                  <div className="w-full h-px bg-[#D97757]/40 absolute" />
-                  <div className="h-full w-px bg-[#D97757]/40 absolute" />
-                  <div className="w-7 h-7 rounded-full border border-[#D97757]/75" />
+                <canvas
+                  ref={loupeCanvasRef}
+                  width={loupeTransform.lensSizePx}
+                  height={loupeTransform.lensSizePx}
+                  data-testid="standalone-image-loupe-canvas"
+                  className="w-full h-full block"
+                />
+                {/* Subtle Perimeter Optical Bezel Ring (unobstructed center view) */}
+                <div className="absolute inset-1.5 rounded-full border border-[#D97757]/25 pointer-events-none" />
+                {/* Bottom Telemetry Readout Pill with Live Sampled Hex Swatch */}
+                <div className="absolute bottom-2 inset-x-0 flex justify-center pointer-events-none">
+                  <span
+                    data-testid="standalone-image-loupe-readout"
+                    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#141311]/92 border border-[#D97757]/60 text-[9px] font-mono text-[#ECEAE4] font-semibold shadow-md"
+                  >
+                    <span className="text-[#D97757] font-bold">{loupeZoomFactor}×</span>
+                    <span className="text-[#A6A29A]">
+                      {loupeSampledCoords.x},{loupeSampledCoords.y}
+                    </span>
+                    <span
+                      className="w-2 h-2 rounded-full border border-white/30 shrink-0"
+                      style={{ backgroundColor: loupeSampledHex }}
+                    />
+                    <span>{loupeSampledHex}</span>
+                  </span>
                 </div>
               </div>
             )}

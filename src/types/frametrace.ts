@@ -2,6 +2,93 @@ export type FrameCountOption = 3 | 4 | 6;
 
 export type SearchMode = 'standard' | 'deepsearch';
 
+export type HybridSearchMode = 'auto' | 'fast' | 'deep';
+
+export type DetectedContentCategory = 'live-action' | 'anime' | 'gaming' | 'news';
+
+export type PipelineStageId =
+  | 'local_cache'
+  | 'tier1_fast'
+  | 'thumbnail_verify'
+  | 'tier2_deep';
+
+export type PipelineStageStatus = 'pending' | 'active' | 'completed' | 'skipped';
+
+export interface PipelineStageTelemetryItem {
+  id: PipelineStageId;
+  label: string;
+  shortLabel?: string;
+  status: PipelineStageStatus;
+  detailText: string;
+  detail?: string;
+  elapsedMs?: number;
+  durationMs?: number;
+  apiCallsUsed?: number;
+}
+
+export interface StreamingPipelineTelemetry {
+  mode: HybridSearchMode;
+  isStreaming: boolean;
+  activeStage: PipelineStageId;
+  stages: PipelineStageTelemetryItem[];
+  elapsedMs: number;
+  apiCallsConsumed: number;
+  earlyExitTriggered: boolean;
+  earlyExitReason?: string;
+  tier1ConfidenceScore: number;
+  verifiedThumbnailsCount: number;
+  clusteredFramesSent: number;
+  blackBarsStrippedCount: number;
+  mirroredFallbacksPrepared: number;
+  activePivotClue?: string | null;
+}
+
+export interface ConditionedFramePayload {
+  id: string;
+  timestamp: number;
+  formattedTime: string;
+  dataUrl: string;
+  dHash64: string;
+  sharpnessScore: number;
+  clusterIndex: number;
+  clusterSize: number;
+  blackBarsStripped: boolean;
+  cropBounds?: { top: number; bottom: number; left: number; right: number };
+  mirroredDataUrl?: string;
+  mirroredDHash64?: string;
+}
+
+export interface LocalFingerprintCacheEntry {
+  id: string;
+  videoFilename: string;
+  likelyTitle?: string;
+  cachedAt: string;
+  frameDHashes: string[];
+  primaryDHash: string;
+  geminiReport: GeminiDetectiveReport;
+  lensMatches: AggregatedLensMatch[];
+  hybridMode: HybridSearchMode;
+}
+
+export interface LocalFingerprintMatchResult {
+  hit: boolean;
+  entry: LocalFingerprintCacheEntry | null;
+  minHammingDistance: number;
+  bestHammingDistance?: number;
+  averageHammingDistance: number;
+  similarityPercent: number;
+  matchedFramesCount: number;
+}
+
+export interface ClueChipItem {
+  id: string;
+  text: string;
+  label?: string;
+  category: 'ocr' | 'quote' | 'handle' | 'entity';
+  prefix: string;
+  query: string;
+}
+
 export type FilmstripFilterMode =
   | 'all'
   | 'selected'
@@ -34,6 +121,8 @@ export interface ExtractedFrame {
   segmentIndex?: number;
   label?: string;
   similarityScore?: number;
+  dHash64?: string;
+  blackBarsStripped?: boolean;
   annotations?: FrameRegionAnnotation[];
   zoomSnapshots?: ForensicZoomSnapshot[];
 }
@@ -74,6 +163,9 @@ export interface GroundedSourceLink {
   title: string;
   uri: string;
   domain: string;
+  publishedDate?: string;
+  verifiedVisualMatchPercent?: number;
+  isEarliestKnownSource?: boolean;
 }
 
 export interface DeepSearchMatchVariant {
@@ -172,10 +264,26 @@ export interface SearchProgressStepInfo {
   steps: SearchProgressStepItem[];
 }
 
+export interface TraceMoeAnimeMatch {
+  anilistId?: number;
+  AnimeTitle: string;
+  animeTitle?: string;
+  episode: string | number;
+  fromSeconds: number;
+  toSeconds: number;
+  timestampFormatted?: string;
+  similarityPercent: number;
+  previewImageUrl?: string;
+  videoPreviewUrl?: string;
+}
+
 export interface GeminiDetectiveReport {
   likelyTitle: string;
   likelyCreatorOrSource: string;
   confidenceLevel: 'High' | 'Medium' | 'Exploratory';
+  confidenceScore?: number; // 0..100 numeric score from Tier 1 / Tier 2
+  detectedContentCategory?: DetectedContentCategory;
+  extractedHandles?: string[];
   executiveSummary: string;
   visibleTextAndLogos: string[];
   spokenQuotesOrLyrics: string[];
@@ -188,6 +296,15 @@ export interface GeminiDetectiveReport {
   groundedLinks: GroundedSourceLink[];
   analyzedWithVideoAudio: boolean;
   searchMode?: SearchMode;
+  hybridMode?: HybridSearchMode;
+  hybridSearchMode?: HybridSearchMode;
+  tierExecuted?: 'tier0_cache' | 'tier1_fast' | 'tier2_deep';
+  earlyExitTriggered?: boolean;
+  earlyExitReason?: string;
+  apiCallsConsumed?: number;
+  elapsedMs?: number;
+  pivotClueQuery?: string;
+  traceMoeMatch?: TraceMoeAnimeMatch;
   authenticityAssessment?: string;
   matchVariants?: DeepSearchMatchVariant[];
   deepSearchMetrics?: DeepSearchMetrics;
@@ -220,6 +337,10 @@ export interface RawVisualMatch {
   source?: string;
   thumbnail?: string;
   position?: number;
+  publishedDate?: string;
+  verifiedVisualMatchPercent?: number;
+  dHashHammingDistance?: number;
+  thumbnailHammingDistance?: number;
 }
 
 export interface FrameMatchPayload {
@@ -243,6 +364,14 @@ export interface AggregatedLensMatch {
   bestPosition: number;
   matchClassification?: MatchClassification;
   similarityScore?: number;
+  verifiedVisualMatchPercent?: number;
+  dHashHammingDistance?: number;
+  thumbnailHammingDistance?: number;
+  publishedDate?: string;
+  publishedTimestampMs?: number;
+  isEarliestKnownSource?: boolean;
+  isMostFramesMatched?: boolean;
+  discoveryTier?: 'tier0_cache' | 'tier1_fast' | 'tier2_deep' | 'trace_moe' | 'yandex';
 }
 
 export interface StandaloneImageHistorySnapshot {

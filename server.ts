@@ -19,6 +19,7 @@ import {
   VideoTrimRange,
 } from './src/types/frametrace';
 import { registerAudioServerRoutes } from './src/audio/audioServerRoutes';
+import { registerHybridSearchPipelineRoutes } from './server/search/pipeline';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -100,6 +101,8 @@ app.get('/api/config/status', (_req: Request, res: Response) => {
 // Register 258-song audio streaming, retry-version, and multi-factor LRC lyrics routes
 registerAudioServerRoutes(app);
 
+// Register Fast-First, Deep-on-Demand Hybrid Search Pipeline with live SSE streaming (POST /api/trace)
+registerHybridSearchPipelineRoutes(app);
 
 /**
  * GET /api/codebase/telemetry
@@ -142,6 +145,7 @@ app.get('/api/codebase/telemetry', (_req: Request, res: Response) => {
     };
 
     walkSrcDir(path.join(__dirname, 'src'), 'src');
+    walkSrcDir(path.join(__dirname, 'server'), 'server');
 
     const files: Record<
       string,
@@ -1052,7 +1056,7 @@ async function ensureBundledTrailerVideo() {
 }
 
 async function startServer() {
-  await ensureBundledTrailerVideo();
+  void ensureBundledTrailerVideo();
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: {

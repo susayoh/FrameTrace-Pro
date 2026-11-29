@@ -15,7 +15,9 @@ import {
 import {
   ExponentialBackoffRetryState,
   GeminiQuotaTelemetryState,
+  HybridSearchMode,
   SearchTaskQueueItem,
+  StreamingPipelineTelemetry,
 } from '../types/frametrace';
 
 interface GeminiQuotaStatusCardProps {
@@ -29,6 +31,8 @@ interface GeminiQuotaStatusCardProps {
   onEnqueueCurrentSelection?: () => void;
   onResetQuotaCounters?: () => void;
   canEnqueueSelection?: boolean;
+  streamingTelemetry?: StreamingPipelineTelemetry | null;
+  hybridSearchMode?: HybridSearchMode;
 }
 
 export const GeminiQuotaStatusCard: React.FC<GeminiQuotaStatusCardProps> = ({
@@ -42,6 +46,8 @@ export const GeminiQuotaStatusCard: React.FC<GeminiQuotaStatusCardProps> = ({
   onEnqueueCurrentSelection,
   onResetQuotaCounters,
   canEnqueueSelection = true,
+  streamingTelemetry = null,
+  hybridSearchMode = 'auto',
 }) => {
   const dailyBarColorClass =
     quota.dailyUsagePercent >= 90
@@ -94,6 +100,22 @@ export const GeminiQuotaStatusCard: React.FC<GeminiQuotaStatusCardProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 text-xs font-mono text-[#A6A29A]">
+          <span
+            data-testid="quota-card-hybrid-mode-badge"
+            className="px-2 py-0.5 rounded bg-[#141311] border border-[#D97757]/40 text-[#D97757] font-semibold"
+          >
+            Mode: {hybridSearchMode.toUpperCase()}
+          </span>
+          {streamingTelemetry && (
+            <span
+              data-testid="quota-card-api-calls-consumed"
+              className="px-2 py-0.5 rounded bg-[#141311] border border-emerald-500/40 text-emerald-300 font-semibold"
+            >
+              Last Trace: {streamingTelemetry.apiCallsConsumed} API call
+              {streamingTelemetry.apiCallsConsumed === 1 ? '' : 's'} ·{' '}
+              {(streamingTelemetry.elapsedMs / 1000).toFixed(1)}s
+            </span>
+          )}
           <span>
             Model: <strong className="text-[#ECEAE4]">{quota.activeModel}</strong>
           </span>
@@ -225,6 +247,41 @@ export const GeminiQuotaStatusCard: React.FC<GeminiQuotaStatusCardProps> = ({
               </p>
             </div>
           </div>
+
+          {/* Live Hybrid Pipeline Stage Telemetry Summary */}
+          {streamingTelemetry && (
+            <div
+              data-testid="quota-card-pipeline-stages"
+              className="p-3 rounded-md bg-[#141311] border border-[#312F2B] space-y-2"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+                <span className="text-[#ECEAE4] font-semibold">
+                  HYBRID PIPELINE EXECUTION BREAKDOWN
+                </span>
+                <span className="text-[#A6A29A]">
+                  {streamingTelemetry.earlyExitTriggered
+                    ? `Early-Exit Gate Triggered (${streamingTelemetry.earlyExitReason || 'Confidence >= 80%'})`
+                    : `Mode: ${streamingTelemetry.mode.toUpperCase()}`}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {streamingTelemetry.stages.map((st) => (
+                  <div
+                    key={st.id}
+                    className="px-2.5 py-1.5 rounded bg-[#1A1917] border border-[#2A2824] text-[10px] font-mono space-y-0.5"
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[#ECEAE4] font-semibold truncate">{st.label}</span>
+                      <span className="text-[#D97757] shrink-0">{st.apiCallsUsed} call{st.apiCallsUsed === 1 ? '' : 's'}</span>
+                    </div>
+                    <p className="text-[#A6A29A] truncate">
+                      {st.status.toUpperCase()} · {st.elapsedMs}ms
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Live Exponential Backoff Retry Status Banner (shown when retrying a 429 status code) */}
           {retryState.isRetrying && (

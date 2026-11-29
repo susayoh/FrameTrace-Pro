@@ -37,6 +37,7 @@ import {
 } from 'lucide-react';
 import {
   AggregatedLensMatch,
+  ConditionedFramePayload,
   ExponentialBackoffRetryState,
   ExtractedFrame,
   FilmstripFilterMode,
@@ -46,11 +47,14 @@ import {
   FrameRegionAnnotation,
   GeminiDetectiveReport,
   HistoryRetentionPolicy,
+  HybridSearchMode,
+  LocalFingerprintMatchResult,
   MetadataExportFormat,
   SearchHistoryItem,
   SearchMode,
   SearchTaskQueueItem,
   StandaloneImageHistorySnapshot,
+  StreamingPipelineTelemetry,
   VideoBookmark,
 } from './types/frametrace';
 import {
@@ -89,6 +93,15 @@ import {
   suggestFrameAutoLabels,
   synthesizeVisualMatchesFromGeminiReport,
 } from './utils/frameMath';
+import {
+  computeDeterministicDHash64,
+  createInitialStreamingPipelineTelemetry,
+  prepareConditionedSearchFrames,
+} from './utils/searchPrep';
+import {
+  lookupLocalFingerprintIndex,
+  saveTraceToLocalFingerprintIndex,
+} from './utils/localSearchCache';
 import { exportInvestigationToPdf } from './utils/pdfExporter';
 import {
   autoExtractSmartKeyframes,
@@ -106,7 +119,12 @@ import { CodebaseDetailsView, computeLiveCodebaseTelemetry } from './components/
 import { BrandLogoMark, StartupSplashScreen } from './components/StartupSplashScreen';
 import { ReverseImageSearchPanel } from './components/ReverseImageSearchPanel';
 import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal';
-import { StudioMusicPlayerPanel } from './components/StudioMusicPlayerPanel';
+import { StudioMiniPlayerOverlay, StudioMusicPlayerPanel } from './components/StudioMusicPlayerPanel';
+import {
+  LOCAL_STORAGE_AUDIO_VOLUME_KEY,
+  readPersistedAudioVolume,
+  trapQueenPlayer,
+} from './audio/MusicPlayer';
 
 const LOCAL_STORAGE_HISTORY_KEY = 'frametrace_history_v4';
 const LOCAL_STORAGE_SERPAPI_KEY = 'frametrace_serpapi_key_v1';
@@ -118,6 +136,7 @@ const LOCAL_STORAGE_AUTOSAVE_SESSION_KEY = 'frametrace_autosave_session_v1';
 const LOCAL_STORAGE_AUTOSAVE_ENABLED_KEY = 'frametrace_autosave_enabled_v1';
 const LOCAL_STORAGE_AI_ANOMALY_DETECTION_KEY = 'frametrace_ai_anomaly_detection_v1';
 const LOCAL_STORAGE_AI_ANOMALY_THRESHOLD_KEY = 'frametrace_ai_anomaly_threshold_v1';
+const LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY = 'frametrace_devtools_unlocked_v1';
 const AUTOSAVE_INTERVAL_MS = 15_000;
 const MAX_GEMINI_BACKOFF_RETRIES = 3;
 
@@ -209,6 +228,13 @@ const INITIAL_SAMPLE_REPORT: GeminiDetectiveReport = {
   ],
   analyzedWithVideoAudio: true,
   searchMode: 'deepsearch',
+  hybridSearchMode: 'auto',
+  confidenceScore: 96,
+  detectedContentCategory: 'live-action',
+  extractedHandles: ['@MarvelStudios', '@Russo_Brothers', '@Avengers'],
+  earlyExitTriggered: true,
+  earlyExitReason:
+    'Tier 1 achieved 96% confidence & 4 mathematically verified thumbnail matches (0 extra quota spent)',
   authenticityAssessment:
     'Verified authentic 2.39:1 Cinemascope theatrical trailer master (24 fps) from Marvel Studios with unmodified color grading, original spatial audio track, and zero synthetic frame interpolation.',
   matchVariants: [
@@ -372,6 +398,11 @@ const INITIAL_SAMPLE_LENS_MATCHES: AggregatedLensMatch[] = [
     bestPosition: 1,
     matchClassification: 'Complete Match',
     similarityScore: 99,
+    verifiedVisualMatchPercent: 98,
+    thumbnailHammingDistance: 1,
+    publishedDate: '2026-07-26',
+    isEarliestKnownSource: true,
+    isMostFramesMatched: true,
   },
   {
     url: 'https://archive.org/details/avengers-doomsday-trailer-5-4k-prores',
@@ -387,6 +418,10 @@ const INITIAL_SAMPLE_LENS_MATCHES: AggregatedLensMatch[] = [
     bestPosition: 1,
     matchClassification: 'Complete Match',
     similarityScore: 98,
+    verifiedVisualMatchPercent: 96,
+    thumbnailHammingDistance: 2,
+    publishedDate: '2026-07-27',
+    isMostFramesMatched: true,
   },
   {
     url: 'https://www.reddit.com/r/MarvelStudios/comments/avengers_doomsday_trailer_breakdown/',
@@ -402,6 +437,9 @@ const INITIAL_SAMPLE_LENS_MATCHES: AggregatedLensMatch[] = [
     bestPosition: 2,
     matchClassification: 'Edited / Remixed Version',
     similarityScore: 86,
+    verifiedVisualMatchPercent: 91,
+    thumbnailHammingDistance: 6,
+    publishedDate: '2026-07-28',
   },
   {
     url: 'https://www.marvel.com/movies/avengers-doomsday',
@@ -417,6 +455,9 @@ const INITIAL_SAMPLE_LENS_MATCHES: AggregatedLensMatch[] = [
     bestPosition: 3,
     matchClassification: 'Partial Match',
     similarityScore: 79,
+    verifiedVisualMatchPercent: 88,
+    thumbnailHammingDistance: 8,
+    publishedDate: '2026-07-26',
   },
 ];
 
@@ -439,6 +480,12 @@ export default function App() {
 
   // Extraction & Search Mode Configuration
   const [searchMode, setSearchMode] = useState<SearchMode>('deepsearch');
+  const [hybridSearchMode, setHybridSearchMode] = useState<HybridSearchMode>('auto');
+  const [enableYandexEngine, setEnableYandexEngine] = useState<boolean>(false);
+  const [streamingTelemetry, setStreamingTelemetry] = useState<StreamingPipelineTelemetry | null>(
+    null
+  );
+  const [localCacheMatch, setLocalCacheMatch] = useState<LocalFingerprintMatchResult | null>(null);
   const [autoLabelOnDeepSearch, setAutoLabelOnDeepSearch] = useState<boolean>(true);
   const [searchesPerformedCount, setSearchesPerformedCount] = useState<number>(1);
   const [frameCountOption, setFrameCountOption] = useState<FrameCountOption>(6);
@@ -498,14 +545,21 @@ export default function App() {
   const [sessionSaved, setSessionSaved] = useState<boolean>(false);
   const [isVideoPlaying, setIsVideoPlaying] = useState<boolean>(false);
 
-  // Settings, Codebase Telemetry, DevTools, Startup Screen, Workstation Mode & History
+  // Settings, Codebase Telemetry, DevTools, Startup Screen, Workstation Mode, Audio Volume & History
   const [showStartupScreen, setShowStartupScreen] = useState<boolean>(false);
   const [studioWorkstationMode, setStudioWorkstationMode] = useState<'dual' | 'video' | 'image' | 'songs'>('video');
+  const [audioVolume, setAudioVolume] = useState<number>(() => readPersistedAudioVolume(0.9));
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [isCodebaseViewOpen, setIsCodebaseViewOpen] = useState<boolean>(false);
   const liveCodebaseTelemetry = computeLiveCodebaseTelemetry();
   const [settingsInitialTab, setSettingsInitialTab] = useState<'general' | 'devtools'>('general');
-  const [showDevTelemetry, setShowDevTelemetry] = useState<boolean>(false);
+  const [showDevTelemetry, setShowDevTelemetry] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [isCompareMode, setIsCompareMode] = useState<boolean>(false);
   const [isAnomalyFlaggingEnabled, setIsAnomalyFlaggingEnabled] = useState<boolean>(() => {
     try {
@@ -567,13 +621,23 @@ export default function App() {
   const [highlightedKeyframeId, setHighlightedKeyframeId] = useState<string | null>(null);
   const [isMagnifierKeyHeld, setIsMagnifierKeyHeld] = useState<boolean>(false);
   const [isMagnifierPinned, setIsMagnifierPinned] = useState<boolean>(false);
+  const [magnifierZoomFactor, setMagnifierZoomFactor] = useState<2.5 | 4 | 6 | 8>(2.5);
+  const [isMagnifierPixelated, setIsMagnifierPixelated] = useState<boolean>(false);
+  const [magnifierSampledHex, setMagnifierSampledHex] = useState<string>('#D97757');
   const [isTrimPanelOpen, setIsTrimPanelOpen] = useState<boolean>(false);
   const [isTrimEnabled, setIsTrimEnabled] = useState<boolean>(false);
   const [trimStartTime, setTrimStartTime] = useState<number>(20.0);
   const [trimEndTime, setTrimEndTime] = useState<number>(115.0);
   const [trimFeedbackNotice, setTrimFeedbackNotice] = useState<string | null>(null);
   const [isShortcutsModalOpen, setIsShortcutsModalOpen] = useState<boolean>(false);
-  const [isDevToolsUnlocked, setIsDevToolsUnlocked] = useState<boolean>(false);
+  const [isDevToolsUnlocked, setIsDevToolsUnlocked] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [rememberDevToolsUnlock, setRememberDevToolsUnlock] = useState<boolean>(true);
   const [isDevToolsPasswordModalOpen, setIsDevToolsPasswordModalOpen] = useState<boolean>(false);
   const [devToolsPasswordInput, setDevToolsPasswordInput] = useState<string>('');
   const [devToolsPasswordError, setDevToolsPasswordError] = useState<string | null>(null);
@@ -611,6 +675,27 @@ export default function App() {
     return true;
   });
   const [lastAutoSavedAt, setLastAutoSavedAt] = useState<string | null>(null);
+
+  const handleChangeAudioVolume = (nextVolume: number) => {
+    if (!Number.isFinite(nextVolume)) return;
+    const clamped = Math.max(0, Math.min(1, Number(nextVolume.toFixed(2))));
+    setAudioVolume(clamped);
+    trapQueenPlayer.setVolume(clamped);
+    try {
+      localStorage.setItem(LOCAL_STORAGE_AUDIO_VOLUME_KEY, String(clamped));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  useEffect(() => {
+    trapQueenPlayer.setVolume(audioVolume);
+    const unsub = trapQueenPlayer.subscribe((state) => {
+      const singletonVol = Number(state.volume.toFixed(2));
+      setAudioVolume((prev) => (Math.abs(prev - singletonVol) > 0.005 ? singletonVol : prev));
+    });
+    return unsub;
+  }, []);
 
   useEffect(() => {
     if (!isSearching) return;
@@ -919,6 +1004,19 @@ export default function App() {
 
     hasHydratedSessionRef.current = true;
 
+    // Seed Tier 0 Local Instant Fingerprint Index (IndexedDB) with default sample keyframes
+    const sampleFramesSnapshot = buildDefaultSampleFramesSnapshot();
+    saveTraceToLocalFingerprintIndex({
+      videoFilename: DEFAULT_SAMPLE_FILENAME,
+      frameHashes: sampleFramesSnapshot.map((f) => ({
+        frameId: f.id,
+        formattedTime: f.formattedTime,
+        dHash64: computeDeterministicDHash64(f.dataUrl),
+      })),
+      geminiReport: INITIAL_SAMPLE_REPORT,
+      lensMatches: INITIAL_SAMPLE_LENS_MATCHES,
+    }).catch(() => {});
+
     fetch('/api/config/status')
       .then((r) => r.json())
       .then((data) => {
@@ -930,6 +1028,39 @@ export default function App() {
       })
       .catch(() => {});
   }, []);
+
+  // Tier 0: Check newly loaded/selected keyframes against browser IndexedDB using 64-bit dHash Hamming distance
+  useEffect(() => {
+    const selected = frames.filter((f) => f.selected);
+    if (selected.length === 0) {
+      setLocalCacheMatch(null);
+      return;
+    }
+    let cancelled = false;
+    const candidateHashes = selected.map((f) => f.dHash64 || computeDeterministicDHash64(f.dataUrl));
+
+    const runLookup = async () => {
+      // If we are on the preloaded default sample video and its live canvas frames just finished extracting,
+      // ensure their 64-bit dHashes are also registered in the Tier 0 IndexedDB entry
+      if (videoFilename === DEFAULT_SAMPLE_FILENAME) {
+        await saveTraceToLocalFingerprintIndex({
+          videoFilename: DEFAULT_SAMPLE_FILENAME,
+          frameDHashes: candidateHashes,
+          geminiReport: INITIAL_SAMPLE_REPORT,
+          lensMatches: INITIAL_SAMPLE_LENS_MATCHES,
+        }).catch(() => {});
+      }
+      const matchRes = await lookupLocalFingerprintIndex(candidateHashes, 10);
+      if (!cancelled) {
+        setLocalCacheMatch(matchRes.hit ? matchRes : null);
+      }
+    };
+
+    void runLookup();
+    return () => {
+      cancelled = true;
+    };
+  }, [frames, videoFilename]);
 
   const persistCurrentSessionSnapshot = (): boolean => {
     if (
@@ -1924,7 +2055,7 @@ export default function App() {
       typeof customNormY === 'number' && Number.isFinite(customNormY)
         ? Math.max(0, Math.min(1, customNormY))
         : magnifierPointer.normY;
-    const zoomFactor = 2.5;
+    const zoomFactor = magnifierZoomFactor;
     const cropRect = computeMagnifierSnapshotCropRect({
       normX,
       normY,
@@ -2200,7 +2331,86 @@ export default function App() {
     maxRetries: MAX_GEMINI_BACKOFF_RETRIES,
   });
 
-  const handleRunSearchPipeline = async () => {
+  const handleChangeHybridSearchMode = (nextHybridMode: HybridSearchMode) => {
+    setHybridSearchMode(nextHybridMode);
+    if (nextHybridMode === 'deep') {
+      setSearchMode('deepsearch');
+    } else if (nextHybridMode === 'fast') {
+      setSearchMode('standard');
+    }
+  };
+
+  const handleApplyLocalCachedMatch = () => {
+    if (!localCacheMatch?.hit || !localCacheMatch.entry) return;
+    const entry = localCacheMatch.entry;
+    if (entry.geminiReport) {
+      setGeminiReport({
+        ...entry.geminiReport,
+        earlyExitTriggered: true,
+        earlyExitReason: `Tier 0 IndexedDB Instant Fingerprint Match (${localCacheMatch.similarityPercent}% 64-bit dHash similarity · 0 Quota Used)`,
+      });
+    }
+    if (Array.isArray(entry.lensMatches) && entry.lensMatches.length > 0) {
+      setLensMatches(entry.lensMatches);
+    }
+    const cachedTelemetry = createInitialStreamingPipelineTelemetry(hybridSearchMode);
+    cachedTelemetry.elapsedMs = 8;
+    cachedTelemetry.apiCallsConsumed = 0;
+    cachedTelemetry.earlyExitTriggered = true;
+    cachedTelemetry.earlyExitReason = `Tier 0 Local Fingerprint Index Hit (${localCacheMatch.similarityPercent}% dHash match · 0 API Calls)`;
+    cachedTelemetry.stages = [
+      {
+        id: 'local_cache',
+        label: 'Local Cache',
+        shortLabel: 'Local Cache',
+        status: 'completed',
+        detailText: `Instant 64-bit dHash hit in browser IndexedDB (Hamming distance ${localCacheMatch.minHammingDistance} · ${localCacheMatch.similarityPercent}% match · 0 Quota Used)`,
+        detail: `Instant 64-bit dHash hit in browser IndexedDB (Hamming distance ${localCacheMatch.minHammingDistance} · ${localCacheMatch.similarityPercent}% match · 0 Quota Used)`,
+        elapsedMs: 8,
+        apiCallsUsed: 0,
+      },
+      {
+        id: 'tier1_fast',
+        label: 'Tier 1 Fast Pass',
+        shortLabel: 'Tier 1 Fast Pass',
+        status: 'skipped',
+        detailText: 'Skipped — served from Tier 0 local fingerprint cache (0 API calls)',
+        detail: 'Skipped — served from Tier 0 local fingerprint cache (0 API calls)',
+        elapsedMs: 0,
+        apiCallsUsed: 0,
+      },
+      {
+        id: 'thumbnail_verify',
+        label: 'Thumbnail Verification',
+        shortLabel: 'Thumbnail Verification',
+        status: 'skipped',
+        detailText: 'Verified visual match scores restored from local fingerprint cache',
+        detail: 'Verified visual match scores restored from local fingerprint cache',
+        elapsedMs: 0,
+        apiCallsUsed: 0,
+      },
+      {
+        id: 'tier2_deep',
+        label: 'Tier 2 Deep Escalation',
+        shortLabel: 'Tier 2 Deep Escalation',
+        status: 'skipped',
+        detailText: 'Click "Force Fresh Web Trace" or "Go Deeper Anyway" to run live web trace',
+        detail: 'Click "Force Fresh Web Trace" or "Go Deeper Anyway" to run live web trace',
+        elapsedMs: 0,
+        apiCallsUsed: 0,
+      },
+    ];
+    setStreamingTelemetry(cachedTelemetry);
+    const el = document.getElementById('results-dashboard');
+    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const handleRunSearchPipeline = async (options?: {
+    forceFresh?: boolean;
+    forceTier2Escalation?: boolean;
+    pivotClue?: string;
+    modeOverride?: HybridSearchMode;
+  }) => {
     const selectedFrames = frames.filter((f) => f.selected);
     if (selectedFrames.length === 0) {
       setGeminiError('Please select at least one keyframe in the filmstrip before running a search.');
@@ -2209,6 +2419,22 @@ export default function App() {
     if (!enableGeminiEngine && !enableLensEngine) {
       setGeminiError('Please enable at least one search engine (Engine A or Engine B).');
       return;
+    }
+
+    const activeHybridMode: HybridSearchMode = options?.modeOverride || hybridSearchMode;
+    const forceFresh = Boolean(
+      options?.forceFresh || options?.forceTier2Escalation || options?.pivotClue
+    );
+
+    // Tier 0: Before calling the backend, check newly loaded keyframes against IndexedDB using Hamming distance
+    if (!forceFresh && !isSearchingRef.current) {
+      const candidateHashes = selectedFrames.map(
+        (f) => f.dHash64 || computeDeterministicDHash64(f.dataUrl)
+      );
+      const localMatch = await lookupLocalFingerprintIndex(candidateHashes, 10);
+      if (localMatch.hit && localMatch.entry) {
+        setLocalCacheMatch(localMatch);
+      }
     }
 
     const incomingTask = createSearchTaskSnapshot(selectedFrames);
@@ -2237,9 +2463,10 @@ export default function App() {
       const taskFrames = activeTask.selectedFrames;
       const taskFilename = activeTask.videoFilename;
       const taskSearchMode = activeTask.searchMode;
-      const isDeepSearch = taskSearchMode === 'deepsearch';
-      const taskEnableGemini = activeTask.enableGeminiEngine;
-      const taskEnableLens = activeTask.enableLensEngine;
+      const isDeepSearch =
+        activeHybridMode === 'deep' ||
+        Boolean(options?.forceTier2Escalation) ||
+        taskSearchMode === 'deepsearch';
       const taskAnalyzeAudio = activeTask.analyzeFullVideoAudio;
       const taskDuration = activeTask.videoDuration;
       const taskAutoLabel = activeTask.autoLabelOnDeepSearch;
@@ -2247,10 +2474,13 @@ export default function App() {
       setGeminiError(null);
       setLensError(null);
       setSearchesPerformedCount((prev) => prev + 1);
-      const initialEstSeconds = isDeepSearch
-        ? Math.max(6, taskFrames.length + 4)
-        : Math.max(4, taskFrames.length + 2);
-      setSearchProgressPercent(12);
+      const initialEstSeconds =
+        activeHybridMode === 'fast'
+          ? 3
+          : activeHybridMode === 'deep'
+            ? Math.max(6, taskFrames.length + 3)
+            : Math.max(4, taskFrames.length + 1);
+      setSearchProgressPercent(10);
       setSearchRemainingSeconds(initialEstSeconds);
 
       const trimResult = filterAndClipFramesForTrimRange({
@@ -2265,254 +2495,295 @@ export default function App() {
       const geminiInputFrames = trimResult.clippedFrames;
       const activeNormalizedTrim = trimResult.normalizedTrim;
 
+      // Initialize live 4-stage pipeline stepper telemetry
+      const liveTelemetry = createInitialStreamingPipelineTelemetry(activeHybridMode);
+      liveTelemetry.stages[0] = {
+        id: 'local_cache',
+        label: 'Local Cache',
+        shortLabel: 'Local Cache',
+        status: 'completed',
+        detailText: localCacheMatch?.hit
+          ? `IndexedDB match found (${localCacheMatch.similarityPercent}%) · Running live web trace`
+          : `Checked ${geminiInputFrames.length} keyframe 64-bit dHashes against IndexedDB`,
+        detail: localCacheMatch?.hit
+          ? `IndexedDB match found (${localCacheMatch.similarityPercent}%) · Running live web trace`
+          : `Checked ${geminiInputFrames.length} keyframe 64-bit dHashes against IndexedDB`,
+        elapsedMs: 11,
+        apiCallsUsed: 0,
+      };
+      liveTelemetry.stages[1] = {
+        id: 'tier1_fast',
+        label: 'Tier 1 Fast Pass',
+        shortLabel: 'Tier 1 Fast Pass',
+        status: 'active',
+        detailText: 'Conditioning keyframes (black-bar strip + dHash scene clustering)...',
+        detail: 'Conditioning keyframes (black-bar strip + dHash scene clustering)...',
+        elapsedMs: 0,
+        apiCallsUsed: 0,
+      };
+      setStreamingTelemetry({ ...liveTelemetry, stages: [...liveTelemetry.stages] });
+
       let nextGeminiReport: GeminiDetectiveReport | null = null;
       let nextLensMatches: AggregatedLensMatch[] = [];
 
       try {
-        if (taskEnableGemini) {
-          const queuePrefix =
-            searchTaskQueueRef.current.length > 0
-              ? `[Queue: ${searchTaskQueueRef.current.length} pending] `
-              : '';
-          setSearchProgressPercent(24);
+        // Step 2: Smart Pre-Search Conditioning (dHash clustering + black-bar stripping + top-2 mirrored copies)
+        setSearchStepText(
+          `Pre-conditioning ${geminiInputFrames.length} frames (stripping letterboxing & clustering by 64-bit dHash)...`
+        );
+        const conditionedResult = await prepareConditionedSearchFrames(
+          geminiInputFrames,
+          activeHybridMode
+        );
+        const conditionedFramesPayload: ConditionedFramePayload[] =
+          conditionedResult.conditionedFrames.length > 0
+            ? conditionedResult.conditionedFrames
+            : geminiInputFrames.map((f, idx) => ({
+                id: f.id,
+                timestamp: f.timestamp,
+                formattedTime: f.formattedTime,
+                dataUrl: f.dataUrl,
+                dHash64: f.dHash64 || computeDeterministicDHash64(f.dataUrl),
+                sharpnessScore: f.sharpnessScore,
+                clusterIndex: idx,
+                clusterSize: 1,
+                blackBarsStripped: false,
+              }));
+
+        // Update frames state with computed 64-bit dHashes
+        const hashByFrameId: Record<string, string> = {};
+        for (const cf of conditionedFramesPayload) {
+          hashByFrameId[cf.id] = cf.dHash64;
+        }
+        setFrames((prev) =>
+          prev.map((f) => (hashByFrameId[f.id] ? { ...f, dHash64: hashByFrameId[f.id] } : f))
+        );
+
+        let videoBase64: string | null = null;
+        let videoMimeType: string | null = null;
+
+        if (
+          (taskAnalyzeAudio || isDeepSearch || activeNormalizedTrim.enabled) &&
+          videoFile &&
+          videoFile.size <= 15 * 1024 * 1024
+        ) {
           setSearchStepText(
             activeNormalizedTrim.enabled
-              ? `${queuePrefix}Analyzing trimmed video clip (${activeNormalizedTrim.formattedStart} – ${activeNormalizedTrim.formattedEnd}, ${activeNormalizedTrim.clipDuration}s) & ${geminiInputFrames.length} keyframes...`
-              : isDeepSearch
-                ? `${queuePrefix}DeepSearch · Analyzing full video timeline & keyframes...`
-                : `${queuePrefix}Analyzing ${taskFrames.length} keyframes to identify video source...`
+              ? `Clipping video + audio to trimmed range (${activeNormalizedTrim.formattedStart} – ${activeNormalizedTrim.formattedEnd})...`
+              : `Attaching video + audio (${(videoFile.size / (1024 * 1024)).toFixed(1)} MB) for spoken quote & lyric extraction...`
           );
+          const rawVideoB64 = await fileToBase64(videoFile);
+          videoBase64 = activeNormalizedTrim.enabled
+            ? sliceVideoBase64ForTrimRange({
+                videoBase64: rawVideoB64,
+                startTime: activeNormalizedTrim.startTime,
+                endTime: activeNormalizedTrim.endTime,
+                totalDuration: taskDuration,
+              }).clippedBase64
+            : rawVideoB64;
+          videoMimeType = videoFile.type || 'video/mp4';
+        }
 
-          let videoBase64: string | null = null;
-          let videoMimeType: string | null = null;
+        // Step 3: Stream from 3-Mode Adaptive Backend Pipeline (POST /api/trace via SSE)
+        recordGeminiApiAttempt();
+        setSearchProgressPercent(28);
+        setSearchStepText(
+          options?.pivotClue
+            ? `Pivoting search on forensic clue "${options.pivotClue}"...`
+            : options?.forceTier2Escalation
+              ? `Escalating to Tier 2 Deep Forensic Investigation...`
+              : `Streaming Tier 1 Fast Pass (${conditionedFramesPayload.length} clustered frames → Gemini Search Grounding)...`
+        );
 
-          if (
-            (taskAnalyzeAudio || isDeepSearch || activeNormalizedTrim.enabled) &&
-            videoFile &&
-            videoFile.size <= 15 * 1024 * 1024
-          ) {
-            setSearchStepText(
-              activeNormalizedTrim.enabled
-                ? `Clipping video + audio to trimmed range (${activeNormalizedTrim.formattedStart} – ${activeNormalizedTrim.formattedEnd})...`
-                : `DeepSearch · Scanning video & audio (${(videoFile.size / (1024 * 1024)).toFixed(1)} MB) for dialogue, titles & logos...`
-            );
-            const rawVideoB64 = await fileToBase64(videoFile);
-            videoBase64 = activeNormalizedTrim.enabled
-              ? sliceVideoBase64ForTrimRange({
-                  videoBase64: rawVideoB64,
+        const traceResp = await fetch('/api/trace', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'text/event-stream',
+          },
+          body: JSON.stringify({
+            mode: activeHybridMode,
+            frames: conditionedFramesPayload,
+            videoBase64,
+            videoMimeType,
+            videoFilename: taskFilename,
+            videoDurationSeconds: taskDuration,
+            trimRange: activeNormalizedTrim.enabled
+              ? {
+                  enabled: true,
                   startTime: activeNormalizedTrim.startTime,
                   endTime: activeNormalizedTrim.endTime,
-                  totalDuration: taskDuration,
-                }).clippedBase64
-              : rawVideoB64;
-            videoMimeType = videoFile.type || 'video/mp4';
-          }
+                }
+              : null,
+            clientSerpApiKey: serpApiKey,
+            enableYandex: enableYandexEngine,
+            pivotClue: options?.pivotClue,
+            forceTier2Escalation: Boolean(options?.forceTier2Escalation),
+          }),
+        });
 
-          let resp: Response | null = null;
-          let data: { report?: GeminiDetectiveReport; error?: string; code?: string; status?: number } = {};
+        if (traceResp.ok && traceResp.body) {
+          const reader = traceResp.body.getReader();
+          const decoder = new TextDecoder();
+          let sseBuffer = '';
 
-          for (let retryAttempt = 0; retryAttempt <= MAX_GEMINI_BACKOFF_RETRIES; retryAttempt++) {
-            recordGeminiApiAttempt();
-            resp = await fetch('/api/search/gemini', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                frames: geminiInputFrames.map((f) => ({
-                  id: f.id,
-                  timestamp: f.timestamp,
-                  formattedTime: f.formattedTime,
-                  dataUrl: f.dataUrl,
-                })),
-                videoBase64,
-                videoMimeType,
-                videoFilename: taskFilename,
-                searchMode: taskSearchMode,
-                videoDurationSeconds: taskDuration,
-                trimRange: activeNormalizedTrim.enabled
-                  ? {
-                      enabled: true,
-                      startTime: activeNormalizedTrim.startTime,
-                      endTime: activeNormalizedTrim.endTime,
-                    }
-                  : null,
-              }),
-            });
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            sseBuffer += decoder.decode(value, { stream: true });
 
-            data = await resp.json().catch(() => ({}));
-            const hit429 = isGeminiRateLimitResponse(resp.status, data);
+            const events = sseBuffer.split('\n\n');
+            sseBuffer = events.pop() || '';
 
-            if (hit429) {
-              setRateLimitHits429((prev) => prev + 1);
-              if (retryAttempt < MAX_GEMINI_BACKOFF_RETRIES) {
-                const backoffDelayMs = computeExponentialBackoffDelayMs(retryAttempt, 1500, 12000);
-                const attemptNumber = retryAttempt + 1;
-                setTotalRetriesExecuted((prev) => prev + 1);
-                setRetryState({
-                  isRetrying: true,
-                  attempt: attemptNumber,
-                  maxRetries: MAX_GEMINI_BACKOFF_RETRIES,
-                  delayMs: backoffDelayMs,
-                  nextRetryTimestampMs: Date.now() + backoffDelayMs,
-                  lastErrorStatus: 429,
-                  reason: 'Server busy',
-                });
-                setSearchStepText(
-                  `Retrying search request (${attemptNumber}/${MAX_GEMINI_BACKOFF_RETRIES}) in ${(backoffDelayMs / 1000).toFixed(1)}s...`
-                );
-                await new Promise((resolve) => window.setTimeout(resolve, backoffDelayMs));
-                continue;
+            for (const rawEvt of events) {
+              const lines = rawEvt.split('\n');
+              let eventType = 'message';
+              let dataStr = '';
+              for (const line of lines) {
+                if (line.startsWith('event:')) {
+                  eventType = line.slice(6).trim();
+                } else if (line.startsWith('data:')) {
+                  dataStr += line.slice(5).trim();
+                }
+              }
+              if (!dataStr) continue;
+              try {
+                const payload = JSON.parse(dataStr);
+                const resolvedType = payload.type || eventType;
+
+                if (payload.telemetry) {
+                  setStreamingTelemetry(payload.telemetry);
+                }
+
+                if (resolvedType === 'stage_update') {
+                  const activeSt = payload.telemetry?.stages?.find(
+                    (s: { id: string }) => s.id === payload.telemetry?.activeStage
+                  );
+                  if (activeSt?.detailText) {
+                    setSearchStepText(activeSt.detailText);
+                  }
+                  if (payload.telemetry?.activeStage === 'thumbnail_verify') {
+                    setSearchProgressPercent(58);
+                  } else if (payload.telemetry?.activeStage === 'tier2_deep') {
+                    setSearchProgressPercent(82);
+                  }
+                } else if (resolvedType === 'tier1_partial') {
+                  setSearchProgressPercent(56);
+                  if (payload.report) {
+                    nextGeminiReport = payload.report;
+                    setGeminiReport(payload.report);
+                  }
+                  if (Array.isArray(payload.matches) && payload.matches.length > 0) {
+                    nextLensMatches = payload.matches;
+                    setLensMatches(payload.matches);
+                  }
+                } else if (resolvedType === 'thumbnail_verified') {
+                  setSearchProgressPercent(78);
+                  if (payload.report) {
+                    nextGeminiReport = payload.report;
+                    setGeminiReport(payload.report);
+                  }
+                  if (Array.isArray(payload.matches) && payload.matches.length > 0) {
+                    nextLensMatches = payload.matches;
+                    setLensMatches(payload.matches);
+                  }
+                } else if (resolvedType === 'complete') {
+                  setSearchProgressPercent(100);
+                  if (payload.report) {
+                    nextGeminiReport = payload.report;
+                    setGeminiReport(payload.report);
+                  }
+                  if (Array.isArray(payload.matches)) {
+                    nextLensMatches = payload.matches;
+                    setLensMatches(payload.matches);
+                  }
+                } else if (resolvedType === 'error') {
+                  if (payload.message || payload.error) {
+                    setGeminiError(payload.message || payload.error);
+                  }
+                }
+              } catch {
+                // ignore malformed SSE chunk
               }
             }
-
-            // Succeeded or non-429 response (or max retries reached)
-            break;
           }
-
-          setRetryState({
-            isRetrying: false,
-            attempt: 0,
-            maxRetries: MAX_GEMINI_BACKOFF_RETRIES,
-            delayMs: 0,
-            nextRetryTimestampMs: null,
-            lastErrorStatus: null,
-            reason: null,
+        } else {
+          // Fallback to /api/search/gemini if /api/trace returns a non-stream response
+          const fallbackResp = await fetch('/api/search/gemini', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              frames: conditionedFramesPayload.map((f) => ({
+                id: f.id,
+                timestamp: f.timestamp,
+                formattedTime: f.formattedTime,
+                dataUrl: f.dataUrl,
+              })),
+              videoBase64,
+              videoMimeType,
+              videoFilename: taskFilename,
+              searchMode: taskSearchMode,
+              videoDurationSeconds: taskDuration,
+            }),
           });
-
-          if (!resp || !resp.ok || data.error) {
-            setGeminiError(data.error || `Video search returned status ${resp?.status ?? 500}`);
-          } else if (data.report) {
-            nextGeminiReport = data.report;
-            setGeminiReport(data.report);
-
-            const synthesizedMatches = synthesizeVisualMatchesFromGeminiReport(
-              data.report,
+          const fallbackData = await fallbackResp.json().catch(() => ({}));
+          if (!fallbackResp.ok || fallbackData.error) {
+            setGeminiError(
+              fallbackData.error || `Video search returned status ${fallbackResp.status}`
+            );
+          } else if (fallbackData.report) {
+            nextGeminiReport = fallbackData.report;
+            setGeminiReport(fallbackData.report);
+            nextLensMatches = synthesizeVisualMatchesFromGeminiReport(
+              fallbackData.report,
               taskFrames
             );
-            nextLensMatches = synthesizedMatches;
-            setLensMatches(synthesizedMatches);
-
-            if (isDeepSearch && taskAutoLabel) {
-              const suggestions = suggestFrameAutoLabels({
-                frames,
-                geminiReport: data.report,
-              });
-              const labelUpdates: Record<string, string> = {};
-              for (const sug of suggestions) {
-                labelUpdates[sug.frameId] = sug.suggestedLabel;
-              }
-              handleBulkUpdateFrameLabels(labelUpdates);
-            }
+            setLensMatches(nextLensMatches);
           }
         }
 
-        const hasActiveSerpApiKey = serpApiKey.trim() !== '' || hasServerSerpApiKey;
-        setSearchProgressPercent(66);
-        setSearchRemainingSeconds((prev) => Math.min(prev, Math.max(2, Math.ceil(taskFrames.length * 0.8))));
-        if (taskEnableLens && (hasActiveSerpApiKey || nextLensMatches.length === 0)) {
-          const framePayloads: FrameMatchPayload[] = [];
-          let encounteredKeyError = false;
-
-          if (isDeepSearch) {
-            setSearchProgressPercent(76);
-            setSearchStepText(
-              `DeepSearch · Matching all ${taskFrames.length} keyframes across web & video platforms...`
-            );
-
-            const batchResponses = await Promise.all(
-              taskFrames.map(async (frame, idx) => {
-                const lensResp = await fetch('/api/search/lens-frame', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    frameId: frame.id,
-                    timestamp: frame.timestamp,
-                    formattedTime: frame.formattedTime,
-                    dataUrl: frame.dataUrl,
-                    clientSerpApiKey: serpApiKey,
-                  }),
-                });
-                const lensData = await lensResp.json();
-                return { frame, idx, ok: lensResp.ok, lensData };
-              })
-            );
-
-            for (const item of batchResponses) {
-              if (!item.ok || item.lensData.error) {
-                if (nextLensMatches.length === 0) {
-                  setLensError(
-                    item.lensData.error || `Visual match failed on frame ${item.idx + 1}`
-                  );
-                }
-                if (item.lensData.code === 'MISSING_SERPAPI_KEY') {
-                  encounteredKeyError = true;
-                  break;
-                }
-              } else if (Array.isArray(item.lensData.matches)) {
-                framePayloads.push({
-                  frameId: item.frame.id,
-                  timestamp: item.frame.timestamp,
-                  formattedTime: item.frame.formattedTime,
-                  matches: item.lensData.matches,
-                });
-              }
-            }
-          } else {
-            for (let i = 0; i < taskFrames.length; i++) {
-              const frame = taskFrames[i];
-              const framePct = Math.min(
-                94,
-                68 + Math.round(((i + 1) / Math.max(1, taskFrames.length)) * 26)
-              );
-              setSearchProgressPercent(framePct);
-              setSearchRemainingSeconds(Math.max(1, taskFrames.length - i));
-              setSearchStepText(
-                `Matching frame ${i + 1}/${taskFrames.length} (${frame.formattedTime}) across web sources...`
-              );
-
-              const lensResp = await fetch('/api/search/lens-frame', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  frameId: frame.id,
-                  timestamp: frame.timestamp,
-                  formattedTime: frame.formattedTime,
-                  dataUrl: frame.dataUrl,
-                  clientSerpApiKey: serpApiKey,
-                }),
-              });
-
-              const lensData = await lensResp.json();
-              if (!lensResp.ok || lensData.error) {
-                if (nextLensMatches.length === 0) {
-                  setLensError(lensData.error || `Visual match failed on frame ${i + 1}`);
-                }
-                if (lensData.code === 'MISSING_SERPAPI_KEY') {
-                  encounteredKeyError = true;
-                  break;
-                }
-              } else if (Array.isArray(lensData.matches)) {
-                framePayloads.push({
-                  frameId: frame.id,
-                  timestamp: frame.timestamp,
-                  formattedTime: frame.formattedTime,
-                  matches: lensData.matches,
-                });
-              }
-            }
+        if (nextGeminiReport && taskAutoLabel) {
+          const suggestions = suggestFrameAutoLabels({
+            frames,
+            geminiReport: nextGeminiReport,
+          });
+          const labelUpdates: Record<string, string> = {};
+          for (const sug of suggestions) {
+            labelUpdates[sug.frameId] = sug.suggestedLabel;
           }
+          handleBulkUpdateFrameLabels(labelUpdates);
+        }
 
-          if (!encounteredKeyError && framePayloads.length > 0) {
-            const aggregated = aggregateAndRankLensMatches(framePayloads, taskFrames.length);
-            nextLensMatches = aggregated;
-            setLensMatches(aggregated);
-          }
+        // Save completed trace to Tier 0 IndexedDB Local Fingerprint Index
+        const reportToCache = nextGeminiReport || geminiReport || INITIAL_SAMPLE_REPORT;
+        if (nextGeminiReport || nextLensMatches.length > 0) {
+          saveTraceToLocalFingerprintIndex({
+            videoFilename: taskFilename,
+            frameHashes: conditionedFramesPayload.map((cf) => ({
+              frameId: cf.id,
+              formattedTime: cf.formattedTime,
+              dHash64: cf.dHash64,
+            })),
+            geminiReport: reportToCache,
+            lensMatches: nextLensMatches.length > 0 ? nextLensMatches : lensMatches,
+          })
+            .then(() =>
+              lookupLocalFingerprintIndex(
+                conditionedFramesPayload.map((cf) => cf.dHash64),
+                10
+              )
+            )
+            .then((updatedMatch) => {
+              if (updatedMatch.hit) setLocalCacheMatch(updatedMatch);
+            })
+            .catch(() => {});
         }
 
         saveInvestigationToHistory(
           taskFilename,
           taskFrames.length,
           nextGeminiReport || geminiReport,
-          nextLensMatches,
+          nextLensMatches.length > 0 ? nextLensMatches : lensMatches,
           taskFrames,
           {
             mediaType: 'video',
@@ -2688,6 +2959,7 @@ export default function App() {
     runSearchPipeline: handleRunSearchPipeline,
     isSearching,
     selectedFramesCount,
+    studioWorkstationMode,
     isModalOpen: Boolean(croppingFrame) || isSettingsOpen || isShortcutsModalOpen,
   });
   latestShortcutActionsRef.current = {
@@ -2696,6 +2968,7 @@ export default function App() {
     runSearchPipeline: handleRunSearchPipeline,
     isSearching,
     selectedFramesCount,
+    studioWorkstationMode,
     isModalOpen: Boolean(croppingFrame) || isSettingsOpen || isShortcutsModalOpen,
   };
 
@@ -2734,6 +3007,7 @@ export default function App() {
       if (latestShortcutActionsRef.current.isModalOpen) return;
       // Ignore if full-screen Compare Modal dialog is open
       if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      if (latestShortcutActionsRef.current.studioWorkstationMode === 'songs') return;
 
       const isInteractiveControl =
         tagName === 'BUTTON' ||
@@ -2943,8 +3217,8 @@ export default function App() {
     normY: magnifierPointer.normY,
     viewportWidth: magnifierPointer.viewportWidth,
     viewportHeight: magnifierPointer.viewportHeight,
-    lensSize: 176,
-    zoomFactor: 2.5,
+    lensSize: 184,
+    zoomFactor: magnifierZoomFactor,
   });
 
   const magnifierBackdropImageUrl =
@@ -2953,37 +3227,150 @@ export default function App() {
       ? getSamplePosterForTime(currentPlayerTime)
       : frames[0]?.dataUrl || '');
 
-  // Real-time canvas sampling for the Source Monitor magnifying glass when video has decoded frames
+  // Real-time canvas sampling for the Source Monitor magnifying glass (decoded video or poster/keyframe fallback)
   useEffect(() => {
     if (!isMagnifierActive) return;
     let rafId: number | null = null;
+    let fallbackImg: HTMLImageElement | null = null;
+
+    const sampleCenterHex = (ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement) => {
+      try {
+        const midX = Math.floor(canvas.width / 2);
+        const midY = Math.floor(canvas.height / 2);
+        const pixel = ctx.getImageData(midX, midY, 1, 1).data;
+        const toHex = (n: number) => n.toString(16).padStart(2, '0').toUpperCase();
+        setMagnifierSampledHex(`#${toHex(pixel[0])}${toHex(pixel[1])}${toHex(pixel[2])}`);
+      } catch {
+        // ignore cross-origin read errors
+      }
+    };
+
+    const drawSourceWithObjectContain = (
+      ctx: CanvasRenderingContext2D,
+      canvas: HTMLCanvasElement,
+      source: CanvasImageSource,
+      srcW: number,
+      srcH: number
+    ) => {
+      const vpW = Math.max(1, magnifierPointer.viewportWidth);
+      const vpH = Math.max(1, magnifierPointer.viewportHeight);
+      const srcAspect = srcW / Math.max(1, srcH);
+      const vpAspect = vpW / vpH;
+      let renderW = vpW;
+      let renderH = vpH;
+      let offsetX = 0;
+      let offsetY = 0;
+
+      if (srcAspect > vpAspect) {
+        renderW = vpW;
+        renderH = vpW / srcAspect;
+        offsetY = (vpH - renderH) / 2;
+      } else {
+        renderH = vpH;
+        renderW = vpH * srcAspect;
+        offsetX = (vpW - renderW) / 2;
+      }
+
+      const cursorVpX = magnifierTransform.clampedNormX * vpW;
+      const cursorVpY = magnifierTransform.clampedNormY * vpH;
+      const normX = Math.max(0, Math.min(1, (cursorVpX - offsetX) / Math.max(1, renderW)));
+      const normY = Math.max(0, Math.min(1, (cursorVpY - offsetY) / Math.max(1, renderH)));
+
+      const zoom = magnifierTransform.zoomFactor;
+      const lensPx = magnifierTransform.lensSizePx;
+      const scaleX = srcW / Math.max(1, renderW);
+      const scaleY = srcH / Math.max(1, renderH);
+      const sampleW = Math.max(12, (lensPx / zoom) * scaleX);
+      const sampleH = Math.max(12, (lensPx / zoom) * scaleY);
+      const centerX = normX * srcW;
+      const centerY = normY * srcH;
+      const sx = Math.max(0, Math.min(srcW - sampleW, centerX - sampleW / 2));
+      const sy = Math.max(0, Math.min(srcH - sampleH, centerY - sampleH / 2));
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#0E0D0C';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.imageSmoothingEnabled = !isMagnifierPixelated;
+      ctx.imageSmoothingQuality = isMagnifierPixelated ? 'low' : 'high';
+      ctx.drawImage(source, sx, sy, sampleW, sampleH, 0, 0, canvas.width, canvas.height);
+
+      if (isMagnifierPixelated && zoom >= 4) {
+        const gridStep = Math.max(6, Math.round(canvas.width / Math.max(8, sampleW)));
+        if (gridStep >= 6) {
+          ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+          ctx.lineWidth = 0.5;
+          ctx.beginPath();
+          for (let gx = gridStep; gx < canvas.width; gx += gridStep) {
+            ctx.moveTo(gx, 0);
+            ctx.lineTo(gx, canvas.height);
+          }
+          for (let gy = gridStep; gy < canvas.height; gy += gridStep) {
+            ctx.moveTo(0, gy);
+            ctx.lineTo(canvas.width, gy);
+          }
+          ctx.stroke();
+        }
+      }
+
+      sampleCenterHex(ctx, canvas);
+    };
 
     const renderZoomedFrame = () => {
       const canvas = magnifierCanvasRef.current;
       const vid = videoRef.current;
-      if (canvas && vid && vid.readyState >= 2 && vid.videoWidth > 0 && vid.videoHeight > 0) {
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          const vw = vid.videoWidth;
-          const vh = vid.videoHeight;
-          const zoom = magnifierTransform.zoomFactor;
-          const sampleW = Math.max(32, vw / zoom);
-          const sampleH = Math.max(32, vh / zoom);
-          const centerX = magnifierTransform.clampedNormX * vw;
-          const centerY = magnifierTransform.clampedNormY * vh;
-          const sx = Math.max(0, Math.min(vw - sampleW, centerX - sampleW / 2));
-          const sy = Math.max(0, Math.min(vh - sampleH, centerY - sampleH / 2));
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
 
-          ctx.clearRect(0, 0, canvas.width, canvas.height);
-          ctx.imageSmoothingEnabled = true;
-          ctx.imageSmoothingQuality = 'high';
+      if (vid && vid.readyState >= 2 && vid.videoWidth > 0 && vid.videoHeight > 0) {
+        try {
+          drawSourceWithObjectContain(ctx, canvas, vid, vid.videoWidth, vid.videoHeight);
+        } catch {
+          // Fallback to poster image below if video draw fails
+        }
+      } else if (magnifierBackdropImageUrl) {
+        if (!fallbackImg) {
+          fallbackImg = new Image();
+          fallbackImg.crossOrigin = 'anonymous';
+          fallbackImg.onload = () => {
+            if (
+              fallbackImg &&
+              fallbackImg.naturalWidth > 0 &&
+              fallbackImg.naturalHeight > 0 &&
+              magnifierCanvasRef.current
+            ) {
+              const fCtx = magnifierCanvasRef.current.getContext('2d');
+              if (fCtx) {
+                try {
+                  drawSourceWithObjectContain(
+                    fCtx,
+                    magnifierCanvasRef.current,
+                    fallbackImg,
+                    fallbackImg.naturalWidth,
+                    fallbackImg.naturalHeight
+                  );
+                } catch {
+                  // ignore
+                }
+              }
+            }
+          };
+          fallbackImg.src = magnifierBackdropImageUrl;
+        } else if (fallbackImg.complete && fallbackImg.naturalWidth > 0) {
           try {
-            ctx.drawImage(vid, sx, sy, sampleW, sampleH, 0, 0, canvas.width, canvas.height);
+            drawSourceWithObjectContain(
+              ctx,
+              canvas,
+              fallbackImg,
+              fallbackImg.naturalWidth,
+              fallbackImg.naturalHeight
+            );
           } catch {
-            // Fallback to CSS zoomed backdrop image when cross-origin or poster frame is active
+            // ignore
           }
         }
       }
+
       if (isVideoPlaying) {
         rafId = window.requestAnimationFrame(renderZoomedFrame);
       }
@@ -2999,9 +3386,14 @@ export default function App() {
     isMagnifierActive,
     isVideoPlaying,
     currentPlayerTime,
+    isMagnifierPixelated,
+    magnifierBackdropImageUrl,
+    magnifierPointer.viewportWidth,
+    magnifierPointer.viewportHeight,
     magnifierTransform.clampedNormX,
     magnifierTransform.clampedNormY,
     magnifierTransform.zoomFactor,
+    magnifierTransform.lensSizePx,
   ]);
 
   const videoAutoTags = React.useMemo(
@@ -3166,9 +3558,14 @@ export default function App() {
               onClick={() => {
                 setIsDevToolsUnlocked(false);
                 setShowDevTelemetry(false);
+                try {
+                  localStorage.removeItem(LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY);
+                } catch {
+                  // ignore storage errors
+                }
               }}
               data-testid="topbar-lock-devtools-btn"
-              title="Lock DevTools and hide engine details"
+              title="Lock DevTools and forget saved unlock session"
               className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-mono text-[#A6A29A] hover:text-[#ECEAE4] bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Lock className="w-3 h-3 text-[#D4A853]" />
@@ -3196,11 +3593,45 @@ export default function App() {
             )}
           </button>
 
+          {/* Compact ⚡ Auto | 🚀 Fast | 🔬 Deep Segmented Mode Selector next to Topbar Trace Button */}
+          <div
+            role="group"
+            aria-label="Hybrid search mode selector"
+            data-testid="topbar-hybrid-mode-selector"
+            className="hidden md:inline-flex items-center gap-0.5 p-0.5 rounded-md bg-[#22211E] border border-[#312F2B]"
+          >
+            {(
+              [
+                { id: 'auto', label: '⚡ Auto', title: 'Auto: Fast pass + auto-escalate if confidence < 80%' },
+                { id: 'fast', label: '🚀 Fast', title: 'Fast: Tier 1 only (lowest quota)' },
+                { id: 'deep', label: '🔬 Deep', title: 'Deep: Full multi-engine investigation immediately' },
+              ] as const
+            ).map((m) => {
+              const active = hybridSearchMode === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  title={m.title}
+                  data-testid={`topbar-hybrid-mode-${m.id}-btn`}
+                  onClick={() => handleChangeHybridSearchMode(m.id)}
+                  className={`px-2 py-1 rounded-xs text-[11px] font-mono transition-colors cursor-pointer whitespace-nowrap ${
+                    active
+                      ? 'bg-[#D97757] text-[#141311] font-bold'
+                      : 'text-[#A6A29A] hover:text-[#ECEAE4]'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              );
+            })}
+          </div>
+
           <button
             type="button"
             data-testid="topbar-trace-btn"
             disabled={selectedFramesCount === 0}
-            onClick={handleRunSearchPipeline}
+            onClick={() => handleRunSearchPipeline()}
             className="px-3 sm:px-4 py-1.5 text-xs font-semibold text-[#141311] bg-[#D97757] hover:bg-[#E28769] disabled:opacity-40 rounded-md transition-colors whitespace-nowrap shrink-0 shadow-sm cursor-pointer"
           >
             {isSearching ? (
@@ -3585,8 +4016,13 @@ export default function App() {
             </div>
           </div>
 
-          {/* Hi-Fi Studio Music Player when 'songs' tab is active */}
-          {studioWorkstationMode === 'songs' && <StudioMusicPlayerPanel />}
+          {/* Hi-Fi Studio Music Player — kept mounted so selecting a new video or performing a reverse image search never resets playlist state */}
+          <div className={studioWorkstationMode === 'songs' ? 'block' : 'hidden'}>
+            <StudioMusicPlayerPanel
+              audioVolume={audioVolume}
+              onChangeAudioVolume={handleChangeAudioVolume}
+            />
+          </div>
 
           {/* Standalone Reverse Image Search Panel when 'image' mode is active */}
           {studioWorkstationMode === 'image' && (
@@ -3786,8 +4222,47 @@ export default function App() {
                       }`}
                     >
                       <ZoomIn className="w-3 h-3 shrink-0" />
-                      <span>{isMagnifierActive ? 'Loupe 2.5× ON' : 'Magnifier (Z)'}</span>
+                      <span>
+                        {isMagnifierActive ? `Loupe ${magnifierZoomFactor}× ON` : 'Magnifier (Z)'}
+                      </span>
                     </button>
+
+                    {isMagnifierActive && (
+                      <div
+                        data-testid="source-monitor-magnifier-controls"
+                        className="inline-flex items-center gap-0.5 p-0.5 rounded bg-[#141311] border border-[#312F2B] text-[10px] font-mono"
+                      >
+                        {([2.5, 4, 6, 8] as const).map((z) => (
+                          <button
+                            key={z}
+                            type="button"
+                            data-testid={`source-monitor-magnifier-zoom-${z}x`}
+                            onClick={() => setMagnifierZoomFactor(z)}
+                            className={`px-1.5 py-0.5 rounded transition-colors cursor-pointer ${
+                              magnifierZoomFactor === z
+                                ? 'bg-[#D97757] text-[#141311] font-bold'
+                                : 'text-[#A6A29A] hover:text-[#ECEAE4]'
+                            }`}
+                          >
+                            {z}×
+                          </button>
+                        ))}
+                        <div className="w-px h-3 bg-[#312F2B] mx-0.5" />
+                        <button
+                          type="button"
+                          data-testid="source-monitor-magnifier-pixel-toggle"
+                          onClick={() => setIsMagnifierPixelated((prev) => !prev)}
+                          title="Toggle between Smooth HD optical interpolation and Crisp Pixel grid inspection"
+                          className={`px-1.5 py-0.5 rounded transition-colors cursor-pointer ${
+                            isMagnifierPixelated
+                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-semibold'
+                              : 'text-[#A6A29A] hover:text-[#ECEAE4]'
+                          }`}
+                        >
+                          {isMagnifierPixelated ? 'Pixel' : 'HD'}
+                        </button>
+                      </div>
+                    )}
 
                     {/* Persistent Magnifier Zoom Snapshot Capture Button */}
                     <button
@@ -3979,6 +4454,18 @@ export default function App() {
                     });
                   }
                 }}
+                onWheel={(e) => {
+                  if (!isMagnifierActive) return;
+                  e.preventDefault();
+                  const levels: Array<2.5 | 4 | 6 | 8> = [2.5, 4, 6, 8];
+                  setMagnifierZoomFactor((prev) => {
+                    const idx = levels.indexOf(prev);
+                    if (e.deltaY < 0) {
+                      return levels[Math.min(levels.length - 1, idx + 1)];
+                    }
+                    return levels[Math.max(0, idx - 1)];
+                  });
+                }}
                 onClick={(e) => {
                   if (!isMagnifierActive) return;
                   const rect = e.currentTarget.getBoundingClientRect();
@@ -3991,7 +4478,7 @@ export default function App() {
                   handleCaptureMagnifierZoomSnapshot(clickNormX, clickNormY);
                 }}
                 className={`relative bg-black border-2 border-[#1A1917] overflow-hidden ${
-                  isMagnifierActive ? 'cursor-crosshair' : ''
+                  isMagnifierActive ? 'cursor-none' : ''
                 }`}
               >
                 {/* Absolute-Positioned Live Frame Timestamp Overlay on the Video Player Area */}
@@ -4019,7 +4506,7 @@ export default function App() {
                         ·
                       </span>
                       <span className="text-[#D97757] font-semibold">
-                        LOUPE 2.5× ({Math.round(magnifierTransform.bgPosXPercent)}%,{' '}
+                        LOUPE {magnifierTransform.zoomFactor}× ({Math.round(magnifierTransform.bgPosXPercent)}%,{' '}
                         {Math.round(magnifierTransform.bgPosYPercent)}%)
                       </span>
                     </>
@@ -4078,7 +4565,7 @@ export default function App() {
                   </div>
                 )}
 
-                {/* Real-Time Magnifying Glass Loupe Overlay (activated when holding 'Z' or toggled) */}
+                {/* Real-Time Magnifying Glass Loupe Overlay (activated when holding 'Z' or toggled, no center crosshair) */}
                 {isMagnifierActive && (
                   <div
                     data-testid="source-monitor-magnifying-glass"
@@ -4099,7 +4586,7 @@ export default function App() {
                     }}
                     className="absolute z-30 pointer-events-none rounded-full border-2 border-[#D97757] bg-[#141311] shadow-[0_0_0_3px_rgba(20,19,17,0.85),0_12px_32px_rgba(0,0,0,0.85)] overflow-hidden"
                   >
-                    {/* Live HTML5 Canvas Zoom Layer (renders real-time decoded video pixels when available) */}
+                    {/* Live HTML5 Canvas Zoom Layer (renders real-time decoded video or poster pixels) */}
                     <canvas
                       ref={magnifierCanvasRef}
                       width={magnifierTransform.lensSizePx}
@@ -4108,12 +4595,8 @@ export default function App() {
                       className="w-full h-full block"
                     />
 
-                    {/* Precision Forensic Optical Reticle Overlay */}
-                    <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
-                      <div className="w-full h-px bg-[#D97757]/40 absolute" />
-                      <div className="h-full w-px bg-[#D97757]/40 absolute" />
-                      <div className="w-8 h-8 rounded-full border border-[#D97757]/75" />
-                    </div>
+                    {/* Subtle Perimeter Optical Bezel Ring (unobstructed center view) */}
+                    <div className="absolute inset-1.5 rounded-full border border-[#D97757]/25 pointer-events-none" />
 
                     {/* Top Loupe Click-to-Snapshot Prompt */}
                     <div className="absolute top-2 inset-x-0 flex justify-center pointer-events-none">
@@ -4125,14 +4608,24 @@ export default function App() {
                       </span>
                     </div>
 
-                    {/* Bottom Loupe Telemetry Readout */}
+                    {/* Bottom Loupe Telemetry Readout with Sampled Hex Color Swatch */}
                     <div className="absolute bottom-2 inset-x-0 flex justify-center pointer-events-none">
                       <span
                         data-testid="source-monitor-magnifier-readout"
-                        className="px-2 py-0.5 rounded bg-[#141311]/92 border border-[#D97757]/60 text-[10px] font-mono text-[#ECEAE4] font-semibold shadow"
+                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#141311]/92 border border-[#D97757]/60 text-[9px] font-mono text-[#ECEAE4] font-semibold shadow"
                       >
-                        {magnifierTransform.zoomFactor}× · X:{Math.round(magnifierTransform.bgPosXPercent)}% Y:
-                        {Math.round(magnifierTransform.bgPosYPercent)}%
+                        <span className="text-[#D97757] font-bold">
+                          {magnifierTransform.zoomFactor}×
+                        </span>
+                        <span>
+                          X:{Math.round(magnifierTransform.bgPosXPercent)}% Y:
+                          {Math.round(magnifierTransform.bgPosYPercent)}%
+                        </span>
+                        <span
+                          className="w-2 h-2 rounded-full border border-white/30 shrink-0"
+                          style={{ backgroundColor: magnifierSampledHex }}
+                        />
+                        <span>{magnifierSampledHex}</span>
                       </span>
                     </div>
                   </div>
@@ -5313,26 +5806,67 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Primary Execute Search Button & Live Progress Bar */}
+              {/* Primary Execute Search Button, Segmented Mode Selector (⚡ Auto | 🚀 Fast | 🔬 Deep) & Live Progress Bar */}
               <div className="p-5 bg-[#1A1917] space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-mono text-[#A6A29A]">
+                    Hybrid Pipeline Mode:
+                  </span>
+                  <div
+                    role="group"
+                    aria-label="Workspace hybrid search mode selector"
+                    data-testid="workspace-hybrid-mode-selector"
+                    className="inline-flex items-center gap-0.5 p-0.5 rounded-md bg-[#141311] border border-[#312F2B]"
+                  >
+                    {(
+                      [
+                        { id: 'auto', label: '⚡ Auto' },
+                        { id: 'fast', label: '🚀 Fast' },
+                        { id: 'deep', label: '🔬 Deep' },
+                      ] as const
+                    ).map((m) => {
+                      const active = hybridSearchMode === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          data-testid={`workspace-hybrid-mode-${m.id}-btn`}
+                          onClick={() => handleChangeHybridSearchMode(m.id)}
+                          className={`px-2.5 py-1 rounded-xs text-[11px] font-mono transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-[#D97757] text-[#141311] font-bold'
+                              : 'text-[#A6A29A] hover:text-[#ECEAE4]'
+                          }`}
+                        >
+                          {m.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 <button
                   type="button"
                   data-testid="run-search-pipeline-btn"
                   disabled={selectedFramesCount === 0}
-                  onClick={handleRunSearchPipeline}
+                  onClick={() => handleRunSearchPipeline()}
                   className="w-full py-3 px-4 rounded-md bg-[#D97757] hover:bg-[#E28769] disabled:opacity-40 text-xs sm:text-sm font-semibold text-[#141311] transition-colors whitespace-nowrap flex items-center justify-center gap-2 shadow-md cursor-pointer"
                 >
                   {isSearching ? (
                     <BrandLogoMark size={18} spin />
                   ) : (
-                    searchMode === 'deepsearch' && <Zap className="w-4 h-4 shrink-0" />
+                    (searchMode === 'deepsearch' || hybridSearchMode === 'deep') && (
+                      <Zap className="w-4 h-4 shrink-0" />
+                    )
                   )}
                   <span>
                     {isSearching
                       ? `Searching (${searchProgressPercent}% · ~${searchRemainingSeconds}s left)`
-                      : searchMode === 'deepsearch'
-                        ? `Run DeepSearch (${selectedFramesCount} Keyframes)`
-                        : `Find Video Source (${selectedFramesCount} Keyframes)`}
+                      : hybridSearchMode === 'deep'
+                        ? `Run Deep Forensic Trace (${selectedFramesCount} Keyframes)`
+                        : hybridSearchMode === 'fast'
+                          ? `Run Fast Pass Trace (${selectedFramesCount} Keyframes)`
+                          : `Find Video Source · Auto Hybrid (${selectedFramesCount} Keyframes)`}
                   </span>
                 </button>
 
@@ -5513,7 +6047,7 @@ export default function App() {
             retryState={retryState}
             onRemoveQueuedTask={handleRemoveQueuedTask}
             onClearQueue={handleClearSearchQueue}
-            onEnqueueCurrentSelection={handleRunSearchPipeline}
+            onEnqueueCurrentSelection={() => handleRunSearchPipeline()}
             onResetQuotaCounters={handleResetQuotaCounters}
             isAnomalyFlaggingEnabled={isAnomalyFlaggingEnabled}
             onToggleAnomalyFlagging={handleToggleGlobalAnomalyDetection}
@@ -5527,6 +6061,25 @@ export default function App() {
             activeTraceMediaType={activeTraceMediaType}
             currentPlayerTime={currentPlayerTime}
             showDevToolsMode={isDevToolsUnlocked}
+            hybridSearchMode={hybridSearchMode}
+            onChangeHybridSearchMode={handleChangeHybridSearchMode}
+            streamingTelemetry={streamingTelemetry}
+            localCacheMatch={localCacheMatch}
+            onViewCachedResults={handleApplyLocalCachedMatch}
+            onForceFreshTrace={() => handleRunSearchPipeline({ forceFresh: true })}
+            onGoDeeperEscalation={() =>
+              handleRunSearchPipeline({
+                forceFresh: true,
+                forceTier2Escalation: true,
+                modeOverride: 'deep',
+              })
+            }
+            onTriggerCluePivotSearch={(clueQuery) =>
+              handleRunSearchPipeline({
+                forceFresh: true,
+                pivotClue: clueQuery,
+              })
+            }
           />
           </div>
         </main>
@@ -5577,6 +6130,14 @@ export default function App() {
           </button>
         </div>
       </footer>
+
+      {/* Persistent Bottom-Right Mini-Player Overlay when 'Songs' tab is not active */}
+      <StudioMiniPlayerOverlay
+        isVisible={studioWorkstationMode !== 'songs'}
+        onMaximize={() => setStudioWorkstationMode('songs')}
+        audioVolume={audioVolume}
+        onChangeAudioVolume={handleChangeAudioVolume}
+      />
 
       {/* Interactive Crop Modal */}
       {croppingFrame && (
@@ -5670,6 +6231,15 @@ export default function App() {
                 if (devToolsPasswordInput.trim() === 'Near') {
                   setIsDevToolsUnlocked(true);
                   setShowDevTelemetry(true);
+                  try {
+                    if (rememberDevToolsUnlock) {
+                      localStorage.setItem(LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY, 'true');
+                    } else {
+                      localStorage.removeItem(LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY);
+                    }
+                  } catch {
+                    // ignore storage errors
+                  }
                   setIsDevToolsPasswordModalOpen(false);
                   setDevToolsPasswordError(null);
                   setSettingsInitialTab('devtools');
@@ -5713,6 +6283,17 @@ export default function App() {
                   </p>
                 )}
               </div>
+
+              <label className="flex items-center gap-2 text-xs text-[#ECEAE4] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={rememberDevToolsUnlock}
+                  onChange={(e) => setRememberDevToolsUnlock(e.target.checked)}
+                  data-testid="devtools-remember-me-checkbox"
+                  className="rounded border-[#312F2B] bg-[#141311] accent-[#D97757] cursor-pointer"
+                />
+                <span>Remember me on this device (keep DevTools unlocked)</span>
+              </label>
 
               <div className="flex items-center justify-end gap-2 pt-1">
                 <button

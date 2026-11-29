@@ -82,6 +82,34 @@ const VERIFIED_STUDIO_MASTER_URLS: Record<
     url: 'https://archive.org/download/flac-skylar-grey-last-one-standing-from-venom-let-there-cd3fa495/Skylar%20Grey%20-%20Last%20One%20Standing%20(From%20Venom%E2%88%B6%20Let%20There%20Be%20Carnage).mp3',
     durationSec: 257,
   },
+  monster_female_version_267: {
+    soundcloudId: 1905178598,
+    durationSec: 166,
+  },
+  doomed_female_version_273: {
+    soundcloudId: 2309551028,
+    durationSec: 266,
+  },
+  zombie_274: {
+    soundcloudId: 2111553471,
+    durationSec: 261,
+  },
+  eternity_275: {
+    soundcloudId: 2445000312,
+    durationSec: 195,
+  },
+  eternity_276: {
+    soundcloudId: 1664179026,
+    durationSec: 191,
+  },
+  eternity_nightcore_277: {
+    soundcloudId: 262744853,
+    durationSec: 161,
+  },
+  nightcore_kiss_and_make_up_278: {
+    soundcloudId: 516275322,
+    durationSec: 159,
+  },
 };
 
 let cachedSoundCloudClientId = 'qLcgHhXgeEFFaSolTB9I71LBsqncsD93';
@@ -198,6 +226,10 @@ const NON_ORIGINAL_UPLOADER_NAMES = new Set([
   'cherry 葵 nightcore',
   'kawaii nightcore',
   'angelwing',
+  'mcpepii',
+  'nøvacore',
+  'novacore',
+  'nightmare',
 ]);
 
 const CANONICAL_SERVER_TRACK_OVERRIDES: Record<
@@ -205,25 +237,44 @@ const CANONICAL_SERVER_TRACK_OVERRIDES: Record<
   { canonicalTitle: string; canonicalArtist: string; altTitles?: string[]; studioDurationSec?: number }
 > = {
   starboy_sped_up_6: { canonicalTitle: 'Starboy', canonicalArtist: 'The Weeknd, Daft Punk', studioDurationSec: 230 },
+  orchestrat_8: { canonicalTitle: 'ORCHESTRATË', canonicalArtist: 'Yeat', altTitles: ['ORCHESTRATE'], studioDurationSec: 173 },
+  keep_up_sped_up_9: { canonicalTitle: 'KEEP UP', canonicalArtist: 'Odetari', studioDurationSec: 128 },
   wasted_nightcore_bass_booste_13: { canonicalTitle: 'Wasted', canonicalArtist: 'Juice WRLD, Lil Uzi Vert', studioDurationSec: 258 },
   little_do_you_know_sped_up_r_15: { canonicalTitle: 'Little Do You Know', canonicalArtist: 'Alex & Sierra', studioDurationSec: 185 },
+  sweater_weather_sped_up_17: { canonicalTitle: 'Sweater Weather', canonicalArtist: 'The Neighbourhood', studioDurationSec: 240 },
+  lights_sped_up_version_18: { canonicalTitle: 'Lights', canonicalArtist: 'Ellie Goulding', studioDurationSec: 210 },
+  bang_bang_bang_bang_sped_up__21: { canonicalTitle: 'Bang Bang Bang Bang', canonicalArtist: 'Sohodolls', studioDurationSec: 204 },
+  duvet_sped_up_version_27: { canonicalTitle: 'Duvet', canonicalArtist: 'bôa', studioDurationSec: 204 },
+  d_anum_sped_up_29: { canonicalTitle: 'Džanum', canonicalArtist: 'Teya Dora', altTitles: ['Dzanum'], studioDurationSec: 174 },
   after_hours_best_part_tiktok_31: { canonicalTitle: 'After Hours', canonicalArtist: 'The Weeknd', studioDurationSec: 361 },
+  young_black_rich_slowed_33: { canonicalTitle: 'Young Black & Rich', canonicalArtist: 'Melly Mike', studioDurationSec: 158 },
+  summertime_sadness_sped_up_42: { canonicalTitle: 'Summertime Sadness', canonicalArtist: 'Lana Del Rey', studioDurationSec: 265 },
+  flawl_ss_feat_lil_uzi_vert_54: { canonicalTitle: 'Flawlëss', canonicalArtist: 'Yeat, Lil Uzi Vert', altTitles: ['Flawless'], studioDurationSec: 176 },
   instrumental_71: { canonicalTitle: 'Камин', canonicalArtist: 'EMIN, JONY', altTitles: ['Kamin'], studioDurationSec: 186 },
   kamin_speed_up_72: { canonicalTitle: 'Камин', canonicalArtist: 'EMIN, JONY', altTitles: ['Kamin'], studioDurationSec: 186 },
   feat_jony_73: { canonicalTitle: 'Камин', canonicalArtist: 'EMIN, JONY', altTitles: ['Kamin'], studioDurationSec: 186 },
+  track_78: { canonicalTitle: '怪物', canonicalArtist: 'YOASOBI', altTitles: ['Kaibutsu', 'Monster YOASOBI'], studioDurationSec: 206 },
+  track_79: { canonicalTitle: '勇者', canonicalArtist: 'YOASOBI', altTitles: ['Yuusha', 'The Brave'], studioDurationSec: 195 },
   d_anum_79: { canonicalTitle: 'Džanum', canonicalArtist: 'Teya Dora', altTitles: ['Dzanum'], studioDurationSec: 174 },
+  track_89: { canonicalTitle: 'アメヲマツ、', canonicalArtist: '美波', altTitles: ['Amewomatsu', 'Minami Amewomatsu'], studioDurationSec: 274 },
+  track_90: { canonicalTitle: 'カワキヲアメク', canonicalArtist: '美波', altTitles: ['Kawakiwoameku', 'Crying for Rain'], studioDurationSec: 252 },
+  main_actor_91: { canonicalTitle: 'main actor', canonicalArtist: '美波', altTitles: ['Minami main actor'], studioDurationSec: 331 },
   tattoo_tiktok_remix_104: { canonicalTitle: 'Tattoo', canonicalArtist: 'Loreen', studioDurationSec: 183 },
   see_you_again_sped_up_reverb_110: { canonicalTitle: 'See You Again', canonicalArtist: 'Tyler, The Creator, Kali Uchis', studioDurationSec: 180 },
   babydoll_x_the_perfect_girl_111: { canonicalTitle: 'Babydoll', canonicalArtist: 'Ari Abdul', altTitles: ['The Perfect Girl'], studioDurationSec: 162 },
+  greedy_sped_up_112: { canonicalTitle: 'greedy', canonicalArtist: 'Tate McRae', studioDurationSec: 131 },
   collide_speed_113: { canonicalTitle: 'Collide', canonicalArtist: 'Justine Skye', studioDurationSec: 260 },
   yes_to_heaven_speed_121: { canonicalTitle: 'Say Yes To Heaven', canonicalArtist: 'Lana Del Rey', altTitles: ['Yes To Heaven'], studioDurationSec: 209 },
   headlock_slowed_127: { canonicalTitle: 'Headlock', canonicalArtist: 'Imogen Heap', studioDurationSec: 214 },
+  track_133: { canonicalTitle: 'サイサキ', canonicalArtist: 'Reol', altTitles: ['Saisaki'], studioDurationSec: 210 },
   orchestrat_142: { canonicalTitle: 'ORCHESTRATË', canonicalArtist: 'Yeat', altTitles: ['ORCHESTRATE'], studioDurationSec: 175 },
   on_the_floor_drill_slowed_re_147: { canonicalTitle: 'On The Floor', canonicalArtist: 'Jennifer Lopez, Pitbull', studioDurationSec: 284 },
+  on_my_own_slowed_reverb_150: { canonicalTitle: 'On My Own', canonicalArtist: 'Darci', studioDurationSec: 176 },
   if_we_being_r_al_151: { canonicalTitle: 'If We Being Rëal', canonicalArtist: 'Yeat', altTitles: ['If We Being Real'], studioDurationSec: 172 },
   flawl_ss_feat_lil_uzi_vert_152: { canonicalTitle: 'Flawlëss', canonicalArtist: 'Yeat, Lil Uzi Vert', altTitles: ['Flawless'], studioDurationSec: 176 },
   no_mor_talk_157: { canonicalTitle: 'No morë talk', canonicalArtist: 'Yeat', altTitles: ['No more talk'], studioDurationSec: 182 },
   s_per_g33ked_159: { canonicalTitle: 'SÜPER G33KED', canonicalArtist: '6arelyhuman', altTitles: ['SUPER GEEKED'] },
+  no_mor_talk_163: { canonicalTitle: 'No morë talk', canonicalArtist: 'Yeat', altTitles: ['No more talk'], studioDurationSec: 182 },
   heartless_x_heartless_165: { canonicalTitle: 'Heartless', canonicalArtist: 'The Weeknd', studioDurationSec: 198 },
   the_hills_x_creepin_x_the_co_166: { canonicalTitle: 'The Hills', canonicalArtist: 'The Weeknd', altTitles: ['Creepin', 'The Color Violet'], studioDurationSec: 242 },
   oui_sped_up_hey_there_s_no_w_171: { canonicalTitle: 'oui', canonicalArtist: 'Jeremih', studioDurationSec: 238 },
@@ -255,16 +306,28 @@ const CANONICAL_SERVER_TRACK_OVERRIDES: Record<
   mind_games_sped_up_208: { canonicalTitle: 'Mind Games', canonicalArtist: 'Sickick', studioDurationSec: 229 },
   often_speed_209: { canonicalTitle: 'Often', canonicalArtist: 'The Weeknd', studioDurationSec: 249 },
   greedy_sped_up_it_s_obvious__210: { canonicalTitle: 'greedy', canonicalArtist: 'Tate McRae', studioDurationSec: 131 },
+  s_per_g33ked_226: { canonicalTitle: 'SÜPER G33KED', canonicalArtist: '6arelyhuman', altTitles: ['SUPER GEEKED'] },
+  dancin_krono_remix_232: { canonicalTitle: 'Dancin', canonicalArtist: 'Aaron Smith, Luvli', studioDurationSec: 198 },
+  money_on_the_dash_sped_up_233: { canonicalTitle: 'MONEY ON THE DASH', canonicalArtist: 'Elley Duhé, Whethan', studioDurationSec: 138 },
   house_of_memories_but_it_hit_248: { canonicalTitle: 'House of Memories', canonicalArtist: 'Panic! At The Disco', studioDurationSec: 208 },
   legends_never_die_249: { canonicalTitle: 'Legends Never Die', canonicalArtist: 'League of Legends, Against The Current', studioDurationSec: 235 },
   angel_with_a_shotgun_250: { canonicalTitle: 'Angel With a Shotgun', canonicalArtist: 'The Cab', studioDurationSec: 223 },
   centuries_female_version_253: { canonicalTitle: 'Centuries', canonicalArtist: 'Fall Out Boy', studioDurationSec: 228 },
+  royalty_sped_up_nightcore_255: { canonicalTitle: 'Royalty', canonicalArtist: 'Egzod, Maestro Chives, Neoni', studioDurationSec: 223 },
   all_the_things_she_said_but__258: { canonicalTitle: 'All The Things She Said', canonicalArtist: 't.A.T.u.', studioDurationSec: 214 },
+  valentino_sped_up_266: { canonicalTitle: 'VALENTINO', canonicalArtist: '24kGoldn', studioDurationSec: 179 },
+  monster_female_version_267: { canonicalTitle: 'Monster', canonicalArtist: 'Skillet', altTitles: ['Monster Meg & Dia'], studioDurationSec: 178 },
   attention_switching_vocals_268: { canonicalTitle: 'Attention', canonicalArtist: 'Charlie Puth', studioDurationSec: 208 },
   faded_sped_up_version_269: { canonicalTitle: 'Faded', canonicalArtist: 'Alan Walker', studioDurationSec: 212 },
   disturbia_nightcore_270: { canonicalTitle: 'Disturbia', canonicalArtist: 'Rihanna', studioDurationSec: 238 },
   come_back_to_me_nightcore_271: { canonicalTitle: 'Come Back To Me', canonicalArtist: 'Utada Hikaru', studioDurationSec: 238 },
   in_the_end_female_version_272: { canonicalTitle: 'In the End', canonicalArtist: 'Linkin Park', studioDurationSec: 216 },
+  doomed_female_version_273: { canonicalTitle: 'Doomed', canonicalArtist: 'Bring Me The Horizon', altTitles: ['Doomed I Prevail'], studioDurationSec: 274 },
+  zombie_274: { canonicalTitle: 'Zombie', canonicalArtist: 'The Cranberries', altTitles: ['Zombie Halocene'], studioDurationSec: 306 },
+  eternity_275: { canonicalTitle: 'Eternity', canonicalArtist: 'Rachel Taylor', studioDurationSec: 202 },
+  eternity_276: { canonicalTitle: 'Eternity', canonicalArtist: 'Rachel Taylor', altTitles: ['Eternity aeseaes'], studioDurationSec: 202 },
+  eternity_nightcore_277: { canonicalTitle: 'Eternity', canonicalArtist: 'Rachel Taylor', studioDurationSec: 202 },
+  nightcore_kiss_and_make_up_278: { canonicalTitle: 'Kiss and Make Up', canonicalArtist: 'Dua Lipa, BLACKPINK', studioDurationSec: 190 },
 };
 
 function stripServerDiacritics(str: string): string {
@@ -1057,12 +1120,25 @@ interface LrcLibSearchItem {
   plainLyrics?: string;
 }
 
+export interface ServerLyricsCandidateSummary {
+  variantIndex: number;
+  trackName: string;
+  artistName: string;
+  durationSec: number;
+  lineCount: number;
+  confidencePct: number;
+  recommendedScale: number;
+  isSynced: boolean;
+}
+
 interface ServerLyricsResolutionResult {
   lines: Array<{ timeSec: number; text: string }>;
   matchedTrackName: string;
   matchedArtistName: string;
   confidencePct: number;
   timeScale: number;
+  audioStreamDurationSec?: number;
+  candidates: ServerLyricsCandidateSummary[];
 }
 
 const serverLyricsMetaCache = new Map<string, Omit<ServerLyricsResolutionResult, 'lines'>>();
@@ -1081,16 +1157,46 @@ async function resolveAccurateLyrics(
   title: string,
   artist: string,
   actualAudioDurationSec?: number,
-  variantIndex = 0
+  variantIndex = 0,
+  options?: { customQuery?: string; tempoScaleOverride?: number }
 ): Promise<ServerLyricsResolutionResult | null> {
   const safeId = trackId.replace(/[^a-zA-Z0-9_-]/g, '_');
-  const cachedAudio = memoryMetaCache.get(safeId);
-  const effectiveAudioDurSec =
-    actualAudioDurationSec && actualAudioDurationSec >= 45
-      ? actualAudioDurationSec
-      : cachedAudio?.durationSec;
 
-  const cacheKey = `${trackId}:${Math.round(effectiveAudioDurSec || 0)}:v${variantIndex}`;
+  // If the audio stream for this track is currently being resolved in flight, wait up to 3.5s
+  // so we know the exact duration and matched title of the audio stream being played!
+  const inflightAudio = inFlightResolutions.get(safeId);
+  if (inflightAudio && !memoryMetaCache.get(safeId)) {
+    try {
+      await Promise.race([
+        inflightAudio,
+        new Promise((resolve) => setTimeout(resolve, 3500)),
+      ]);
+    } catch {
+      // Ignore audio resolution error
+    }
+  }
+
+  const cachedAudio = memoryMetaCache.get(safeId);
+  // Prefer the cached audio file's actual duration or verified decoded audio duration
+  const effectiveAudioDurSec =
+    cachedAudio?.durationSec && cachedAudio.durationSec >= 45
+      ? cachedAudio.durationSec
+      : actualAudioDurationSec && actualAudioDurationSec >= 45
+      ? actualAudioDurationSec
+      : undefined;
+
+  const customQuery = (options?.customQuery || '').trim();
+  const tempoScaleOverride =
+    options?.tempoScaleOverride &&
+    Number.isFinite(options.tempoScaleOverride) &&
+    options.tempoScaleOverride >= 0.5 &&
+    options.tempoScaleOverride <= 1.75
+      ? options.tempoScaleOverride
+      : undefined;
+
+  const cacheKey = `${trackId}:${Math.round(effectiveAudioDurSec || 0)}:v${variantIndex}:q=${customQuery}:s=${
+    tempoScaleOverride || 'auto'
+  }`;
   const cachedLines = lyricsCache.get(cacheKey);
   const cachedMeta = serverLyricsMetaCache.get(cacheKey);
   if (cachedLines && cachedLines.length > 0 && cachedMeta) {
@@ -1125,7 +1231,7 @@ async function resolveAccurateLyrics(
     }
   }
 
-  const combinedMeta = `${title} ${artist}`.toLowerCase();
+  const combinedMeta = `${title} ${artist} ${cachedAudio?.matchedTitle || ''}`.toLowerCase();
   const isSpeedModified: 'sped_up' | 'slowed' | 'standard' =
     /\b(sped\s*up|speed\s*up|speed|nightcore)\b/i.test(combinedMeta)
       ? 'sped_up'
@@ -1141,6 +1247,9 @@ async function resolveAccurateLyrics(
   const searchUrls = Array.from(
     new Set(
       [
+        customQuery
+          ? `https://lrclib.net/api/search?q=${encodeURIComponent(customQuery)}`
+          : '',
         primaryArtist
           ? `https://lrclib.net/api/search?track_name=${encodeURIComponent(
               baseTitle
@@ -1168,9 +1277,11 @@ async function resolveAccurateLyrics(
     )
   );
 
-  const targetTitlesNorm = [baseTitle, ...altTitles].map((t) =>
-    normalizeServerTokenString(t)
-  );
+  const targetTitlesNorm = [
+    ...(customQuery ? [customQuery] : []),
+    baseTitle,
+    ...altTitles,
+  ].map((t) => normalizeServerTokenString(t));
   const knownArtistsNorm = (realArtists.length > 0 ? realArtists : allArtists)
     .map((a) => normalizeServerTokenString(a))
     .filter((a) => a.length >= 2);
@@ -1179,6 +1290,7 @@ async function resolveAccurateLyrics(
     item: LrcLibSearchItem;
     score: number;
     recommendedScale: number;
+    lineCount: number;
   }> = [];
   const seenSignatures = new Set<string>();
 
@@ -1204,10 +1316,12 @@ async function resolveAccurateLyrics(
         const cArtistNorm = normalizeServerTokenString(item.artistName || '');
 
         let sc = 0;
+        let lineCount = 0;
 
         // 1. LRC structural density & vocal span check
         if (item.syncedLyrics && item.syncedLyrics.includes('[')) {
           const parsedCheck = parseLrcToLines(item.syncedLyrics, 1.0, 9999);
+          lineCount = parsedCheck.length;
           if (parsedCheck.length >= 22) sc += 105;
           else if (parsedCheck.length >= 12) sc += 80;
           else if (parsedCheck.length >= 5) sc += 40;
@@ -1221,6 +1335,10 @@ async function resolveAccurateLyrics(
             else if (vocalSpan < 15) sc -= 45;
           }
         } else {
+          lineCount = (item.plainLyrics || '')
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter(Boolean).length;
           sc += 15;
         }
 
@@ -1265,7 +1383,7 @@ async function resolveAccurateLyrics(
         }
 
         // 3. Canonical Artist Verification
-        if (knownArtistsNorm.length > 0) {
+        if (!customQuery && knownArtistsNorm.length > 0) {
           let artistMatched = false;
           for (const aNorm of knownArtistsNorm) {
             if (cArtistNorm === aNorm) {
@@ -1290,7 +1408,7 @@ async function resolveAccurateLyrics(
           }
         }
 
-        // 4. Dual-Mode Duration & Tempo Ratio Alignment
+        // 4. Dual-Mode Duration & Tempo Ratio Alignment (with 1.0x Studio Tempo Lock)
         const candDur = item.duration || 0;
         let recommendedScale = 1.0;
 
@@ -1298,57 +1416,55 @@ async function resolveAccurateLyrics(
           const diff = Math.abs(candDur - effectiveAudioDurSec);
           const tempoRatio = effectiveAudioDurSec / candDur;
 
-          if (diff <= 2) {
-            sc += 130;
+          if (diff <= 3) {
+            sc += 135;
             recommendedScale = 1.0;
-          } else if (diff <= 5) {
+          } else if (diff <= 8) {
             sc += 95;
             recommendedScale = 1.0;
-          } else if (diff <= 10) {
-            sc += 55;
-            recommendedScale = tempoRatio;
+          } else if (diff <= 14 || (tempoRatio >= 0.94 && tempoRatio <= 1.06)) {
+            // 1.0x Studio Tempo Lock: small duration differences are intro/outro silence padding, not tempo shift!
+            sc += 65;
+            recommendedScale = 1.0;
           } else if (
             isSpeedModified === 'sped_up' &&
             tempoRatio >= 0.66 &&
-            tempoRatio <= 0.92
+            tempoRatio < 0.94
           ) {
-            sc += 90;
+            sc += 95;
             recommendedScale = tempoRatio;
           } else if (
             isSpeedModified === 'slowed' &&
-            tempoRatio >= 1.07 &&
+            tempoRatio > 1.06 &&
             tempoRatio <= 1.45
           ) {
-            sc += 90;
+            sc += 95;
             recommendedScale = tempoRatio;
-          } else if (
-            tempoRatio >= 0.65 &&
-            tempoRatio <= 1.45 &&
-            Math.abs(1 - tempoRatio) > 0.035
-          ) {
+          } else if (tempoRatio >= 0.66 && tempoRatio <= 1.45) {
             if (verifiedDuration && Math.abs(candDur - verifiedDuration) <= 8) {
               sc += 75;
+              recommendedScale = tempoRatio;
             } else {
               sc += 20;
+              recommendedScale = tempoRatio;
             }
-            recommendedScale = tempoRatio;
           } else if (diff > 45) {
             sc -= 45;
           }
         } else if (verifiedDuration && verifiedDuration > 60 && candDur > 60) {
           const diff = Math.abs(candDur - verifiedDuration);
-          if (diff <= 3) sc += 75;
-          else if (diff <= 8) sc += 40;
-          else if (diff <= 20) sc += 10;
+          if (diff <= 4) sc += 80;
+          else if (diff <= 10) sc += 45;
+          else if (diff <= 20) sc += 15;
         }
 
         if (sc > -200) {
-          scoredItems.push({ item, score: sc, recommendedScale });
+          scoredItems.push({ item, score: sc, recommendedScale, lineCount });
         }
       }
 
       const bestSoFar = scoredItems.reduce((m, s) => (s.score > m ? s.score : m), -999);
-      if (bestSoFar >= 265 && variantIndex === 0) break;
+      if (bestSoFar >= 275 && variantIndex === 0 && !customQuery) break;
     } catch {
       // Continue to next fallback search URL
     }
@@ -1357,9 +1473,22 @@ async function resolveAccurateLyrics(
   if (scoredItems.length === 0) return null;
   scoredItems.sort((a, b) => b.score - a.score);
 
+  const candidates: ServerLyricsCandidateSummary[] = scoredItems
+    .slice(0, 6)
+    .map((entry, idx) => ({
+      variantIndex: idx,
+      trackName: entry.item.trackName || baseTitle,
+      artistName: entry.item.artistName || primaryArtist,
+      durationSec: Math.round(entry.item.duration || verifiedDuration || 180),
+      lineCount: entry.lineCount,
+      confidencePct: Math.min(99, Math.max(70, Math.round(70 + entry.score / 10))),
+      recommendedScale: Math.round(entry.recommendedScale * 1000) / 1000,
+      isSynced: Boolean(entry.item.syncedLyrics && entry.item.syncedLyrics.includes('[')),
+    }));
+
   const chosenEntry = scoredItems[Math.max(0, variantIndex) % scoredItems.length];
   const bestItem = chosenEntry.item;
-  const scale = chosenEntry.recommendedScale;
+  const scale = tempoScaleOverride ?? chosenEntry.recommendedScale;
   const confidencePct = Math.min(
     99,
     Math.max(72, Math.round(70 + chosenEntry.score / 10))
@@ -1377,6 +1506,8 @@ async function resolveAccurateLyrics(
         matchedArtistName: bestItem.artistName || primaryArtist,
         confidencePct,
         timeScale: Math.round(scale * 1000) / 1000,
+        audioStreamDurationSec: effectiveAudioDurSec,
+        candidates,
       };
       lyricsCache.set(cacheKey, parsed);
       serverLyricsMetaCache.set(cacheKey, meta);
@@ -1407,6 +1538,8 @@ async function resolveAccurateLyrics(
         matchedArtistName: bestItem.artistName || primaryArtist,
         confidencePct: Math.min(88, confidencePct),
         timeScale: 1.0,
+        audioStreamDurationSec: effectiveAudioDurSec,
+        candidates,
       };
       lyricsCache.set(cacheKey, timed);
       serverLyricsMetaCache.set(cacheKey, meta);
@@ -1675,8 +1808,10 @@ export function registerAudioServerRoutes(app: Express): void {
     const artist = String(req.query.artist || "");
     const actualDurationSec = Number(req.query.duration) || undefined;
     const variantIndex = Number(req.query.variant) || 0;
+    const customQuery = req.query.customQuery ? String(req.query.customQuery) : undefined;
+    const tempoScaleOverride = req.query.tempoScale ? Number(req.query.tempoScale) : undefined;
 
-    if (!title) {
+    if (!title && !customQuery) {
       res.status(400).json({ lines: [] });
       return;
     }
@@ -1686,7 +1821,8 @@ export function registerAudioServerRoutes(app: Express): void {
       title,
       artist,
       actualDurationSec,
-      variantIndex
+      variantIndex,
+      { customQuery, tempoScaleOverride }
     );
     res.json({
       lines: result?.lines || [],
@@ -1694,6 +1830,8 @@ export function registerAudioServerRoutes(app: Express): void {
       matchedArtistName: result?.matchedArtistName,
       confidencePct: result?.confidencePct,
       timeScale: result?.timeScale,
+      audioStreamDurationSec: result?.audioStreamDurationSec,
+      candidates: result?.candidates || [],
     });
   });
 }

@@ -2871,9 +2871,9 @@ test('Hi-Fi Studio Music Player (258-Song Bundle): validateTrackForQueue, resolv
   } = await import('../audio/MusicPlayer');
   const { IMPORTED_PLAYLIST_TRACKS } = await import('../audio/importedTracks');
 
-  // 1. Verify full 258-song catalog (10 core tracks + 248 imported tracks) and 4 EQ presets
+  // 1. Verify full 265-song catalog (10 core tracks + 255 imported tracks) and 4 EQ presets
   const totalSongs = SONG_TRACKS.length + IMPORTED_PLAYLIST_TRACKS.length;
-  assert.equal(totalSongs, 258);
+  assert.equal(totalSongs, 265);
   assert.equal(AUDIO_QUALITY_PRESETS.length, 4);
 
   // 2. Audio Completeness & Truncation Validator rejects 30s preview URLs and short clips
@@ -2932,6 +2932,239 @@ test('Hi-Fi Studio Music Player (258-Song Bundle): validateTrackForQueue, resolv
   );
   assert.ok(scored.score > 100);
 });
+
+test('Fast-First, Deep-on-Demand Hybrid Search Engine: 64-bit dHash, Hamming distance, black-bar stripping, scene clustering, Tier 0 local fingerprint cache, clue chips, and provenance ranking', async () => {
+  const {
+    compute64BitDHashFromLuminanceGrid,
+    computeDeterministicDHash64,
+    computeHammingDistance64,
+    computeDHashSimilarityPercent,
+    detectBlackBarCropBounds,
+    clusterFramesByDHashAndPickSharpest,
+    extractClickableClueChips,
+    createInitialStreamingPipelineTelemetry,
+  } = await import('./searchPrep');
+  const { evaluateFingerprintCacheMatch } = await import('./localSearchCache');
+  const {
+    extractYoutubeVideoId,
+    parseHtmlOpenGraphMetadata,
+    parsePublishDateToTimestampMs,
+    rankAndDeduplicateProvenanceMatches,
+  } = await import('../../server/search/thumbnailVerifier');
+
+  // 1. 64-bit dHash from 9x8 luminance grid and Hamming distance
+  const ascendingGrid = new Array(72).fill(0).map((_, idx) => idx * 3);
+  const descendingGrid = new Array(72).fill(0).map((_, idx) => 255 - idx * 3);
+  const hashAsc = compute64BitDHashFromLuminanceGrid(ascendingGrid);
+  const hashDesc = compute64BitDHashFromLuminanceGrid(descendingGrid);
+  assert.equal(hashAsc.length, 16);
+  assert.equal(hashDesc.length, 16);
+  assert.equal(computeHammingDistance64(hashAsc, hashAsc), 0);
+  assert.equal(computeDHashSimilarityPercent(hashAsc, hashAsc), 100);
+  assert.equal(computeHammingDistance64(hashAsc, hashDesc), 64);
+  assert.equal(computeDHashSimilarityPercent(hashAsc, hashDesc), 0);
+
+  // 2. Deterministic dHash fallback
+  const detHash1 = computeDeterministicDHash64('/sample/frames/doomsday_1.jpg');
+  const detHash2 = computeDeterministicDHash64('/sample/frames/doomsday_5.jpg');
+  assert.equal(detHash1.length, 16);
+  assert.equal(detHash2.length, 16);
+  assert.notEqual(detHash1, detHash2);
+
+  // 3. Solid black letterbox / pillar-bar detection & stripping
+  const w = 40;
+  const h = 30;
+  const rgbaWithLetterbox = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    const isLetterboxBar = y < 4 || y >= 26;
+    for (let x = 0; x < w; x++) {
+      const idx = (y * w + x) * 4;
+      const val = isLetterboxBar ? 2 : 140 + ((x + y) % 30);
+      rgbaWithLetterbox[idx] = val;
+      rgbaWithLetterbox[idx + 1] = val;
+      rgbaWithLetterbox[idx + 2] = val;
+      rgbaWithLetterbox[idx + 3] = 255;
+    }
+  }
+  const cropBounds = detectBlackBarCropBounds(rgbaWithLetterbox, w, h);
+  assert.equal(cropBounds.hasBlackBars, true);
+  assert.equal(cropBounds.top, 4);
+  assert.equal(cropBounds.croppedHeight, 22);
+
+  // 4. Cluster selected keyframes by dHash similarity and pick only sharpest per scene cluster
+  const mockFrames = [
+    {
+      id: 'f1_blurry',
+      timestamp: 10,
+      formattedTime: '00:10.0',
+      dataUrl: 'data:image/jpeg;base64,a',
+      originalDataUrl: 'data:image/jpeg;base64,a',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 30000,
+      sharpnessScore: 60.0,
+      selected: true,
+      isCropped: false,
+      source: 'auto' as const,
+      dHash64: 'ffffffffffffffff',
+    },
+    {
+      id: 'f2_sharp_same_cluster',
+      timestamp: 12,
+      formattedTime: '00:12.0',
+      dataUrl: 'data:image/jpeg;base64,b',
+      originalDataUrl: 'data:image/jpeg;base64,b',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 32000,
+      sharpnessScore: 92.5,
+      selected: true,
+      isCropped: false,
+      source: 'auto' as const,
+      dHash64: 'fffffffffffffffe', // Hamming distance 1 -> same scene cluster
+    },
+    {
+      id: 'f3_distinct_scene',
+      timestamp: 45,
+      formattedTime: '00:45.0',
+      dataUrl: 'data:image/jpeg;base64,c',
+      originalDataUrl: 'data:image/jpeg;base64,c',
+      width: 1146,
+      height: 480,
+      originalWidth: 1146,
+      originalHeight: 480,
+      sizeBytes: 35000,
+      sharpnessScore: 81.0,
+      selected: true,
+      isCropped: false,
+      source: 'auto' as const,
+      dHash64: '0000000000000000', // Hamming distance 63 -> distinct cluster
+    },
+  ];
+
+  const clusteredAuto = clusterFramesByDHashAndPickSharpest({
+    frames: mockFrames,
+    mode: 'auto',
+    hammingClusterThreshold: 10,
+  });
+  assert.equal(clusteredAuto.length, 2);
+  assert.equal(clusteredAuto[0].frame.id, 'f2_sharp_same_cluster');
+  assert.equal(clusteredAuto[1].frame.id, 'f3_distinct_scene');
+
+  // 5. Tier 0 Local Instant Fingerprint Index match evaluation
+  const mockGeminiReport = {
+    likelyTitle: 'Avengers: Doomsday — Official Trailer',
+    likelyCreatorOrSource: 'Marvel Studios',
+    confidenceLevel: 'High' as const,
+    confidenceScore: 96,
+    executiveSummary: 'Directed by @Russo_Brothers.',
+    visibleTextAndLogos: ['MARVEL STUDIOS · AVENGERS: DOOMSDAY', 'DECEMBER 2026'],
+    spokenQuotesOrLyrics: ['Every timeline you fought to save leads to the same throne.'],
+    extractedHandles: ['@MarvelStudios', '@Russo_Brothers'],
+    visualClues: {
+      peopleOrCharacters: ['Victor von Doom / Doctor Doom'],
+      locationsOrSettings: [],
+      mediaOrGameElements: [],
+    },
+    searchQueriesSuggested: [],
+    groundedLinks: [],
+    analyzedWithVideoAudio: true,
+  };
+
+  const cacheEntries = [
+    {
+      id: 'fp_doomsday',
+      videoFilename: 'marvel_doomsday_trailer.mp4',
+      cachedAt: '2026-11-29T00:00:00Z',
+      frameDHashes: ['ffffffffffffffff', '0000000000000000'],
+      primaryDHash: 'ffffffffffffffff',
+      geminiReport: mockGeminiReport,
+      lensMatches: [],
+      hybridMode: 'auto' as const,
+    },
+  ];
+  const tier0Hit = evaluateFingerprintCacheMatch({
+    queryDHashes: ['fffffffffffffffe'],
+    entries: cacheEntries,
+    maxHammingThreshold: 10,
+  });
+  assert.equal(tier0Hit.hit, true);
+  assert.equal(tier0Hit.minHammingDistance, 1);
+  assert.ok(tier0Hit.similarityPercent >= 98);
+  assert.equal(tier0Hit.entry?.geminiReport.likelyTitle, 'Avengers: Doomsday — Official Trailer');
+
+  // 6. Clickable Clue Chips extraction (OCR text, spoken quotes, @handles)
+  const clueChips = extractClickableClueChips(mockGeminiReport);
+  assert.ok(clueChips.length >= 5);
+  assert.ok(clueChips.some((c) => c.category === 'handle' && c.text === '@MarvelStudios'));
+  assert.ok(clueChips.some((c) => c.category === 'ocr' && c.text.includes('MARVEL STUDIOS')));
+  assert.ok(clueChips.some((c) => c.category === 'quote' && c.query.startsWith('"')));
+
+  // 7. YouTube ID, OpenGraph metadata parsing, and Provenance Ranking ("Earliest Known Source" & "Most Frames Matched")
+  assert.equal(
+    extractYoutubeVideoId('https://www.youtube.com/watch?v=Wb8Tq_HD4E8'),
+    'Wb8Tq_HD4E8'
+  );
+  const ogParsed = parseHtmlOpenGraphMetadata(
+    '<html><head><meta property="og:image" content="https://cdn.marvel.com/doomsday.jpg" /><meta property="article:published_time" content="2026-07-26T12:00:00Z" /></head></html>',
+    'https://www.marvel.com/movies/avengers-doomsday'
+  );
+  assert.equal(ogParsed.ogImageUrl, 'https://cdn.marvel.com/doomsday.jpg');
+  assert.equal(ogParsed.publishedDate, '2026-07-26T12:00:00Z');
+  assert.ok((parsePublishDateToTimestampMs('2026-07-26') || 0) > 0);
+
+  const rankedProvenance = rankAndDeduplicateProvenanceMatches({
+    totalFrames: 6,
+    matches: [
+      {
+        url: 'https://www.reddit.com/r/MarvelStudios/comments/doomsday',
+        normalizedUrl: 'reddit.com/r/marvelstudios/comments/doomsday',
+        title: 'Reddit Breakdown',
+        domain: 'reddit.com',
+        platform: 'Reddit',
+        thumbnail: '',
+        hits: 3,
+        totalFrames: 6,
+        matchedTimestamps: ['00:28.0', '00:48.0', '01:05.0'],
+        matchedFrameIds: ['f1', 'f2', 'f3'],
+        bestPosition: 2,
+        publishedDate: '2026-07-28',
+        verifiedVisualMatchPercent: 90,
+      },
+      {
+        url: 'https://www.youtube.com/watch?v=Wb8Tq_HD4E8',
+        normalizedUrl: 'youtube.com/watch?v=Wb8Tq_HD4E8',
+        title: 'Official Marvel Trailer',
+        domain: 'youtube.com',
+        platform: 'YouTube',
+        thumbnail: '',
+        hits: 6,
+        totalFrames: 6,
+        matchedTimestamps: ['00:28.0', '00:48.0', '01:05.0', '01:26.0', '01:50.0', '02:18.0'],
+        matchedFrameIds: ['f1', 'f2', 'f3', 'f4', 'f5', 'f6'],
+        bestPosition: 1,
+        publishedDate: '2026-07-26',
+        verifiedVisualMatchPercent: 98,
+      },
+    ],
+  });
+
+  assert.equal(rankedProvenance.length, 2);
+  assert.equal(rankedProvenance[0].url, 'https://www.youtube.com/watch?v=Wb8Tq_HD4E8');
+  assert.equal(rankedProvenance[0].isEarliestKnownSource, true);
+  assert.equal(rankedProvenance[0].isMostFramesMatched, true);
+
+  // 8. Initial 4-stage streaming telemetry helper
+  const initTel = createInitialStreamingPipelineTelemetry('auto');
+  assert.equal(initTel.stages.length, 4);
+  assert.equal(initTel.stages[0].id, 'local_cache');
+  assert.equal(initTel.stages[3].id, 'tier2_deep');
+});
+
 
 
 

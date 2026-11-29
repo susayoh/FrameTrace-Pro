@@ -690,6 +690,7 @@ export interface TrapQueenPlayerState {
   preservesPitch: boolean;
   currentTime: number;
   duration: number;
+  decodedAudioDurationSec?: number | null;
   volume: number;
   trackTitle: string;
   artistName: string;
@@ -705,7 +706,65 @@ export interface TrapQueenPlayerState {
   queueValidation: QueueValidationSummary;
 }
 
+export interface TrackLyricCalibration {
+  syncOffsetSec: number;
+  tempoScaleOverride: number | null;
+  variantIndex: number;
+  customSearchQuery?: string;
+}
+
+export interface PlaylistSessionUiState {
+  genreFilter: 'All' | 'Hip-Hop / Trap' | 'Nightcore' | 'Electronic / Alt' | 'Melancholy';
+  searchQuery: string;
+  showLyricsStage: boolean;
+  lyricViewMode: 'teleprompter' | 'cinema' | 'full';
+  autoScrollFullLyrics: boolean;
+  showAudioFxDrawer: boolean;
+  showVersionOptionsDrawer: boolean;
+  isDeckMinimized: boolean;
+  isShuffleEnabled: boolean;
+  isMuted: boolean;
+  preMuteVolume: number;
+  lyricVariantIndex: number;
+  syncOffsetSec: number;
+}
+
 type Listener = (state: TrapQueenPlayerState) => void;
+
+export const LOCAL_STORAGE_AUDIO_VOLUME_KEY = 'frametrace_audio_volume_v1';
+export const LOCAL_STORAGE_LYRIC_CALIBRATION_KEY = 'frametrace_lyric_calibration_v1';
+
+export function readPersistedAudioVolume(fallback = 0.9): number {
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = window.localStorage.getItem(LOCAL_STORAGE_AUDIO_VOLUME_KEY);
+    if (raw !== null) {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 1) {
+        return Number(parsed.toFixed(2));
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return fallback;
+}
+
+function readPersistedLyricCalibrations(): Record<string, TrackLyricCalibration> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(LOCAL_STORAGE_LYRIC_CALIBRATION_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        return parsed as Record<string, TrackLyricCalibration>;
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return {};
+}
 
 class SongPlayerController {
   private audio: HTMLAudioElement | null = null;
@@ -713,6 +772,23 @@ class SongPlayerController {
   private catalog: SongTrackDefinition[] = SONG_TRACKS;
   private sourceValidationCache = new Map<string, AudioSourceValidationResult>();
   private rejectedTrackIds = new Set<SongTrackId>();
+  private hasVerifiedInitialCatalog = false;
+
+  private playlistUiState: PlaylistSessionUiState = {
+    genreFilter: 'All',
+    searchQuery: '',
+    showLyricsStage: true,
+    lyricViewMode: 'teleprompter',
+    autoScrollFullLyrics: true,
+    showAudioFxDrawer: false,
+    showVersionOptionsDrawer: false,
+    isDeckMinimized: false,
+    isShuffleEnabled: false,
+    isMuted: readPersistedAudioVolume(0.9) === 0,
+    preMuteVolume: readPersistedAudioVolume(0.9) > 0 ? readPersistedAudioVolume(0.9) : 0.9,
+    lyricVariantIndex: 0,
+    syncOffsetSec: 0,
+  };
 
   // Web Audio API High-Definition DSP Mastering Chain
   private audioCtx: AudioContext | null = null;
@@ -732,7 +808,8 @@ class SongPlayerController {
     preservesPitch: true,
     currentTime: 0,
     duration: SONG_TRACKS[0].durationSec,
-    volume: 0.9,
+    decodedAudioDurationSec: null,
+    volume: readPersistedAudioVolume(0.9),
     trackTitle: SONG_TRACKS[0].title,
     artistName: SONG_TRACKS[0].artistName,
     badge: SONG_TRACKS[0].badge,
@@ -757,6 +834,8 @@ class SongPlayerController {
     },
   };
 
+  private lyricCalibrationByTrack: Record<string, TrackLyricCalibration> =
+    readPersistedLyricCalibrations();
   private listeners = new Set<Listener>();
 
   constructor() {
@@ -766,15 +845,73 @@ class SongPlayerController {
     }
   }
 
+  public getTrackLyricCalibration(trackId: SongTrackId): TrackLyricCalibration {
+    const existing = this.lyricCalibrationByTrack[trackId];
+    return (
+      existing || {
+        syncOffsetSec: 0,
+        tempoScaleOverride: null,
+        variantIndex: 0,
+      }
+    );
+  }
+
+  public setTrackLyricCalibration(
+    trackId: SongTrackId,
+    partial: Partial<TrackLyricCalibration>
+  ): TrackLyricCalibration {
+    const current = this.getTrackLyricCalibration(trackId);
+    const updated: TrackLyricCalibration = {
+      ...current,
+      ...partial,
+    };
+    this.lyricCalibrationByTrack[trackId] = updated;
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(
+          LOCAL_STORAGE_LYRIC_CALIBRATION_KEY,
+          JSON.stringify(this.lyricCalibrationByTrack)
+        );
+      } catch {
+        // ignore storage errors
+      }
+    }
+    return updated;
+  }
+
+  public getPlaylistUiState(): PlaylistSessionUiState {
+    return this.playlistUiState;
+  }
+
+  public updatePlaylistUiState(partial: Partial<PlaylistSessionUiState>): PlaylistSessionUiState {
+    this.playlistUiState = { ...this.playlistUiState, ...partial };
+    return this.playlistUiState;
+  }
+
   /**
    * Validates all candidate tracks for completeness and non-truncation before adding them to the playback queue.
    * Strips any 30-second preview URLs, normalizes durations to full-length audio masters, and excludes
    * any track that lacks a complete, full-length audio file.
+   * Preserves existing track runtime state (such as retried audio sources or verified durations) if called again.
    */
   public setCatalog(tracks: SongTrackDefinition[]): void {
     if (!Array.isArray(tracks) || tracks.length === 0) return;
 
     const { acceptedTracks, reports, summary } = filterAndValidatePlaybackQueue(tracks);
+
+    // If catalog already contains the exact same validated tracks, do not reset or overwrite in-memory track mutations
+    if (
+      this.hasVerifiedInitialCatalog &&
+      this.catalog.length === acceptedTracks.length &&
+      this.catalog.every((existing, idx) => existing.id === acceptedTracks[idx]?.id)
+    ) {
+      return;
+    }
+
+    const existingById = new Map<SongTrackId, SongTrackDefinition>(
+      this.catalog.map((t) => [t.id, t])
+    );
+
     this.rejectedTrackIds.clear();
     for (const r of reports) {
       if (!r.valid) {
@@ -783,7 +920,21 @@ class SongPlayerController {
     }
 
     if (acceptedTracks.length > 0) {
-      this.catalog = acceptedTracks;
+      this.catalog = acceptedTracks.map((incoming) => {
+        const existing = existingById.get(incoming.id);
+        if (existing && this.versionInfoByTrack.has(incoming.id)) {
+          return existing;
+        }
+        return existing
+          ? {
+              ...incoming,
+              sources: existing.sources.length > 0 ? existing.sources : incoming.sources,
+              durationSec: existing.durationSec || incoming.durationSec,
+              durationLabel: existing.durationLabel || incoming.durationLabel,
+            }
+          : incoming;
+      });
+      this.hasVerifiedInitialCatalog = true;
     }
 
     const activeDef = this.getActiveTrackDef();
@@ -1133,12 +1284,14 @@ class SongPlayerController {
 
     el.addEventListener('timeupdate', () => {
       const def = this.getActiveTrackDef();
+      const hasValidDecoded =
+        Number.isFinite(el.duration) && el.duration >= MIN_FULL_SONG_DURATION_SEC;
       this.updateState({
         currentTime: el.currentTime,
-        duration:
-          Number.isFinite(el.duration) && el.duration >= MIN_FULL_SONG_DURATION_SEC
-            ? el.duration
-            : def.durationSec,
+        duration: hasValidDecoded ? el.duration : def.durationSec,
+        decodedAudioDurationSec: hasValidDecoded
+          ? Math.round(el.duration)
+          : this.state.decodedAudioDurationSec,
       });
     });
 
@@ -1185,6 +1338,7 @@ class SongPlayerController {
 
         this.updateState({
           duration: el.duration,
+          decodedAudioDurationSec: roundedDur,
           queueValidation: {
             ...this.state.queueValidation,
             activeTrackVerified: true,
@@ -1357,6 +1511,7 @@ class SongPlayerController {
       artworkUrl: nextDef.artworkUrl,
       currentTime: 0,
       duration: nextDef.durationSec,
+      decodedAudioDurationSec: cachedProbe?.verifiedDurationSec ?? knownMaster?.durationSec ?? null,
       error: null,
       queueValidation: {
         ...this.state.queueValidation,
@@ -1463,9 +1618,16 @@ class SongPlayerController {
   }
 
   public setVolume(volume: number): void {
-    const clamped = Math.max(0, Math.min(1, volume));
+    const clamped = Math.max(0, Math.min(1, Number(volume.toFixed(2))));
     if (this.audio) {
       this.audio.volume = clamped;
+    }
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(LOCAL_STORAGE_AUDIO_VOLUME_KEY, String(clamped));
+      } catch {
+        // ignore storage errors
+      }
     }
     this.updateState({ volume: clamped });
   }
