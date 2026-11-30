@@ -688,7 +688,7 @@ export function extractHostnameForFavicon(urlOrDomain?: string, fallbackDomain?:
   );
 }
 
-export function resolveClientExactPlatformLabel(
+export function formatFriendlyDomainLabel(
   urlOrDomain?: string,
   rawPlatform?: string
 ): string {
@@ -715,10 +715,12 @@ export function resolveClientExactPlatformLabel(
   if (matches('onlyfans.com')) return 'OnlyFans';
   if (matches('fansly.com')) return 'Fansly';
   if (matches('manyvids.com')) return 'ManyVids';
+  if (matches('brazzers.com')) return 'Brazzers';
+  if (matches('vixen.com')) return 'Vixen';
   if (matches('youtube.com') || matches('youtu.be')) return 'YouTube';
   if (matches('tiktok.com')) return 'TikTok';
   if (matches('instagram.com')) return 'Instagram';
-  if (matches('reddit.com')) return 'Reddit';
+  if (matches('reddit.com') || matches('redd.it')) return 'Reddit';
   if (matches('vimeo.com')) return 'Vimeo';
   if (matches('dailymotion.com')) return 'Dailymotion';
   if (matches('twitch.tv')) return 'Twitch';
@@ -727,7 +729,7 @@ export function resolveClientExactPlatformLabel(
   if (matches('facebook.com') || matches('fb.watch')) return 'Facebook';
   if (matches('imdb.com')) return 'IMDb';
   if (matches('themoviedb.org')) return 'TMDB';
-  if (matches('wikipedia.org')) return 'Wikipedia';
+  if (matches('wikipedia.org') || matches('wikimedia.org')) return 'Wikipedia';
   if (matches('fandom.com')) return 'Fandom Wiki';
   if (matches('myanimelist.net')) return 'MyAnimeList';
   if (matches('anilist.co')) return 'AniList';
@@ -746,15 +748,61 @@ export function resolveClientExactPlatformLabel(
   if (matches('genius.com')) return 'Genius';
   if (matches('steam.com') || matches('steampowered.com')) return 'Steam';
   if (matches('ign.com')) return 'IGN';
+  if (matches('gamespot.com')) return 'GameSpot';
   if (matches('netflix.com')) return 'Netflix';
   if (matches('roblox.com')) return 'Roblox';
+  if (matches('archive.org')) return 'Internet Archive';
+  if (matches('github.com')) return 'GitHub';
+  if (matches('medium.com')) return 'Medium';
+  if (matches('pinterest.com')) return 'Pinterest';
+  if (matches('tumblr.com')) return 'Tumblr';
+  if (matches('linkedin.com')) return 'LinkedIn';
+  if (matches('amazon.com')) return 'Amazon';
+  if (matches('apple.com')) return 'Apple';
   if (matches('yandex.com') || matches('yandex.ru')) return 'Yandex';
 
   const cleanRaw = String(rawPlatform || '').trim();
-  if (cleanRaw === 'X / Twitter') {
-    return hostname;
+  if (
+    cleanRaw &&
+    cleanRaw !== 'X / Twitter' &&
+    cleanRaw.toLowerCase() !== 'web' &&
+    !cleanRaw.includes('.') &&
+    !isClientSearchEngineName(cleanRaw)
+  ) {
+    return cleanRaw;
   }
-  return cleanRaw || hostname;
+
+  // Strip common and compound TLDs (.com, .org, .net, .tv, .co.uk, etc.) and title-case the root domain label
+  let rootName = hostname;
+  for (const compound of CLIENT_COMPOUND_PUBLIC_SUFFIXES) {
+    if (rootName.endsWith(`.${compound}`)) {
+      rootName = rootName.slice(0, -(compound.length + 1));
+      break;
+    }
+  }
+  if (rootName.includes('.')) {
+    const parts = rootName.split('.').filter(Boolean);
+    rootName = parts[0] || rootName;
+  }
+
+  const formattedRoot = rootName
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((word) =>
+      word.length <= 3 && /^(?:tv|uk|us|ai|io|fx|hd|vr)$/i.test(word)
+        ? word.toUpperCase()
+        : word.charAt(0).toUpperCase() + word.slice(1)
+    )
+    .join(' ');
+
+  return formattedRoot || 'Web';
+}
+
+export function resolveClientExactPlatformLabel(
+  urlOrDomain?: string,
+  rawPlatform?: string
+): string {
+  return formatFriendlyDomainLabel(urlOrDomain, rawPlatform);
 }
 
 export function buildGoogleFaviconUrl(urlOrDomain?: string, fallbackDomain?: string): string {
@@ -815,8 +863,11 @@ export function formatCardProviderSourceBadge(
     return 'Serper';
   }
   if (effectiveProvider === 'serpapi') {
-    if (item.engine === 'yandex') return 'SerpApi · Yandex';
+    if (item.engine === 'yandex') return 'Yandex';
     return 'SerpApi';
+  }
+  if (item.engine === 'yandex') {
+    return 'Yandex';
   }
   const rawSource = String(item.source || '').trim();
   if (rawSource && !/^google\s*(videos|web)$/i.test(rawSource)) {
@@ -826,6 +877,59 @@ export function formatCardProviderSourceBadge(
   if (statusProviderUsed === 'serper') return 'Serper';
   if (statusProviderUsed === 'serpapi') return 'SerpApi';
   return 'SearXNG';
+}
+
+export interface SearchEngineSourceBadgeMeta {
+  shortLabel: string;
+  fullLabel: string;
+  badgeClassName: string;
+  dotClassName: string;
+}
+
+export function getSearchEngineSourceBadgeMeta(
+  item: Pick<
+    DescriptionSerpSearchResultItem,
+    'provider' | 'source' | 'matchedEngines' | 'engine'
+  >,
+  statusProviderUsed?: 'searxng' | 'serper' | 'serpapi' | 'hybrid'
+): SearchEngineSourceBadgeMeta {
+  const fullLabel = formatCardProviderSourceBadge(item, statusProviderUsed);
+  const lower = fullLabel.toLowerCase();
+
+  if (item.engine === 'yandex' || lower.includes('yandex')) {
+    return {
+      shortLabel: 'Yandex',
+      fullLabel,
+      badgeClassName:
+        'bg-[#E5A93C]/15 text-[#F5D99B] border-[#E5A93C]/45',
+      dotClassName: 'bg-[#E5A93C]',
+    };
+  }
+  if (item.provider === 'serpapi' || lower.startsWith('serpapi')) {
+    return {
+      shortLabel: 'SerpApi',
+      fullLabel,
+      badgeClassName:
+        'bg-[#D97757]/15 text-[#F4E3DC] border-[#D97757]/45',
+      dotClassName: 'bg-[#D97757]',
+    };
+  }
+  if (item.provider === 'serper' || lower.startsWith('serper')) {
+    return {
+      shortLabel: 'Serper',
+      fullLabel,
+      badgeClassName:
+        'bg-[#5B8DEF]/15 text-[#C7DBFF] border-[#5B8DEF]/45',
+      dotClassName: 'bg-[#5B8DEF]',
+    };
+  }
+  return {
+    shortLabel: 'SearXNG',
+    fullLabel,
+    badgeClassName:
+      'bg-[#6B9E78]/15 text-[#CBE3D0] border-[#6B9E78]/45',
+    dotClassName: 'bg-[#6B9E78]',
+  };
 }
 
 export interface DescriptionSerpSearchResultItem {
@@ -3022,11 +3126,11 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                   const resolvedThumb = candidateChain.find((u) => !failedImageUrls[u]);
                   const hasThumb = Boolean(resolvedThumb);
                   const hostname = extractHostnameForFavicon(cleanItemUrl, item.domain);
-                  const resolvedPlatform = resolveClientExactPlatformLabel(
+                  const resolvedPlatform = formatFriendlyDomainLabel(
                     cleanItemUrl || item.domain,
                     item.platform
                   );
-                  const providerSourceBadge = formatCardProviderSourceBadge(
+                  const engineBadgeMeta = getSearchEngineSourceBadgeMeta(
                     item,
                     serpapiStatus?.providerUsed
                   );
@@ -3154,7 +3258,7 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                                       />
                                     </div>
                                     <span className="text-[10px] font-mono text-[#A6A29A] truncate max-w-full px-2">
-                                      {hostname}
+                                      {resolvedPlatform}
                                     </span>
                                   </div>
                                 ) : (
@@ -3229,7 +3333,7 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                                   <div className="w-11 h-11 rounded-xl bg-[#1F1E1B] border border-[#33312E] flex items-center justify-center shadow-inner">
                                     <img
                                       src={faviconUrl}
-                                      alt={`${hostname} favicon`}
+                                      alt={`${resolvedPlatform} favicon`}
                                       loading="lazy"
                                       referrerPolicy="no-referrer"
                                       className="w-6 h-6 object-contain rounded-sm"
@@ -3240,13 +3344,10 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                                     />
                                   </div>
                                   <span className="text-xs font-mono font-semibold text-[#ECEAE4] truncate max-w-full">
-                                    {hostname}
+                                    {resolvedPlatform}
                                   </span>
                                   <span className="text-[10px] font-mono text-[#A6A29A] line-clamp-1 max-w-full px-2">
-                                    {resolvedPlatform &&
-                                    resolvedPlatform.toLowerCase() !== hostname
-                                      ? resolvedPlatform
-                                      : item.title}
+                                    {item.title}
                                   </span>
                                 </div>
                               )}
@@ -3292,7 +3393,7 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                                   setLightboxPhoto({
                                     url: resolvedThumb,
                                     title: item.title,
-                                    subtitle: `${resolvedPlatform || hostname}${imgDims ? ` · ${imgDims.w}×${imgDims.h} px` : ''}`,
+                                    subtitle: `${resolvedPlatform}${imgDims ? ` · ${imgDims.w}×${imgDims.h} px` : ''}`,
                                     primaryUrl: cleanItemUrl,
                                   });
                                 }}
@@ -3313,9 +3414,13 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                             <div className="flex items-center gap-1 flex-wrap">
                               <span
                                 data-testid={`describe-result-provider-pill-${idx}`}
-                                className="px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-[#22211E] text-[#ECEAE4] border border-[#383632] truncate max-w-[165px]"
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-semibold border truncate max-w-[165px] ${engineBadgeMeta.badgeClassName}`}
+                                title={`Search engine source: ${engineBadgeMeta.fullLabel}`}
                               >
-                                {providerSourceBadge}
+                                <span
+                                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${engineBadgeMeta.dotClassName}`}
+                                />
+                                <span className="truncate">{engineBadgeMeta.fullLabel}</span>
                               </span>
                               <span
                                 data-testid={`describe-result-match-pill-${idx}`}
@@ -3343,41 +3448,70 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                               )}
                             </div>
 
-                            <span
-                              data-testid={`describe-result-platform-pill-${idx}`}
-                              className="px-2 py-0.5 rounded text-[10px] font-mono bg-[#141311] text-[#D97757] border border-[#33312E] truncate max-w-[140px]"
-                            >
-                              {resolvedPlatform}
-                            </span>
-                          </div>
-
-                          <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-[#A6A29A]">
-                            <span className="truncate text-[#A6A29A] font-medium">
-                              {hostname}
-                            </span>
                             {item.publishedDate && (
-                              <span className="text-[#8E8A82] shrink-0">
+                              <span className="text-[10px] font-mono text-[#8E8A82] shrink-0">
                                 {item.publishedDate}
                               </span>
                             )}
                           </div>
 
-                          <a
-                            href={cleanItemUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="block group-hover:text-[#D97757] transition-colors"
+                          <div
+                            data-testid={`describe-result-domain-row-${idx}`}
+                            className="flex items-center justify-between gap-2 text-[11px] font-mono"
                           >
-                            <h4 className="text-xs font-semibold text-[#ECEAE4] leading-snug line-clamp-2">
-                              {item.title}
-                            </h4>
-                          </a>
+                            <span
+                              data-testid={`describe-result-platform-pill-${idx}`}
+                              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#141311] text-[#ECEAE4] border border-[#33312E] truncate max-w-[200px]"
+                              title={`Platform: ${resolvedPlatform}`}
+                            >
+                              <img
+                                src={faviconUrl}
+                                alt={`${resolvedPlatform} icon`}
+                                data-testid={`describe-result-favicon-${idx}`}
+                                loading="lazy"
+                                referrerPolicy="no-referrer"
+                                className="w-3.5 h-3.5 object-contain rounded-sm shrink-0"
+                                onError={(e) => {
+                                  (e.currentTarget as HTMLImageElement).style.display = 'none';
+                                }}
+                              />
+                              <span className="truncate font-semibold text-[#D97757]">
+                                {resolvedPlatform}
+                              </span>
+                            </span>
+                            {cleanCardChannel &&
+                              cleanCardChannel.toLowerCase() !== resolvedPlatform.toLowerCase() && (
+                                <span className="text-[10px] text-[#A6A29A] truncate">
+                                  {cleanCardChannel}
+                                </span>
+                              )}
+                          </div>
 
-                          {cleanCardChannel && (
-                            <p className="text-[11px] font-mono text-[#A6A29A] truncate">
-                              Channel / Source: <span className="text-[#ECEAE4]">{cleanCardChannel}</span>
-                            </p>
-                          )}
+                          <div className="flex items-start justify-between gap-2">
+                            <a
+                              href={cleanItemUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="block flex-1 min-w-0 group-hover:text-[#D97757] transition-colors"
+                            >
+                              <h4
+                                data-testid={`describe-result-title-${idx}`}
+                                className="text-xs font-semibold text-[#ECEAE4] leading-snug line-clamp-2"
+                              >
+                                {item.title}
+                              </h4>
+                            </a>
+                            <span
+                              data-testid={`describe-result-title-source-badge-${idx}`}
+                              title={`Indexed via ${engineBadgeMeta.fullLabel}`}
+                              className={`shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold border ${engineBadgeMeta.badgeClassName}`}
+                            >
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${engineBadgeMeta.dotClassName}`}
+                              />
+                              <span>{engineBadgeMeta.shortLabel}</span>
+                            </span>
+                          </div>
 
                           {item.snippet && (
                             <p className="text-[11px] text-[#C7C4BC] leading-relaxed line-clamp-3">
@@ -3440,6 +3574,7 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                 );
                 const activePhotoUrl = validPhotos[selectedIdx];
                 const entityHostname = extractHostnameForFavicon(entity.primaryUrl);
+                const entityFriendlyLabel = formatFriendlyDomainLabel(entity.primaryUrl);
 
                 return (
                   <div
@@ -3471,7 +3606,7 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                           <div className="w-full h-full flex flex-col items-center justify-center p-4 text-center gap-2 bg-gradient-to-br from-[#1A1916] to-[#121110]">
                             <img
                               src={`https://www.google.com/s2/favicons?domain=${entityHostname}&sz=64`}
-                              alt={`${entityHostname} favicon`}
+                              alt={`${entityFriendlyLabel} favicon`}
                               loading="lazy"
                               referrerPolicy="no-referrer"
                               className="w-7 h-7 object-contain rounded-sm"
@@ -3480,7 +3615,7 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                               }}
                             />
                             <span className="text-xs font-mono font-semibold text-[#ECEAE4]">
-                              {entityHostname}
+                              {entityFriendlyLabel}
                             </span>
                           </div>
                         )}
@@ -3492,9 +3627,21 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                             {entity.confidencePercent}% Match
                           </span>
                         </div>
-                        <p className="text-[11px] font-mono text-[#D97757]">
-                          {entity.creatorOrOrigin} · {entity.releaseYearOrEra}
-                        </p>
+                        <div className="flex items-center gap-1.5 text-[11px] font-mono text-[#D97757]">
+                          <img
+                            src={`https://www.google.com/s2/favicons?domain=${entityHostname}&sz=64`}
+                            alt=""
+                            loading="lazy"
+                            referrerPolicy="no-referrer"
+                            className="w-3.5 h-3.5 object-contain rounded-sm shrink-0"
+                            onError={(e) => {
+                              (e.currentTarget as HTMLImageElement).style.display = 'none';
+                            }}
+                          />
+                          <span className="truncate">
+                            {entityFriendlyLabel} · {entity.creatorOrOrigin} · {entity.releaseYearOrEra}
+                          </span>
+                        </div>
                         <p className="text-xs text-[#C7C4BC] leading-relaxed">
                           {entity.whyItMatches}
                         </p>
@@ -3732,25 +3879,41 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                     </div>
 
                     <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
-                      {groundedLinks.map((link, idx) => (
-                        <a
-                          key={idx}
-                          href={link.uri}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="block p-2 rounded bg-[#262421] hover:bg-[#2F2D29] border border-[#33312E] hover:border-[#D97757]/40 transition-colors"
-                        >
-                          <div className="flex items-center justify-between gap-1.5">
-                            <span className="text-[11px] font-medium text-[#ECEAE4] line-clamp-1">
-                              {link.title}
-                            </span>
-                            <ExternalLink className="w-3 h-3 text-[#D97757] shrink-0" />
-                          </div>
-                          <span className="block text-[10px] font-mono text-[#A6A29A] truncate mt-0.5">
-                            {link.domain}
-                          </span>
-                        </a>
-                      ))}
+                      {groundedLinks.map((link, idx) => {
+                        const linkHost = extractHostnameForFavicon(link.uri, link.domain);
+                        const linkFriendlyDomain = formatFriendlyDomainLabel(link.uri, link.domain);
+                        return (
+                          <a
+                            key={idx}
+                            href={link.uri}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="block p-2 rounded bg-[#262421] hover:bg-[#2F2D29] border border-[#33312E] hover:border-[#D97757]/40 transition-colors"
+                          >
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="text-[11px] font-medium text-[#ECEAE4] line-clamp-1">
+                                {link.title}
+                              </span>
+                              <ExternalLink className="w-3 h-3 text-[#D97757] shrink-0" />
+                            </div>
+                            <div className="flex items-center gap-1.5 mt-1">
+                              <img
+                                src={`https://www.google.com/s2/favicons?domain=${linkHost}&sz=64`}
+                                alt={`${linkFriendlyDomain} icon`}
+                                loading="lazy"
+                                referrerPolicy="no-referrer"
+                                className="w-3.5 h-3.5 object-contain rounded-sm shrink-0"
+                                onError={(e) => {
+                                  (e.currentTarget as HTMLImageElement).style.display = 'none';
+                                }}
+                              />
+                              <span className="text-[10px] font-mono text-[#A6A29A] truncate">
+                                {linkFriendlyDomain}
+                              </span>
+                            </div>
+                          </a>
+                        );
+                      })}
                     </div>
 
                     {(geminiReport.searchQueriesSuggested || []).length > 0 && (
@@ -3794,9 +3957,13 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                               cleanMiniUrl,
                               item.domain
                             );
-                            const miniPlatform = resolveClientExactPlatformLabel(
+                            const miniPlatform = formatFriendlyDomainLabel(
                               cleanMiniUrl || item.domain,
                               item.platform
+                            );
+                            const miniBadgeMeta = getSearchEngineSourceBadgeMeta(
+                              item,
+                              serpapiStatus?.providerUsed
                             );
                             const miniThumbValid =
                               item.thumbnail && !failedImageUrls[item.thumbnail];
@@ -3828,7 +3995,7 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                                   <div className="w-11 h-11 rounded bg-[#181715] border border-[#383632] flex flex-col items-center justify-center shrink-0 p-1">
                                     <img
                                       src={`https://www.google.com/s2/favicons?domain=${miniHost}&sz=64`}
-                                      alt={`${miniHost} favicon`}
+                                      alt={`${miniPlatform} favicon`}
                                       loading="lazy"
                                       referrerPolicy="no-referrer"
                                       className="w-4 h-4 object-contain"
@@ -3838,29 +4005,62 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                                       }}
                                     />
                                     <span className="text-[8px] font-mono text-[#A6A29A] truncate max-w-full">
-                                      {miniHost}
+                                      {miniPlatform}
                                     </span>
                                   </div>
                                 )}
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex items-center justify-between gap-1">
+                                <div className="min-w-0 flex-1 space-y-0.5">
+                                  <div className="flex items-center justify-between gap-1.5">
                                     <span className="text-[11px] font-medium text-[#ECEAE4] line-clamp-1">
                                       {item.title}
                                     </span>
-                                    <span className="text-[10px] font-mono text-[#6B9E78] shrink-0">
-                                      {item.duration || miniPlatform}
+                                    <span
+                                      className={`shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold border ${miniBadgeMeta.badgeClassName}`}
+                                    >
+                                      <span
+                                        className={`w-1 h-1 rounded-full ${miniBadgeMeta.dotClassName}`}
+                                      />
+                                      <span>{miniBadgeMeta.shortLabel}</span>
                                     </span>
                                   </div>
-                                  <span className="block text-[10px] font-mono text-[#A6A29A] truncate">
-                                    {miniHost}
-                                    {item.channelOrAuthor ? ` · ${item.channelOrAuthor}` : ''}
-                                  </span>
+                                  <div className="flex items-center justify-between gap-1.5 text-[10px] font-mono text-[#A6A29A]">
+                                    <span className="inline-flex items-center gap-1 truncate">
+                                      <img
+                                        src={`https://www.google.com/s2/favicons?domain=${miniHost}&sz=64`}
+                                        alt=""
+                                        loading="lazy"
+                                        referrerPolicy="no-referrer"
+                                        className="w-3 h-3 object-contain rounded-sm shrink-0"
+                                        onError={(e) => {
+                                          (e.currentTarget as HTMLImageElement).style.display =
+                                            'none';
+                                        }}
+                                      />
+                                      <span className="truncate text-[#D97757] font-semibold">
+                                        {miniPlatform}
+                                      </span>
+                                      {item.channelOrAuthor &&
+                                      item.channelOrAuthor.toLowerCase() !==
+                                        miniPlatform.toLowerCase() ? (
+                                        <span className="truncate">· {item.channelOrAuthor}</span>
+                                      ) : null}
+                                    </span>
+                                    {item.duration && (
+                                      <span className="text-[#6B9E78] shrink-0">
+                                        {item.duration}
+                                      </span>
+                                    )}
+                                  </div>
                                 </div>
                               </a>
                             );
                           })
                         : lensMatches.slice(0, 6).map((m, idx) => {
                             const miniHost = extractHostnameForFavicon(m.domain || m.url, m.domain);
+                            const miniFriendlyDomain = formatFriendlyDomainLabel(
+                              m.url || m.domain,
+                              m.platform
+                            );
                             const miniThumbValid = m.thumbnail && !failedImageUrls[m.thumbnail];
                             return (
                               <a
@@ -3888,7 +4088,7 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                                   <div className="w-11 h-11 rounded bg-[#181715] border border-[#383632] flex flex-col items-center justify-center shrink-0 p-1">
                                     <img
                                       src={`https://www.google.com/s2/favicons?domain=${miniHost}&sz=64`}
-                                      alt={`${miniHost} favicon`}
+                                      alt={`${miniFriendlyDomain} favicon`}
                                       className="w-4 h-4 object-contain"
                                       onError={(e) => {
                                         (e.currentTarget as HTMLImageElement).style.display =
@@ -3896,11 +4096,11 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                                       }}
                                     />
                                     <span className="text-[8px] font-mono text-[#A6A29A] truncate max-w-full">
-                                      {miniHost}
+                                      {miniFriendlyDomain}
                                     </span>
                                   </div>
                                 )}
-                                <div className="min-w-0 flex-1">
+                                <div className="min-w-0 flex-1 space-y-0.5">
                                   <div className="flex items-center justify-between gap-1">
                                     <span className="text-[11px] font-medium text-[#ECEAE4] line-clamp-1">
                                       {m.title}
@@ -3911,9 +4111,20 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                                       %
                                     </span>
                                   </div>
-                                  <span className="block text-[10px] font-mono text-[#A6A29A] truncate">
-                                    {m.domain}
-                                  </span>
+                                  <div className="flex items-center gap-1 text-[10px] font-mono text-[#A6A29A] truncate">
+                                    <img
+                                      src={`https://www.google.com/s2/favicons?domain=${miniHost}&sz=64`}
+                                      alt=""
+                                      className="w-3 h-3 object-contain rounded-sm shrink-0"
+                                      onError={(e) => {
+                                        (e.currentTarget as HTMLImageElement).style.display =
+                                          'none';
+                                      }}
+                                    />
+                                    <span className="truncate text-[#D97757] font-semibold">
+                                      {miniFriendlyDomain}
+                                    </span>
+                                  </div>
                                 </div>
                               </a>
                             );

@@ -1005,5 +1005,56 @@ test('All Engines SearXNG populates Web > 0, SearXNG-only skips Yandex with note
   );
 });
 
+test('formatFriendlyDomainLabel formats domains into user-friendly platform names without TLDs and getSearchEngineSourceBadgeMeta returns color-coded engine source badges', async () => {
+  const {
+    formatFriendlyDomainLabel,
+    getSearchEngineSourceBadgeMeta,
+  } = await import('../../src/components/DescriptionSearchPanel');
+
+  // Known platforms map to clean friendly names without TLDs
+  assert.equal(formatFriendlyDomainLabel('https://www.youtube.com/watch?v=123'), 'YouTube');
+  assert.equal(formatFriendlyDomainLabel('youtube.com'), 'YouTube');
+  assert.equal(formatFriendlyDomainLabel('https://old.reddit.com/r/movies'), 'Reddit');
+  assert.equal(formatFriendlyDomainLabel('reddit.com'), 'Reddit');
+  assert.equal(formatFriendlyDomainLabel('https://vimeo.com/123456'), 'Vimeo');
+  assert.equal(formatFriendlyDomainLabel('https://www.tiktok.com/@user/video/1'), 'TikTok');
+  assert.equal(formatFriendlyDomainLabel('https://www.pornhub.com/view_video.php?viewkey=1'), 'Pornhub');
+
+  // Arbitrary/custom domains strip .com / .org / .co.uk TLDs and format cleanly
+  assert.equal(formatFriendlyDomainLabel('https://www.theguardian.com/film/2026'), 'Theguardian');
+  assert.equal(formatFriendlyDomainLabel('https://www.bbc.co.uk/news'), 'Bbc');
+  assert.equal(formatFriendlyDomainLabel('https://anime-news-network.org/article'), 'Anime News Network');
+
+  // Search engine source badge metadata is color-coded by provider/engine
+  const searxBadge = getSearchEngineSourceBadgeMeta(
+    { provider: 'searxng', engine: 'google_videos', matchedEngines: ['google videos', 'bing videos'] },
+    'searxng'
+  );
+  assert.equal(searxBadge.shortLabel, 'SearXNG');
+  assert.ok(searxBadge.badgeClassName.includes('#6B9E78'));
+
+  const serpApiBadge = getSearchEngineSourceBadgeMeta(
+    { provider: 'serpapi', engine: 'google_videos' },
+    'serpapi'
+  );
+  assert.equal(serpApiBadge.shortLabel, 'SerpApi');
+  assert.ok(serpApiBadge.badgeClassName.includes('#D97757'));
+
+  const yandexBadge = getSearchEngineSourceBadgeMeta(
+    { provider: 'serpapi', engine: 'yandex' },
+    'serpapi'
+  );
+  assert.equal(yandexBadge.shortLabel, 'Yandex');
+  assert.ok(yandexBadge.badgeClassName.includes('#E5A93C'));
+
+  const serperBadge = getSearchEngineSourceBadgeMeta(
+    { provider: 'serper', engine: 'google' },
+    'serper'
+  );
+  assert.equal(serperBadge.shortLabel, 'Serper');
+  assert.ok(serperBadge.badgeClassName.includes('#5B8DEF'));
+});
+
+
 
 
