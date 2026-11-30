@@ -20,6 +20,7 @@ import {
   Loader2,
   BookOpen,
   History,
+  ZoomIn,
 } from 'lucide-react';
 import {
   SearchVideoPreviewModal,
@@ -212,67 +213,361 @@ function buildGoogleSearchUrl(q: string, tab: QuickTab): string {
 
 // ─── Sub-components ───────────────────────────────────────────────────────────
 
-function ImagePreviewModal({
-  imgSrc,
-  title,
-  url,
-  onClose,
-}: {
-  imgSrc: string;
+interface ImagePreviewGalleryItem {
+  src: string;
+  fallbackSrc?: string;
   title: string;
   url: string;
+  displayDomain?: string;
+}
+
+function ImagePreviewModal({
+  items,
+  currentIndex,
+  onChangeIndex,
+  onClose,
+}: {
+  items: ImagePreviewGalleryItem[];
+  currentIndex: number;
+  onChangeIndex: (index: number) => void;
   onClose: () => void;
 }) {
-  const lensUrl = `https://lens.google.com/uploadbyurl?url=${encodeURIComponent(imgSrc)}`;
+  const item = items[currentIndex];
+  const [activeSrc, setActiveSrc] = useState(item?.src || '');
+  const [triedFallback, setTriedFallback] = useState(false);
+  const [naturalDims, setNaturalDims] = useState<{ width: number; height: number } | null>(null);
+  const [loupeEnabled, setLoupeEnabled] = useState(false);
+  const [loupeZoom, setLoupeZoom] = useState<2.5 | 4.0>(2.5);
+  const [loupePos, setLoupePos] = useState<{
+    lensLeft: number;
+    lensTop: number;
+    normX: number;
+    normY: number;
+    imgWidth: number;
+    imgHeight: number;
+  } | null>(null);
+
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const zKeyDownAtRef = useRef<number>(0);
+
+  const canPrev = currentIndex > 0;
+  const canNext = currentIndex < items.length - 1;
+
+  useEffect(() => {
+    if (!item) return;
+    setActiveSrc(item.src);
+    setTriedFallback(false);
+    setNaturalDims(null);
+    setLoupePos(null);
+  }, [currentIndex, item?.src]);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      } else if (e.key === 'ArrowLeft' && canPrev) {
+        e.preventDefault();
+        onChangeIndex(currentIndex - 1);
+      } else if (e.key === 'ArrowRight' && canNext) {
+        e.preventDefault();
+        onChangeIndex(currentIndex + 1);
+      } else if (!e.repeat && (e.key === 'z' || e.key === 'Z')) {
+        e.preventDefault();
+        zKeyDownAtRef.current = Date.now();
+        setLoupeEnabled((prev) => {
+          if (prev) setLoupePos(null);
+          return !prev;
+        });
+      }
+    };
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if ((e.key === 'z' || e.key === 'Z') && zKeyDownAtRef.current > 0) {
+        const heldMs = Date.now() - zKeyDownAtRef.current;
+        zKeyDownAtRef.current = 0;
+        if (heldMs > 250) {
+          setLoupeEnabled(false);
+          setLoupePos(null);
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+    };
+  }, [onClose, onChangeIndex, currentIndex, canPrev, canNext]);
+
+  // Draw HiDPI native pixels directly onto the hardware-accelerated canvas loupe
+  useEffect(() => {
+    if (!loupeEnabled || !loupePos || !canvasRef.current || !imgRef.current) return;
+    const imgEl = imgRef.current;
+    const natW = imgEl.naturalWidth;
+    const natH = imgEl.naturalHeight;
+    if (!natW || !natH || loupePos.imgWidth <= 0 || loupePos.imgHeight <= 0) return;
+
+    const canvas = canvasRef.current;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const cssSize = 208; // w-52 h-52 = 208px
+    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    const targetPx = Math.round(cssSize * dpr);
+    if (canvas.width !== targetPx || canvas.height !== targetPx) {
+      canvas.width = targetPx;
+      canvas.height = targetPx;
+    }
+
+    ctx.clearRect(0, 0, targetPx, targetPx);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    const srcW = (cssSize / loupeZoom) * (natW / loupePos.imgWidth);
+    const srcH = (cssSize / loupeZoom) * (natH / loupePos.imgHeight);
+    const cx = loupePos.normX * natW;
+    const cy = loupePos.normY * natH;
+    const sx = cx - srcW / 2;
+    const sy = cy - srcH / 2;
+
+    const clampLeft = Math.max(0, sx);
+    const clampTop = Math.max(0, sy);
+    const clampRight = Math.min(natW, sx + srcW);
+    const clampBottom = Math.min(natH, sy + srcH);
+    const validW = clampRight - clampLeft;
+    const validH = clampBottom - clampTop;
+
+    if (validW > 0 && validH > 0) {
+      const dx = ((clampLeft - sx) / srcW) * targetPx;
+      const dy = ((clampTop - sy) / srcH) * targetPx;
+      const dw = (validW / srcW) * targetPx;
+      const dh = (validH / srcH) * targetPx;
+      ctx.drawImage(imgEl, clampLeft, clampTop, validW, validH, dx, dy, dw, dh);
+    }
+  }, [loupeEnabled, loupePos, loupeZoom, activeSrc]);
+
+  if (!item) return null;
+
+  const lensUrl = `https://lens.google.com/uploadbyurl?url=${encodeURIComponent(activeSrc || item.src)}`;
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!loupeEnabled || !imgRef.current || !viewportRef.current) {
+      if (loupePos) setLoupePos(null);
+      return;
+    }
+    const imgRect = imgRef.current.getBoundingClientRect();
+    const vpRect = viewportRef.current.getBoundingClientRect();
+    if (
+      imgRect.width <= 0 ||
+      imgRect.height <= 0 ||
+      e.clientX < imgRect.left ||
+      e.clientX > imgRect.right ||
+      e.clientY < imgRect.top ||
+      e.clientY > imgRect.bottom
+    ) {
+      setLoupePos(null);
+      return;
+    }
+
+    const lensRadius = 104; // w-52 h-52 = 208px -> radius 104px
+    const normX = Math.min(1, Math.max(0, (e.clientX - imgRect.left) / imgRect.width));
+    const normY = Math.min(1, Math.max(0, (e.clientY - imgRect.top) / imgRect.height));
+
+    setLoupePos({
+      lensLeft: e.clientX - vpRect.left - lensRadius,
+      lensTop: e.clientY - vpRect.top - lensRadius,
+      normX,
+      normY,
+      imgWidth: imgRect.width,
+      imgHeight: imgRect.height,
+    });
+  };
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+      aria-label={item.title}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-2 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="relative max-w-2xl w-full mx-4 bg-[#1A1917] border border-[#312F2B] rounded-xl overflow-hidden shadow-2xl"
+        className="relative w-full max-w-5xl max-h-[92vh] flex flex-col rounded-xl bg-[#0B0C0E] border border-[#2A2926] shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-4 py-3 border-b border-[#312F2B]">
-          <p className="text-sm text-[#ECEAE4] font-medium truncate max-w-xs">{title}</p>
-          <button
-            onClick={onClose}
-            className="text-[#A6A29A] hover:text-[#ECEAE4] transition-colors ml-3 shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-[#121316] border-b border-[#2A2926] shrink-0">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-sm text-[#ECEAE4] font-medium truncate max-w-md">{item.title}</p>
+              {naturalDims && (
+                <span className="inline-flex items-center px-2 py-0.5 text-[10px] font-mono font-semibold rounded-full bg-[#D4A853]/15 text-[#D4A853] border border-[#D4A853]/40 shrink-0">
+                  {naturalDims.width} × {naturalDims.height} px • HD Master
+                </span>
+              )}
+            </div>
+            {item.displayDomain && (
+              <p className="text-[11px] font-mono text-[#6B6965] truncate mt-0.5">
+                {item.displayDomain}
+              </p>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setLoupeEnabled((prev) => {
+                  if (prev) setLoupePos(null);
+                  return !prev;
+                });
+              }}
+              title="Toggle or Hold Z for Optical Loupe"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-mono rounded-lg border transition-colors ${
+                loupeEnabled
+                  ? 'bg-[#D4A853]/20 text-[#D4A853] border-[#D4A853]/60 font-semibold'
+                  : 'bg-[#1A1B1F] hover:bg-[#25262B] text-[#A6A29A] hover:text-[#ECEAE4] border-[#2A2926]'
+              }`}
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+              <span>Loupe</span>
+            </button>
+            {([2.5, 4.0] as const).map((zoomLevel) => {
+              const isSelected = loupeZoom === zoomLevel;
+              return (
+                <button
+                  key={zoomLevel}
+                  type="button"
+                  onClick={() => {
+                    setLoupeZoom(zoomLevel);
+                    setLoupeEnabled(true);
+                  }}
+                  title={`Set Optical Loupe zoom to ${zoomLevel.toFixed(1)}x`}
+                  className={`px-2 py-1.5 text-[11px] font-mono rounded-lg border transition-colors ${
+                    loupeEnabled && isSelected
+                      ? 'bg-[#D4A853]/25 text-[#D4A853] border-[#D4A853]/70 font-semibold'
+                      : isSelected
+                      ? 'bg-[#1A1B1F] text-[#D4A853] border-[#D4A853]/35'
+                      : 'bg-[#1A1B1F] hover:bg-[#25262B] text-[#A6A29A] hover:text-[#ECEAE4] border-[#2A2926]'
+                  }`}
+                >
+                  {zoomLevel.toFixed(1)}x
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={onClose}
+              title="Close (Esc)"
+              aria-label="Close image preview"
+              className="ml-1 p-1.5 rounded text-[#A6A29A] hover:text-[#ECEAE4] hover:bg-[#1A1B1F] transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
-        {/* Image */}
-        <div className="flex justify-center bg-[#141311] p-4">
+
+        {/* Image Viewport */}
+        <div
+          ref={viewportRef}
+          onMouseMove={handleMouseMove}
+          onMouseLeave={() => setLoupePos(null)}
+          className="relative flex-1 min-h-[350px] max-h-[74vh] flex items-center justify-center p-4 bg-black/60 overflow-hidden select-none"
+        >
           <img
-            src={imgSrc}
-            alt={title}
+            ref={imgRef}
+            src={activeSrc}
+            alt={item.title}
             referrerPolicy="no-referrer"
-            className="max-h-96 max-w-full object-contain rounded"
-            onError={(e) => {
-              (e.currentTarget as HTMLImageElement).style.display = 'none';
+            draggable={false}
+            className="max-h-[70vh] w-auto max-w-full object-contain rounded-lg shadow-xl cursor-crosshair"
+            onLoad={(e) => {
+              const el = e.currentTarget;
+              if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+                setNaturalDims({ width: el.naturalWidth, height: el.naturalHeight });
+              }
+            }}
+            onError={() => {
+              if (!triedFallback && item.fallbackSrc && item.fallbackSrc !== activeSrc) {
+                setTriedFallback(true);
+                setNaturalDims(null);
+                setActiveSrc(item.fallbackSrc);
+              }
             }}
           />
+
+          {/* HiDPI Hardware Canvas Optical Loupe */}
+          {loupeEnabled && loupePos && activeSrc && (
+            <div
+              className="absolute w-52 h-52 rounded-full border-2 border-[#D4A853] shadow-[0_0_35px_rgba(0,0,0,0.85)] pointer-events-none overflow-hidden bg-[#0B0C0E]"
+              style={{
+                left: `${loupePos.lensLeft}px`,
+                top: `${loupePos.lensTop}px`,
+              }}
+            >
+              <canvas ref={canvasRef} className="w-full h-full block" />
+              {/* Subtle Gold Precision Crosshairs (+) */}
+              <div className="absolute inset-0 flex items-center justify-center">
+                <div className="w-5 h-px bg-[#D4A853]/75 shadow" />
+              </div>
+              <div className="absolute inset-0 flex items-center justify-center">
+                <div className="h-5 w-px bg-[#D4A853]/75 shadow" />
+              </div>
+              <span className="absolute bottom-2 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-black/80 text-[10px] font-mono text-[#D4A853] border border-[#D4A853]/40">
+                {loupeZoom.toFixed(1)}x
+              </span>
+            </div>
+          )}
         </div>
-        {/* Actions */}
-        <div className="flex gap-2 px-4 py-3 border-t border-[#312F2B] flex-wrap">
-          <a
-            href={url}
-            target="frametrace_browser_window"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-[#2C2A26] hover:bg-[#3A3733] text-[#ECEAE4] transition-colors"
-          >
-            <ExternalLink className="w-3 h-3" />
-            Open Full Image ↗
-          </a>
-          <button
-            onClick={() => openGoogleCompanion(lensUrl)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-[#E5A93C]/15 hover:bg-[#E5A93C]/25 text-[#E5A93C] border border-[#E5A93C]/30 transition-colors"
-          >
-            <Search className="w-3 h-3" />
-            Search with Google Lens ↗
-          </button>
+
+        {/* Footer: Prev / Next Gallery Navigation + External Actions */}
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-[#121316] border-t border-[#2A2926] shrink-0">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => canPrev && onChangeIndex(currentIndex - 1)}
+              disabled={!canPrev}
+              title="Previous Photo (←)"
+              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-mono rounded-lg bg-[#1A1B1F] hover:bg-[#25262B] text-[#A6A29A] hover:text-[#ECEAE4] border border-[#2A2926] disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+              Previous
+            </button>
+            <span className="text-xs font-mono text-[#A6A29A] px-1">
+              Photo {currentIndex + 1} of {items.length}
+            </span>
+            <button
+              type="button"
+              onClick={() => canNext && onChangeIndex(currentIndex + 1)}
+              disabled={!canNext}
+              title="Next Photo (→)"
+              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-mono rounded-lg bg-[#1A1B1F] hover:bg-[#25262B] text-[#A6A29A] hover:text-[#ECEAE4] border border-[#2A2926] disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+            >
+              Next
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={item.url}
+              target="frametrace_browser_window"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-[#1A1B1F] hover:bg-[#25262B] text-[#ECEAE4] border border-[#2A2926] transition-colors"
+            >
+              <ExternalLink className="w-3 h-3" />
+              Open Full Image ↗
+            </a>
+            <button
+              type="button"
+              onClick={() => openGoogleCompanion(lensUrl)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-[#D4A853]/15 hover:bg-[#D4A853]/25 text-[#D4A853] border border-[#D4A853]/35 transition-colors"
+            >
+              <Search className="w-3 h-3" />
+              Search with Google Lens ↗
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -469,7 +764,10 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
   const [readerOpen, setReaderOpen] = useState(false);
 
   // Image preview modal state
-  const [imgPreview, setImgPreview] = useState<{ src: string; title: string; url: string } | null>(null);
+  const [imgPreview, setImgPreview] = useState<{
+    items: ImagePreviewGalleryItem[];
+    index: number;
+  } | null>(null);
 
   // Persistent Quick Search & Viewed History state
   const [history, setHistory] = useState<GoogleQuickHistoryStore>(() => loadGoogleQuickHistory());
@@ -513,22 +811,26 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
     );
   }, [readerOpen, readerItems, readerIndex]);
 
-  // Record viewed image when imgPreview opens
+  // Record viewed image when imgPreview opens or navigates
   useEffect(() => {
-    if (!imgPreview?.url) return;
-    let domain = '';
-    try {
-      domain = new URL(imgPreview.url).hostname.replace(/^www\./, '');
-    } catch {
-      domain = '';
+    if (!imgPreview || imgPreview.items.length === 0) return;
+    const activeItem = imgPreview.items[imgPreview.index];
+    if (!activeItem?.url) return;
+    let domain = activeItem.displayDomain || '';
+    if (!domain) {
+      try {
+        domain = new URL(activeItem.url).hostname.replace(/^www\./, '');
+      } catch {
+        domain = '';
+      }
     }
     setHistory((prev) =>
       recordQuickViewedHistory(prev, {
-        title: imgPreview.title,
-        url: imgPreview.url,
+        title: activeItem.title,
+        url: activeItem.url,
         domain,
         type: 'image',
-        thumbnail: imgPreview.src,
+        thumbnail: activeItem.src,
       })
     );
   }, [imgPreview]);
@@ -834,9 +1136,15 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
       setPreviewOpen(true);
     } else if (item.type === 'image') {
       setImgPreview({
-        src: item.thumbnail || item.url,
-        title: item.title,
-        url: item.url,
+        items: [
+          {
+            src: item.thumbnail || item.url,
+            title: item.title,
+            url: item.url,
+            displayDomain: item.domain,
+          },
+        ],
+        index: 0,
       });
     } else {
       setReaderItems([
@@ -1057,9 +1365,37 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
     <ImageGridTile
       key={`${result.url}-${result.imgSrc || result.thumbnail || idx}-${idx}`}
       result={result}
-      onSelect={(src) =>
-        setImgPreview({ src, title: result.title, url: result.url })
-      }
+      onSelect={(src) => {
+        const galleryItems: ImagePreviewGalleryItem[] = [];
+        let clickedGalleryIdx = 0;
+        for (let i = 0; i < (results || []).length; i++) {
+          const r = results![i];
+          const primary = i === idx ? src : r.imgSrc || r.thumbnail || '';
+          if (!primary) continue;
+          const fallback =
+            r.imgSrc && r.thumbnail && r.thumbnail !== primary ? r.thumbnail : undefined;
+          if (i === idx) {
+            clickedGalleryIdx = galleryItems.length;
+          }
+          galleryItems.push({
+            src: primary,
+            fallbackSrc: fallback,
+            title: r.title,
+            url: r.url,
+            displayDomain: r.displayDomain,
+          });
+        }
+        if (galleryItems.length === 0) {
+          galleryItems.push({
+            src,
+            title: result.title,
+            url: result.url,
+            displayDomain: result.displayDomain,
+          });
+          clickedGalleryIdx = 0;
+        }
+        setImgPreview({ items: galleryItems, index: clickedGalleryIdx });
+      }}
     />
   );
 
@@ -1421,11 +1757,13 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
       )}
 
       {/* ── Image Preview Modal ── */}
-      {imgPreview && (
+      {imgPreview && imgPreview.items.length > 0 && (
         <ImagePreviewModal
-          imgSrc={imgPreview.src}
-          title={imgPreview.title}
-          url={imgPreview.url}
+          items={imgPreview.items}
+          currentIndex={imgPreview.index}
+          onChangeIndex={(nextIdx) =>
+            setImgPreview((prev) => (prev ? { ...prev, index: nextIdx } : null))
+          }
           onClose={() => setImgPreview(null)}
         />
       )}

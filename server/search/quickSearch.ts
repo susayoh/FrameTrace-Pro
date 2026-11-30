@@ -112,24 +112,46 @@ function deriveVideoThumbnail(url: string, currentThumbnail?: string): string | 
   return currentThumbnail;
 }
 
-export function upgradeMediaThumbnailResolution(url?: string): string | undefined {
+export function upgradeMediaThumbnailResolution(
+  url?: string,
+  options: { preferPinterest736?: boolean } = {}
+): string | undefined {
   if (!url) return undefined;
   let u = url;
-  // 1. Pinterest direct CDN: /236x/ or /150x150/ -> /736x/
+  // 1. Pinterest direct CDN: upgrade to /originals/ master (or /736x/ fallback)
   if (u.includes('pinimg.com')) {
-    u = u.replace(/\/(?:236x|150x150|170x|60x60|75x75_RS)\//g, '/736x/');
+    const targetSegment = options.preferPinterest736 ? '/736x/' : '/originals/';
+    u = u.replace(/\/(?:236x|736x|150x150|150x|170x|60x60|75x75_RS)\//g, targetSegment);
   }
-  // 2. Bing Video & Image Thumbnail CDN (w=160&h=90 -> w=720&h=405 HD)
+  // 2. Bing Video & Image Thumbnail CDN: strip downscaling w= and h= query clamps
   if (u.includes('bing.net') || u.includes('bing.com')) {
-    u = u.replace(/([?&])w=\d+/g, '$1w=720').replace(/([?&])h=\d+/g, '$1h=405');
+    try {
+      const parsed = new URL(u);
+      parsed.searchParams.delete('w');
+      parsed.searchParams.delete('h');
+      u = parsed.toString();
+    } catch {
+      u = u.replace(/([?&])(?:w|h)=\d+&?/g, '$1').replace(/[?&]$/, '');
+    }
   }
-  // 3. Google Encrypted / User Content thumbnails (=s160 -> =s720)
-  if (u.includes('googleusercontent.com') || u.includes('gstatic.com')) {
-    u = u.replace(/=w\d+-h\d+/g, '=w720-h405').replace(/=s\d+/g, '=s720');
+  // 3. Google Encrypted / User Content thumbnails: upgrade to unconstrained master (=s0)
+  if (u.includes('googleusercontent.com') || u.includes('gstatic.com') || u.includes('ggpht.com')) {
+    u = u
+      .replace(/=w\d+-h\d+(?:-[a-z0-9-]+)*/gi, '=s0')
+      .replace(/=s\d+(?:-[a-z0-9-]+)*/gi, '=s0');
+    try {
+      const parsed = new URL(u);
+      parsed.searchParams.delete('w');
+      parsed.searchParams.delete('h');
+      parsed.searchParams.delete('s');
+      u = parsed.toString();
+    } catch {
+      // keep string replacement result
+    }
   }
-  // 4. Twitter / X
+  // 4. Twitter / X: upgrade to uncompressed master (name=orig)
   if (u.includes('twimg.com') && u.includes('name=')) {
-    u = u.replace(/name=[a-z0-9_]+/i, 'name=large');
+    u = u.replace(/name=[a-z0-9_]+/i, 'name=orig');
   }
   return u;
 }
@@ -176,14 +198,16 @@ function normalizeResult(raw: Record<string, unknown>): QuickSearchResultItem | 
   // Thumbnail: prefer img_src (images), then thumbnail_src, then thumbnail
   const rawImgSrc =
     typeof raw.img_src === 'string' && raw.img_src ? raw.img_src : undefined;
-  const imgSrc = upgradeMediaThumbnailResolution(rawImgSrc);
   const rawThumbnail =
     typeof raw.thumbnail_src === 'string' && raw.thumbnail_src
       ? raw.thumbnail_src
       : typeof raw.thumbnail === 'string' && raw.thumbnail
       ? raw.thumbnail
-      : imgSrc;
-  const thumbnail = upgradeMediaThumbnailResolution(deriveVideoThumbnail(url, rawThumbnail));
+      : rawImgSrc;
+  const imgSrc = upgradeMediaThumbnailResolution(rawImgSrc || rawThumbnail);
+  const thumbnail = upgradeMediaThumbnailResolution(deriveVideoThumbnail(url, rawThumbnail), {
+    preferPinterest736: true,
+  });
 
   // Engine: use first item of engines array, or engine string
   const engine =
@@ -522,12 +546,12 @@ async function fetchDuckDuckGoImages(opts: {
     for (const r of rawList) {
       const rawUrl = String(r.url || '');
       const url = unwrapSearchRedirectUrl(rawUrl) || rawUrl;
-      const imgSrc = upgradeMediaThumbnailResolution(
-        typeof r.image === 'string' && r.image ? r.image : undefined
-      );
-      const thumbnail = upgradeMediaThumbnailResolution(
-        typeof r.thumbnail === 'string' && r.thumbnail ? r.thumbnail : imgSrc
-      );
+      const rawImg = typeof r.image === 'string' && r.image ? r.image : undefined;
+      const rawThumb = typeof r.thumbnail === 'string' && r.thumbnail ? r.thumbnail : rawImg;
+      const imgSrc = upgradeMediaThumbnailResolution(rawImg || rawThumb);
+      const thumbnail = upgradeMediaThumbnailResolution(rawThumb, {
+        preferPinterest736: true,
+      });
       if (!imgSrc && !thumbnail) continue;
 
       const displayDomain =
