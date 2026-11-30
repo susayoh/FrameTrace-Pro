@@ -25,6 +25,8 @@ import {
 import { registerAudioServerRoutes } from './src/audio/audioServerRoutes';
 import { registerHybridSearchPipelineRoutes } from './server/search/pipeline';
 import { resolvePreviewTarget } from './server/search/previewResolver';
+import { runQuickSearch } from './server/search/quickSearch';
+import { fetchReaderView } from './server/search/readerView';
 import {
   buildAntiWikipediaVideoFocusPromptRules,
   deprioritizeWikipediaLinks,
@@ -364,6 +366,52 @@ app.get('/api/preview-resolve', async (req: Request, res: Response) => {
     res.json(result);
   } catch {
     res.status(200).json({ kind: 'unsupported' });
+  }
+});
+
+/**
+ * POST /api/quick-search
+ * Fast 0-Credit SearXNG multi-category search (All / Images / Videos / News).
+ * No Gemini synthesis — raw SearXNG JSON, ~1-2s, 0 credits.
+ */
+app.post('/api/quick-search', async (req: Request, res: Response) => {
+  const { query, tab, pageno, safeSearchOff, searxngUrl } = req.body || {};
+  if (typeof query !== 'string' || !query.trim()) {
+    res.status(400).json({ error: 'Missing query' });
+    return;
+  }
+  try {
+    const outcome = await runQuickSearch({
+      query: query.trim(),
+      tab: tab || 'all',
+      pageno: typeof pageno === 'number' ? pageno : 1,
+      safeSearchOff: Boolean(safeSearchOff),
+      searxngUrl: typeof searxngUrl === 'string' ? searxngUrl : undefined,
+    });
+    res.json(outcome);
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Quick search failed';
+    res.status(500).json({ error: message });
+  }
+});
+
+/**
+ * GET /api/reader-view?url=...
+ * Extracts clean readable article content for the In-App Web Reader Modal.
+ */
+app.get('/api/reader-view', async (req: Request, res: Response) => {
+  const rawUrl = req.query.url;
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+    res.status(400).json({ error: 'Missing ?url query parameter' });
+    return;
+  }
+  try {
+    const article = await fetchReaderView(rawUrl.trim());
+    res.json(article);
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Failed to load reader view';
+    const status = /invalid url|only http|blocked/i.test(message) ? 400 : 502;
+    res.status(status).json({ error: message });
   }
 });
 

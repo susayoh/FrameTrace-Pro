@@ -34,6 +34,7 @@ import {
   ChevronRight,
   Tag,
   Compass,
+  Globe,
 } from 'lucide-react';
 import {
   AggregatedLensMatch,
@@ -122,6 +123,7 @@ import { ReverseImageSearchPanel } from './components/ReverseImageSearchPanel';
 import { DescriptionSearchPanel } from './components/DescriptionSearchPanel';
 import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal';
 import { StudioMiniPlayerOverlay, StudioMusicPlayerPanel } from './components/StudioMusicPlayerPanel';
+import { GoogleQuickTab } from './components/GoogleQuickTab';
 import {
   LOCAL_STORAGE_AUDIO_VOLUME_KEY,
   readPersistedAudioVolume,
@@ -550,7 +552,7 @@ export default function App() {
   // Settings, Codebase Telemetry, DevTools, Startup Screen, Workstation Mode, Audio Volume & History
   const [showStartupScreen, setShowStartupScreen] = useState<boolean>(false);
   const [studioWorkstationMode, setStudioWorkstationMode] = useState<
-    'dual' | 'video' | 'image' | 'describe' | 'songs'
+    'dual' | 'video' | 'image' | 'describe' | 'songs' | 'google'
   >('video');
   const [audioVolume, setAudioVolume] = useState<number>(() => readPersistedAudioVolume(0.9));
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
@@ -1113,7 +1115,7 @@ export default function App() {
           isCompareMode,
           resolutionDisplayMode,
           isSnapToNearestKeyframe,
-          studioWorkstationMode: studioWorkstationMode === 'songs' ? 'video' : studioWorkstationMode,
+          studioWorkstationMode: studioWorkstationMode === 'songs' || studioWorkstationMode === 'google' ? 'video' : studioWorkstationMode,
           retentionPolicy,
           isTrimEnabled,
           trimStartTime,
@@ -3062,6 +3064,7 @@ export default function App() {
       // Ignore if full-screen Compare Modal dialog is open
       if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       if (latestShortcutActionsRef.current.studioWorkstationMode === 'songs') return;
+      if (latestShortcutActionsRef.current.studioWorkstationMode === 'google') return;
 
       const isInteractiveControl =
         tagName === 'BUTTON' ||
@@ -3682,7 +3685,7 @@ export default function App() {
             })}
           </div>
 
-          {studioWorkstationMode !== 'describe' && (
+          {studioWorkstationMode !== 'describe' && studioWorkstationMode !== 'google' && (
             <button
               type="button"
               data-testid="topbar-trace-btn"
@@ -3862,7 +3865,9 @@ export default function App() {
                       ? 'Search Engine'
                       : studioWorkstationMode === 'image'
                         ? 'Reverse Image Search Engine'
-                        : 'Reverse Video & Image Search Engine'}
+                        : studioWorkstationMode === 'google'
+                          ? 'Google Quick Search'
+                          : 'Reverse Video & Image Search Engine'}
                   </p>
                 </div>
                 <h1 className="text-xl sm:text-3xl font-serif-editorial font-semibold text-[#ECEAE4] tracking-tight">
@@ -3870,14 +3875,18 @@ export default function App() {
                     ? 'Search Engine'
                     : studioWorkstationMode === 'image'
                       ? 'Find the Original Source of Any Image'
-                      : 'Find the Original Source of Any Video Clip'}
+                      : studioWorkstationMode === 'google'
+                        ? 'Google Quick Search'
+                        : 'Find the Original Source of Any Video Clip'}
                 </h1>
                 <p className="text-xs sm:text-sm text-[#A6A29A] max-w-2xl leading-relaxed">
                   {studioWorkstationMode === 'describe'
                     ? 'Describe what you are looking for in plain words — visual traits, clothing, objects, setting, quotes, or year — and get ranked matches and verified web links.'
                     : studioWorkstationMode === 'image'
                       ? 'Upload, paste, or crop any still image or screenshot to identify its original source, creator, and matching appearances across the web.'
-                      : 'Upload a video or inspect extracted keyframes to identify the movie, show, creator, spoken quotes, and exact matching links across YouTube, TikTok, Reddit, and the web.'}
+                      : studioWorkstationMode === 'google'
+                        ? 'Fast 0-credit SearXNG-powered search with All, Images, Videos and News tabs — plus a live Google companion window.'
+                        : 'Upload a video or inspect extracted keyframes to identify the movie, show, creator, spoken quotes, and exact matching links across YouTube, TikTok, Reddit, and the web.'}
                 </p>
               </div>
               <div className="flex flex-col items-start sm:items-end gap-1.5">
@@ -4080,6 +4089,21 @@ export default function App() {
                   <Compass className="w-3.5 h-3.5" />
                   <span>Search Engine</span>
                 </button>
+                <button
+                  type="button"
+                  role="tab"
+                  data-testid="workstation-mode-google-btn"
+                  aria-selected={studioWorkstationMode === 'google'}
+                  onClick={() => setStudioWorkstationMode('google')}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
+                    studioWorkstationMode === 'google'
+                      ? 'bg-[#C8A44A] text-[#141311] font-semibold'
+                      : 'text-[#A6A29A] hover:text-[#C8A44A]'
+                  }`}
+                >
+                  <Globe className="w-3.5 h-3.5" />
+                  <span>Google</span>
+                </button>
                 {isDevToolsUnlocked && (
                   <button
                     type="button"
@@ -4100,7 +4124,8 @@ export default function App() {
 
               {studioWorkstationMode !== 'image' &&
                 studioWorkstationMode !== 'describe' &&
-                studioWorkstationMode !== 'songs' && (
+                studioWorkstationMode !== 'songs' &&
+                studioWorkstationMode !== 'google' && (
                   <div className="flex items-center gap-3">
                     <a
                       href="#results-dashboard"
@@ -4189,12 +4214,28 @@ export default function App() {
             />
           )}
 
+          {/* Google Quick Tab — 0-credit SearXNG Google-style search */}
+          {studioWorkstationMode === 'google' && (
+            <GoogleQuickTab
+              searxngUrl={
+                (() => {
+                  try {
+                    return localStorage.getItem('frametrace_searxng_url_v1') || undefined;
+                  } catch {
+                    return undefined;
+                  }
+                })()
+              }
+            />
+          )}
+
           {/* Section 1: Unified Studio Monitor & Pipeline Control Deck */}
           <div
             className={
               studioWorkstationMode === 'image' ||
               studioWorkstationMode === 'describe' ||
-              studioWorkstationMode === 'songs'
+              studioWorkstationMode === 'songs' ||
+              studioWorkstationMode === 'google'
                 ? 'hidden'
                 : 'space-y-6'
             }
