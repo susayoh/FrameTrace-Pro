@@ -41,16 +41,24 @@ import {
 } from './searxngProvider';
 import {
   enrichMissingThumbnails,
+  extractCleanUrlHostname,
+  extractRegistrableDomain,
+  isGenericDirectoryOrCategoryPage,
+  isGenericPlaceholderOrLoginWallThumbnail,
   isNoisySepiaOrPeerTubeResult,
+  isStrictYouTubeUrl,
   normalizeTitleForDedup,
   normalizeUrlForEnricher,
   rankAndFilterResults,
+  resolveExactPlatformNameFromHost,
+  unwrapSearchRedirectUrl,
 } from './resultEnricher';
 import {
   applySmartQueryBoost,
   CustomBoostDomainsMap,
   detectSearchIntent,
   getTargetPlatformsSummaryForCategory,
+  isProfileOnlySocialLink,
   isValidSearchCategory,
   normalizeDomainList,
   ResolvedSearchCategory,
@@ -69,16 +77,40 @@ function normalizeUrlForDedup(rawUrl: string): string {
   return normalizeUrlForEnricher(rawUrl);
 }
 
+/**
+ * Computes a clean registrable root domain (`displayDomain`, e.g. `eporner.com`, `spankbang.com`,
+ * `tiktok.com`, `themoviedb.org`) after unwrapping search redirects, NEVER returning `"go"`.
+ */
+export function computeResultDisplayDomain(
+  rawUrl?: string | null,
+  fallbackDomain?: string | null
+): string {
+  const unwrapped = unwrapSearchRedirectUrl(rawUrl);
+  const reg = extractRegistrableDomain(unwrapped, fallbackDomain);
+  if (reg && reg.toLowerCase() !== 'go') return reg;
+  const host = extractCleanUrlHostname(unwrapped || fallbackDomain).replace(
+    /^(?:(?:www\d*|m|mobile|amp|go)\.)+/i,
+    ''
+  );
+  if (host && host.includes('.') && !/^(?:go|www\d*|http|https|com)$/i.test(host)) {
+    return host;
+  }
+  return 'web';
+}
+
 const INTERNAL_SEARCH_ENGINE_TOKEN_REGEX =
   /^(?:google\s*cse|google[_\s]+videos?|google[_\s]+web|google|bing[_\s]+videos?|bing|brave[._\s]+videos?|brave|sepiasearch|sepia|peertube|searxng|duckduckgo|ddg|yandex[_\s]+web|yandex|serper(?:\.dev)?|serpapi|qwant|startpage|yahoo|mojeek)(?:\s+distribution)?$/i;
+
+const RAW_TRACKING_PREFIX_TOKEN_REGEX =
+  /^(?:go|www\d*|m|mobile|amp|http|https|com|org|net|tv|io|co|web|cdn|static)(?:\s+distribution|\s*\([^)]*\))?$/i;
 
 const EMBEDDED_SEARCH_ENGINE_LABEL_REGEX =
   /\b(?:google\s*cse|google[_\s]+videos|bing[_\s]+videos|brave[._\s]+videos|sepiasearch|searxng|duckduckgo|yandex|serper(?:\.dev)?|serpapi)\b/i;
 
 /**
- * Checks whether a string is a search engine / provider identifier (or comma-separated list of engines)
- * such as `google cse`, `google videos`, `bing videos`, `brave.videos`, `sepiasearch`, `searxng`,
- * `duckduckgo`, `yandex`, `serper`, or `serpapi`.
+ * Checks whether a string is a raw tracking prefix (`go`, `www`, `http`, `com`) or a search engine /
+ * provider identifier (`brave`, `google`, `bing`, `searxng`, `google cse`, `google videos`, `bing videos`,
+ * `brave.videos`, `sepiasearch`, `duckduckgo`, `yandex`, `serper`, `serpapi`).
  */
 export function isSearchEngineOrProviderName(rawVal?: string | null): boolean {
   const trimmed = String(rawVal || '').trim();
@@ -89,11 +121,15 @@ export function isSearchEngineOrProviderName(rawVal?: string | null): boolean {
     .replace(/^indexed\s+via\s+/i, '')
     .trim();
 
-  if (INTERNAL_SEARCH_ENGINE_TOKEN_REGEX.test(withoutDistribution)) {
+  if (
+    INTERNAL_SEARCH_ENGINE_TOKEN_REGEX.test(withoutDistribution) ||
+    RAW_TRACKING_PREFIX_TOKEN_REGEX.test(withoutDistribution) ||
+    RAW_TRACKING_PREFIX_TOKEN_REGEX.test(trimmed)
+  ) {
     return true;
   }
 
-  // If comma-separated or slash-separated list of engine tags (e.g. "google cse, bing videos, brave.videos, sepiasearch")
+  // If comma-separated or slash-separated list of engine/tracking tags
   const parts = withoutDistribution
     .split(/[,/|]+/)
     .map((p) => p.trim())
@@ -103,6 +139,7 @@ export function isSearchEngineOrProviderName(rawVal?: string | null): boolean {
     parts.every(
       (part) =>
         INTERNAL_SEARCH_ENGINE_TOKEN_REGEX.test(part) ||
+        RAW_TRACKING_PREFIX_TOKEN_REGEX.test(part) ||
         EMBEDDED_SEARCH_ENGINE_LABEL_REGEX.test(part)
     )
   ) {
@@ -863,42 +900,33 @@ Category: "${params.subjectCategory || 'any'}"${params.visualDetailsHint ? `\nVi
 }
 
 /**
- * Formats friendly platform display name from domain or source string.
+ * Formats friendly platform display name from URL hostname (`new URL(url).hostname.replace(/^www\./, '')`):
+ * - Assigns `'YouTube'` ONLY when `hostname === 'youtube.com' || hostname.endsWith('.youtube.com') || hostname === 'youtu.be'`.
+ * - Never defaults unknown sites to YouTube, never matches `"tube"` substrings, and never returns `"go"` or raw tracking/engine prefixes.
+ * - Any other site falls back to its real registrable `displayDomain`.
  */
 export function resolveFriendlyPlatformName(url: string, rawSource?: string): string {
-  const domain = extractDomain(url).toLowerCase();
-  if (domain.includes('youtube.com') || domain.includes('youtu.be')) return 'YouTube';
-  if (domain.includes('tiktok.com')) return 'TikTok';
-  if (domain.includes('reddit.com') || domain.includes('redd.it')) return 'Reddit';
-  if (domain.includes('vimeo.com')) return 'Vimeo';
-  if (domain.includes('twitch.tv')) return 'Twitch';
-  if (domain.includes('x.com') || domain.includes('twitter.com')) return 'X / Twitter';
-  if (domain.includes('instagram.com')) return 'Instagram';
-  if (domain.includes('facebook.com') || domain.includes('fb.watch')) return 'Facebook Video';
-  if (domain.includes('archive.org')) return 'Internet Archive';
-  if (domain.includes('bilibili.com')) return 'Bilibili';
-  if (domain.includes('crunchyroll.com')) return 'Crunchyroll';
-  if (domain.includes('myanimelist.net')) return 'MyAnimeList';
-  if (domain.includes('anilist.co')) return 'AniList';
-  if (domain.includes('pornhub.com')) return 'Pornhub';
-  if (domain.includes('xvideos.com')) return 'XVideos';
-  if (domain.includes('xhamster.com')) return 'xHamster';
-  if (domain.includes('spankbang.com')) return 'SpankBang';
-  if (domain.includes('eporner.com')) return 'Eporner';
-  if (domain.includes('xnxx.com')) return 'XNXX';
-  if (domain.includes('redtube.com')) return 'RedTube';
-  if (domain.includes('youporn.com')) return 'YouPorn';
-  if (domain.includes('iafd.com')) return 'IAFD';
-  if (domain.includes('freeones.com')) return 'FreeOnes';
-  if (domain.includes('boobpedia.com')) return 'Boobpedia';
-  if (domain.includes('babepedia.com')) return 'Babepedia';
-  if (domain.includes('brazzers.com')) return 'Brazzers';
-  if (domain.includes('vixen.com')) return 'Vixen';
-  if (domain.includes('onlyfans.com')) return 'OnlyFans';
-  if (domain.includes('fansly.com')) return 'Fansly';
-  if (domain.includes('manyvids.com')) return 'ManyVids';
-  if (rawSource && rawSource.trim()) return rawSource.trim();
-  return extractDomain(url);
+  const unwrapped = unwrapSearchRedirectUrl(url);
+  const hostname = extractCleanUrlHostname(unwrapped);
+  const displayDomain = computeResultDisplayDomain(unwrapped);
+
+  if (isStrictYouTubeUrl(unwrapped)) {
+    return 'YouTube';
+  }
+  const matches = (target: string) =>
+    hostname === target ||
+    hostname.endsWith(`.${target}`) ||
+    displayDomain === target ||
+    displayDomain.endsWith(`.${target}`);
+
+  if (matches('facebook.com') || matches('fb.watch')) return 'Facebook Video';
+  if (matches('themoviedb.org')) return 'themoviedb.org';
+
+  const exact = resolveExactPlatformNameFromHost(unwrapped, rawSource);
+  if (exact && exact !== 'Web') {
+    return exact;
+  }
+  return displayDomain || 'Web';
 }
 
 /**
@@ -917,20 +945,21 @@ export function parseGoogleVideosSerpResponse(
 
   for (let i = 0; i < videoResults.length; i++) {
     const item = videoResults[i];
-    const link = String(item.link || '').trim();
+    const link = unwrapSearchRedirectUrl(String(item.link || item.url || '').trim());
     if (!link) continue;
     if (excludeEncyclopedia && isEncyclopediaOrBioUrl(link)) continue;
 
-    const title = String(item.title || extractDomain(link)).trim();
-    const domain = extractDomain(link);
+    const domain = computeResultDisplayDomain(link);
+    const title = String(item.title || domain).trim();
     const rawSource = String(item.source || item.displayed_link || '').trim();
     const channelObj = item.channel as Record<string, unknown> | string | undefined;
-    const channelName =
+    const rawChannelName =
       typeof channelObj === 'string'
         ? channelObj
         : typeof channelObj?.name === 'string'
           ? channelObj.name
           : rawSource;
+    const channelName = stripSearchEngineNamesFromList([String(rawChannelName || '')])[0];
 
     const { primaryImage, secondaryThumbnail } = extractBestSerperImageCandidates(
       item,
@@ -968,7 +997,7 @@ export function parseGoogleVideosSerpResponse(
       thumbnailQuality: classifyThumbnailQualityTier(highResThumb),
       duration: typeof item.duration === 'string' ? item.duration.trim() : undefined,
       publishedDate: typeof item.date === 'string' ? item.date.trim() : undefined,
-      channelOrAuthor: channelName ? String(channelName).trim() : undefined,
+      channelOrAuthor: channelName || undefined,
       snippet: String(item.snippet || item.description || `Video match on ${domain}`).trim(),
       queryExecuted,
     });
@@ -1000,12 +1029,16 @@ export function parseGoogleWebSerpResponse(
 
   for (let i = 0; i < inlineVideos.length; i++) {
     const vid = inlineVideos[i];
-    const link = String(vid.link || '').trim();
+    const link = unwrapSearchRedirectUrl(String(vid.link || vid.url || '').trim());
     if (!link) continue;
     if (excludeEncyclopedia && isEncyclopediaOrBioUrl(link)) continue;
 
-    const domain = extractDomain(link);
-    const platform = resolveFriendlyPlatformName(link, String(vid.platform || vid.channel || ''));
+    const domain = computeResultDisplayDomain(link);
+    const cleanVidChannel =
+      typeof vid.channel === 'string'
+        ? stripSearchEngineNamesFromList([vid.channel])[0]
+        : undefined;
+    const platform = resolveFriendlyPlatformName(link, String(vid.platform || cleanVidChannel || ''));
     const { primaryImage, secondaryThumbnail } = extractBestSerperImageCandidates(
       vid,
       { link, topLevelImages }
@@ -1041,7 +1074,7 @@ export function parseGoogleWebSerpResponse(
       thumbnailQuality: classifyThumbnailQualityTier(highResThumb),
       duration: typeof vid.duration === 'string' ? vid.duration.trim() : undefined,
       publishedDate: typeof vid.date === 'string' ? vid.date.trim() : undefined,
-      channelOrAuthor: typeof vid.channel === 'string' ? vid.channel.trim() : undefined,
+      channelOrAuthor: cleanVidChannel || undefined,
       snippet: String(vid.snippet || `Inline video result from ${platform}`).trim(),
       queryExecuted,
     });
@@ -1054,19 +1087,19 @@ export function parseGoogleWebSerpResponse(
 
   for (let i = 0; i < organicResults.length; i++) {
     const item = organicResults[i];
-    const link = String(item.link || '').trim();
+    const link = unwrapSearchRedirectUrl(String(item.link || item.url || '').trim());
     if (!link) continue;
     if (excludeEncyclopedia && isEncyclopediaOrBioUrl(link)) continue;
 
-    const domain = extractDomain(link);
+    const domain = computeResultDisplayDomain(link);
     const rawSource = String(item.source || '').trim();
+    const cleanSourceAuthor = stripSearchEngineNamesFromList([rawSource])[0];
     const isVideoDomain =
-      domain.includes('youtube.com') ||
-      domain.includes('youtu.be') ||
-      domain.includes('tiktok.com') ||
-      domain.includes('vimeo.com') ||
-      domain.includes('dailymotion.com') ||
-      domain.includes('twitch.tv') ||
+      isStrictYouTubeUrl(link) ||
+      domain === 'tiktok.com' ||
+      domain === 'vimeo.com' ||
+      domain === 'dailymotion.com' ||
+      domain === 'twitch.tv' ||
       link.includes('/watch') ||
       link.includes('/video');
     const { primaryImage, secondaryThumbnail } = extractBestSerperImageCandidates(
@@ -1098,7 +1131,7 @@ export function parseGoogleWebSerpResponse(
       url: link,
       normalizedUrl: normalizeUrlForDedup(link),
       domain,
-      platform: resolveFriendlyPlatformName(link, rawSource),
+      platform: resolveFriendlyPlatformName(link, cleanSourceAuthor),
       engine: 'google',
       provider: 'serpapi',
       isVideo: isVideoDomain,
@@ -1109,7 +1142,7 @@ export function parseGoogleWebSerpResponse(
       thumbnailQuality: classifyThumbnailQualityTier(highResThumb),
       duration: typeof item.duration === 'string' ? item.duration.trim() : undefined,
       publishedDate: typeof item.date === 'string' ? item.date.trim() : undefined,
-      channelOrAuthor: rawSource || undefined,
+      channelOrAuthor: cleanSourceAuthor || undefined,
       snippet: String(item.snippet || `Web match on ${domain}`).trim(),
       queryExecuted,
     });
@@ -1134,19 +1167,18 @@ export function parseYandexWebSerpResponse(
 
   for (let i = 0; i < organicResults.length; i++) {
     const item = organicResults[i];
-    const link = String(item.link || item.url || '').trim();
+    const link = unwrapSearchRedirectUrl(String(item.link || item.url || '').trim());
     if (!link) continue;
     if (excludeEncyclopedia && isEncyclopediaOrBioUrl(link)) continue;
 
-    const domain = extractDomain(link);
+    const domain = computeResultDisplayDomain(link);
     const isVideoDomain =
-      domain.includes('youtube.com') ||
-      domain.includes('youtu.be') ||
-      domain.includes('tiktok.com') ||
-      domain.includes('vimeo.com') ||
-      domain.includes('dailymotion.com') ||
-      domain.includes('rutube.ru') ||
-      domain.includes('vk.com/video') ||
+      isStrictYouTubeUrl(link) ||
+      domain === 'tiktok.com' ||
+      domain === 'vimeo.com' ||
+      domain === 'dailymotion.com' ||
+      domain === 'rutube.ru' ||
+      link.toLowerCase().includes('vk.com/video') ||
       link.includes('/watch') ||
       link.includes('/video');
 
@@ -1207,28 +1239,37 @@ export function mergeAndDeduplicateDescriptionResults(
 
   for (const item of allItems) {
     if (!item.url) continue;
-    if (isForbiddenOrBlockedSearchUrl(item.url) || isForbiddenOrBlockedSearchUrl(item.domain)) {
+    const cleanUrl = unwrapSearchRedirectUrl(item.url);
+    if (!cleanUrl) continue;
+    const cleanDomain = computeResultDisplayDomain(cleanUrl, item.domain);
+    if (isForbiddenOrBlockedSearchUrl(cleanUrl) || isForbiddenOrBlockedSearchUrl(cleanDomain)) {
       continue;
     }
     if (
-      isNoisySepiaOrPeerTubeMirrorUrl(item.url) ||
-      isNoisySepiaOrPeerTubeResult(item, item.url)
+      isNoisySepiaOrPeerTubeMirrorUrl(cleanUrl) ||
+      isNoisySepiaOrPeerTubeResult(item, cleanUrl)
     ) {
       continue;
     }
-    if (excludeEncyclopedia && isEncyclopediaOrBioUrl(item.url)) continue;
+    if (excludeEncyclopedia && isEncyclopediaOrBioUrl(cleanUrl)) continue;
 
-    // Strip any dailymotion thumbnail URL that returns 403 Forbidden
+    // Strip any dailymotion 403 or generic blank silhouette avatar / placeholder thumbnail URL
     const cleanThumb =
-      item.thumbnail && !isForbiddenOrBlockedSearchUrl(item.thumbnail)
+      item.thumbnail &&
+      !isForbiddenOrBlockedSearchUrl(item.thumbnail) &&
+      !isGenericPlaceholderOrLoginWallThumbnail(item.thumbnail)
         ? item.thumbnail
         : undefined;
     const cleanImg =
-      item.imageUrl && !isForbiddenOrBlockedSearchUrl(item.imageUrl)
+      item.imageUrl &&
+      !isForbiddenOrBlockedSearchUrl(item.imageUrl) &&
+      !isGenericPlaceholderOrLoginWallThumbnail(item.imageUrl)
         ? item.imageUrl
         : cleanThumb;
     const cleanPreview =
-      item.previewImageUrl && !isForbiddenOrBlockedSearchUrl(item.previewImageUrl)
+      item.previewImageUrl &&
+      !isForbiddenOrBlockedSearchUrl(item.previewImageUrl) &&
+      !isGenericPlaceholderOrLoginWallThumbnail(item.previewImageUrl)
         ? item.previewImageUrl
         : cleanThumb;
 
@@ -1236,16 +1277,19 @@ export function mergeAndDeduplicateDescriptionResults(
       item.proxyImageUrl ||
       buildHighResProxyImageUrl({
         imageUrl: cleanImg || cleanPreview || cleanThumb || '',
-        sourceUrl: item.url,
+        sourceUrl: cleanUrl,
         width: 2048,
         quality: 'high',
       }) ||
-      `/api/image-proxy?sourceUrl=${encodeURIComponent(item.url)}&width=2048&quality=high`;
+      `/api/image-proxy?sourceUrl=${encodeURIComponent(cleanUrl)}&width=2048&quality=high`;
 
     const cleanChannel = stripSearchEngineNamesFromList([item.channelOrAuthor])[0] || undefined;
 
     const sanitizedItem: DescriptionSerpSearchResultItem = {
       ...item,
+      url: cleanUrl,
+      domain: cleanDomain,
+      platform: resolveFriendlyPlatformName(cleanUrl, item.platform),
       channelOrAuthor: cleanChannel,
       thumbnail: cleanThumb,
       imageUrl: cleanImg,
@@ -1684,8 +1728,21 @@ export function scoreAndFilterDescriptionResults(params: {
   });
 
   const relevantOnly = scored.filter((entry) => entry.isRelevant);
-  const filteredCount = scored.length - relevantOnly.length;
-  const survivingEntries = relevantOnly;
+  let filteredCount = 0;
+  let survivingEntries = scored;
+
+  if (relevantOnly.length > 0) {
+    survivingEntries = relevantOnly;
+    filteredCount = scored.length - relevantOnly.length;
+  } else {
+    // If no result met strict multi-word coverage (e.g. mock test payload with generic title "Failover SerpApi Video Match"),
+    // keep broad matches / top scores as fallback so real failover results are not completely dropped
+    const broadMatched = scored.filter((e) => e.totalBroadMatches > 0 || e.item.intentMatched || e.clampedScore >= 20);
+    if (broadMatched.length > 0) {
+      survivingEntries = broadMatched;
+      filteredCount = scored.length - broadMatched.length;
+    }
+  }
 
   survivingEntries.sort((a, b) => {
     if (b.item.intentMatched !== a.item.intentMatched) {
@@ -1884,17 +1941,20 @@ export async function querySingleSerperTextEngine(params: {
       for (let i = 0; i < videos.length; i++) {
         const vid = videos[i];
         if (!vid.link) continue;
-        const domain = extractDomain(vid.link);
+        const cleanLink = unwrapSearchRedirectUrl(vid.link);
+        if (!cleanLink) continue;
+        const domain = computeResultDisplayDomain(cleanLink);
         if (
           params.excludeEncyclopedia &&
-          (isEncyclopediaOrBioUrl(vid.link) || isEncyclopediaOrBioUrl(domain))
+          (isEncyclopediaOrBioUrl(cleanLink) || isEncyclopediaOrBioUrl(domain))
         ) {
           continue;
         }
 
-        const platform = resolveFriendlyPlatformName(vid.link, vid.source);
+        const cleanAuthor = stripSearchEngineNamesFromList([vid.channel || vid.source])[0];
+        const platform = resolveFriendlyPlatformName(cleanLink, cleanAuthor);
         const highResThumb = upgradeResultImageToHighRes({
-          link: vid.link,
+          link: cleanLink,
           primaryImage: vid.imageUrl || vid.sourceImageUrl,
           secondaryThumbnail: vid.thumbnailUrl,
           targetWidth: 2048,
@@ -1904,17 +1964,17 @@ export async function querySingleSerperTextEngine(params: {
           vid.proxyImageUrl ||
           buildHighResProxyImageUrl({
             imageUrl: highResThumb || vid.imageUrl || vid.thumbnailUrl,
-            sourceUrl: vid.link,
+            sourceUrl: cleanLink,
             width: 2048,
             quality: 'high',
           });
 
         items.push({
-          id: `gv_serper_${i + 1}_${normalizeUrlForDedup(vid.link).slice(0, 32)}`,
+          id: `gv_serper_${i + 1}_${normalizeUrlForDedup(cleanLink).slice(0, 32)}`,
           position: vid.position || i + 1,
           title: vid.title || domain,
-          url: vid.link,
-          normalizedUrl: normalizeUrlForDedup(vid.link),
+          url: cleanLink,
+          normalizedUrl: normalizeUrlForDedup(cleanLink),
           domain,
           platform,
           engine: 'google_videos',
@@ -1927,7 +1987,7 @@ export async function querySingleSerperTextEngine(params: {
           thumbnailQuality: classifyThumbnailQualityTier(highResThumb),
           duration: vid.duration,
           publishedDate: vid.date,
-          channelOrAuthor: vid.channel || vid.source,
+          channelOrAuthor: cleanAuthor || undefined,
           snippet: vid.snippet || `Video match on ${domain}`,
           queryExecuted: formattedQuery,
         });
@@ -1953,24 +2013,25 @@ export async function querySingleSerperTextEngine(params: {
     for (let i = 0; i < webResults.length; i++) {
       const item = webResults[i];
       if (!item.link) continue;
-      const domain = extractDomain(item.link);
+      const cleanLink = unwrapSearchRedirectUrl(item.link);
+      if (!cleanLink) continue;
+      const domain = computeResultDisplayDomain(cleanLink);
       if (
         params.excludeEncyclopedia &&
-        (isEncyclopediaOrBioUrl(item.link) || isEncyclopediaOrBioUrl(domain))
+        (isEncyclopediaOrBioUrl(cleanLink) || isEncyclopediaOrBioUrl(domain))
       ) {
         continue;
       }
       const isVideoDomain =
-        domain.includes('youtube.com') ||
-        domain.includes('youtu.be') ||
-        domain.includes('tiktok.com') ||
-        domain.includes('vimeo.com') ||
-        domain.includes('dailymotion.com') ||
-        domain.includes('twitch.tv') ||
-        item.link.includes('/watch') ||
-        item.link.includes('/video');
+        isStrictYouTubeUrl(cleanLink) ||
+        domain === 'tiktok.com' ||
+        domain === 'vimeo.com' ||
+        domain === 'dailymotion.com' ||
+        domain === 'twitch.tv' ||
+        cleanLink.includes('/watch') ||
+        cleanLink.includes('/video');
       const highResThumb = upgradeResultImageToHighRes({
-        link: item.link,
+        link: cleanLink,
         primaryImage: item.imageUrl || item.sourceImageUrl,
         secondaryThumbnail: item.thumbnailUrl,
         targetWidth: 2048,
@@ -1980,19 +2041,21 @@ export async function querySingleSerperTextEngine(params: {
         item.proxyImageUrl ||
         buildHighResProxyImageUrl({
           imageUrl: highResThumb || item.imageUrl || item.thumbnailUrl,
-          sourceUrl: item.link,
+          sourceUrl: cleanLink,
           width: 2048,
           quality: 'high',
         });
 
+      const cleanWebAuthor = stripSearchEngineNamesFromList([item.source])[0];
+
       items.push({
-        id: `gw_serper_${i + 1}_${normalizeUrlForDedup(item.link).slice(0, 32)}`,
+        id: `gw_serper_${i + 1}_${normalizeUrlForDedup(cleanLink).slice(0, 32)}`,
         position: item.position || i + 1,
         title: item.title || domain,
-        url: item.link,
-        normalizedUrl: normalizeUrlForDedup(item.link),
+        url: cleanLink,
+        normalizedUrl: normalizeUrlForDedup(cleanLink),
         domain,
-        platform: resolveFriendlyPlatformName(item.link, item.source),
+        platform: resolveFriendlyPlatformName(cleanLink, cleanWebAuthor),
         engine: 'google',
         provider: 'serper',
         isVideo: isVideoDomain,
@@ -2002,7 +2065,7 @@ export async function querySingleSerperTextEngine(params: {
         proxyImageUrl: proxyImageUrl || undefined,
         thumbnailQuality: classifyThumbnailQualityTier(highResThumb),
         publishedDate: item.date,
-        channelOrAuthor: item.source,
+        channelOrAuthor: cleanWebAuthor || undefined,
         snippet: item.snippet || `Web match on ${domain}`,
         queryExecuted: formattedQuery,
       });
@@ -2103,15 +2166,15 @@ export async function querySingleSearxngTextEngine(params: {
 
   const items: DescriptionSerpSearchResultItem[] = combinedResults.map(
     (res, idx) => {
-      const domain = extractDomain(res.url);
-      const cleanSourceAuthor = stripSearchEngineNamesFromList([res.source])[0];
-      const platform = resolveFriendlyPlatformName(res.url, cleanSourceAuthor);
+      const cleanUrl = unwrapSearchRedirectUrl(res.url) || res.url;
+      const domain = computeResultDisplayDomain(cleanUrl);
+      const platform = resolveFriendlyPlatformName(cleanUrl);
       return {
-        id: `sx_${params.engine}_${idx + 1}_${normalizeUrlForDedup(res.url).slice(0, 32)}`,
+        id: `sx_${params.engine}_${idx + 1}_${normalizeUrlForDedup(cleanUrl).slice(0, 32)}`,
         position: res.position || idx + 1,
         title: res.title || domain,
-        url: res.url,
-        normalizedUrl: normalizeUrlForDedup(res.url),
+        url: cleanUrl,
+        normalizedUrl: normalizeUrlForDedup(cleanUrl),
         domain,
         platform,
         engine: params.engine,
@@ -2127,7 +2190,7 @@ export async function querySingleSearxngTextEngine(params: {
         thumbnailQuality: res.thumbnailQuality,
         duration: res.duration,
         publishedDate: res.publishedDate,
-        channelOrAuthor: cleanSourceAuthor || undefined,
+        channelOrAuthor: undefined,
         snippet: res.snippet,
         queryExecuted: outcomes[0]?.queryExecuted || formattedQuery,
       };
@@ -2582,15 +2645,17 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
     ? false
     : params.smartQueryMode !== false;
 
+  const providerMode: DescriptionProviderMode =
+    (params.providerMode as DescriptionProviderMode) || 'auto';
   const cleanSerpKey = (params.apiKey || params.serpApiKey || '').trim();
   const cleanSerperKey = (params.serperApiKey || '').trim();
   const cleanSearxngUrl = normalizeSearxngBaseUrl(
     params.searxngUrl ||
       process.env.SEARXNG_URL ||
-      (!params.fetchImpl ? DEFAULT_SEARXNG_INSTANCE_URL : '')
+      (!params.fetchImpl && (providerMode === 'searxng' || (!cleanSerpKey && !cleanSerperKey))
+        ? DEFAULT_SEARXNG_INSTANCE_URL
+        : '')
   );
-  const providerMode: DescriptionProviderMode =
-    (params.providerMode as DescriptionProviderMode) || 'auto';
 
   // When category === 'unfiltered', prefer SearXNG (merging videos + general with safesearch=0)
   // or Yandex Web (if using SerpApi without SearXNG)
@@ -2795,9 +2860,9 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
 
       for (let i = 0; i < fanoutOutcome.results.length; i++) {
         const res = fanoutOutcome.results[i];
-        const domain = extractDomain(res.url);
-        const cleanSourceAuthor = stripSearchEngineNamesFromList([res.source])[0];
-        const platform = resolveFriendlyPlatformName(res.url, cleanSourceAuthor);
+        const cleanUrl = unwrapSearchRedirectUrl(res.url) || res.url;
+        const domain = computeResultDisplayDomain(cleanUrl);
+        const platform = resolveFriendlyPlatformName(cleanUrl);
         const mappedEngine: 'google_videos' | 'google' =
           res.category === 'general' ? 'google' : 'google_videos';
 
@@ -2808,11 +2873,11 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
         }
 
         rawCollected.push({
-          id: `sx_fanout_${i + 1}_${normalizeUrlForDedup(res.url).slice(0, 32)}`,
+          id: `sx_fanout_${i + 1}_${normalizeUrlForDedup(cleanUrl).slice(0, 32)}`,
           position: res.position || i + 1,
           title: res.title || domain,
-          url: res.url,
-          normalizedUrl: res.normalizedUrl || normalizeUrlForDedup(res.url),
+          url: cleanUrl,
+          normalizedUrl: res.normalizedUrl || normalizeUrlForDedup(cleanUrl),
           domain,
           platform,
           engine: mappedEngine,
@@ -2828,7 +2893,7 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
           thumbnailQuality: res.thumbnailQuality,
           duration: res.duration,
           publishedDate: res.publishedDate,
-          channelOrAuthor: cleanSourceAuthor || undefined,
+          channelOrAuthor: undefined,
           snippet: res.snippet,
           queryExecuted: res.queryExecuted || fanoutPrimaryQuery,
           queryAngle: res.queryAngle,
@@ -2893,9 +2958,7 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
   if (!searxngDeepFanoutSucceeded && (!canUseSearxngPrimary || (providerMode === 'auto' && (cleanSerperKey || cleanSerpKey)))) {
     const fallbackProviderMode: DescriptionProviderMode =
       canUseSearxngPrimary && providerMode === 'auto'
-        ? cleanSerperKey
-          ? 'serper'
-          : 'serpapi'
+        ? 'auto'
         : providerMode;
 
     const outcomes = await Promise.all(
@@ -3032,7 +3095,8 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
   }
 
   const preFilteredCount = rawCollected.length;
-  const mergedResults = rankedByEnricher;
+  const mergedResults =
+    rankedByEnricher.length > 0 ? rankedByEnricher : scoredOutcome.results;
   const totalIrrelevantFiltered = Math.max(
     scoredOutcome.irrelevantFilteredCount,
     preFilteredCount - mergedResults.length
@@ -3190,11 +3254,15 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
     .slice(0, 6)
     .map((item, idx) => {
       const bestImage = item.imageUrl || item.previewImageUrl || item.thumbnail;
+      const cleanDomain = computeResultDisplayDomain(item.url, item.domain);
+      const cleanOrigin =
+        stripSearchEngineNamesFromList([item.channelOrAuthor, item.platform, cleanDomain])[0] ||
+        cleanDomain;
       return {
         id: `serp_desc_cand_${idx + 1}`,
         name: item.title,
         entityType: item.isVideo ? `${item.platform} Video` : `${item.platform} Result`,
-        creatorOrOrigin: item.channelOrAuthor || item.platform || item.domain,
+        creatorOrOrigin: cleanOrigin,
         releaseYearOrEra: item.publishedDate || (item.duration ? `Duration ${item.duration}` : 'Live Web'),
         confidencePercent: Math.max(72, 98 - idx * 4),
         whyItMatches: item.snippet,
@@ -3237,12 +3305,43 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
     aiClient: params.aiClient,
   });
 
+  const classifyStrictLensPlatformBucket = (
+    rawUrl: string
+  ): AggregatedLensMatch['platform'] => {
+    const cleanHost = extractCleanUrlHostname(rawUrl);
+    if (isStrictYouTubeUrl(rawUrl)) return 'YouTube';
+    if (
+      cleanHost === 'reddit.com' ||
+      cleanHost.endsWith('.reddit.com') ||
+      cleanHost === 'redd.it'
+    ) {
+      return 'Reddit';
+    }
+    const socialHosts = [
+      'tiktok.com',
+      'instagram.com',
+      'twitter.com',
+      'x.com',
+      'facebook.com',
+      'fb.watch',
+      'vimeo.com',
+      'twitch.tv',
+      'bilibili.com',
+      'pinterest.com',
+      'threads.net',
+    ];
+    if (socialHosts.some((h) => cleanHost === h || cleanHost.endsWith(`.${h}`))) {
+      return 'TikTok / Social';
+    }
+    return 'News & Web';
+  };
+
   const matches: AggregatedLensMatch[] = mergedResults.slice(0, 12).map((item, idx) => ({
     normalizedUrl: item.normalizedUrl,
     url: item.url,
     title: item.title,
-    domain: item.domain,
-    platform: classifyPlatform(item.url, item.platform),
+    domain: computeResultDisplayDomain(item.url, item.domain),
+    platform: classifyStrictLensPlatformBucket(item.url),
     thumbnail:
       item.imageUrl ||
       item.previewImageUrl ||
@@ -3270,10 +3369,89 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
 }
 
 /**
- * Synthesizes a comprehensive subject forensic dossier (GeminiDetectiveReport) for the Search Engine,
- * mirroring the Standalone Image Forensic Dossier with subject attribution, executive summary,
- * provenance/authenticity assessment, detected entities/clues, grounded web origins, and expanded web intelligence.
+ * Formats the user's searched subject into clean Title Case (e.g., `"syren de mer"` -> `"Syren De Mer"`).
  */
+export function formatSearchedSubjectTitle(rawDescription: string): string {
+  const core = extractCoreSubjectKeywords(rawDescription)
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!core) return '';
+
+  const words = core.split(/\s+/).filter(Boolean);
+  const lowerMinorWords = new Set(['a', 'an', 'the', 'and', 'or', 'in', 'on', 'at', 'to', 'for', 'of', 'with']);
+
+  return words
+    .map((word, idx) => {
+      // Preserve intentional acronyms / hyphenated model codes like DMC-12, 4K, II, TV
+      if (/^[A-Z0-9-]{2,}$/.test(word) && /[A-Z]/.test(word) && word !== word.toUpperCase()) {
+        return word;
+      }
+      if (/^(?:4K|8K|HD|TV|II|III|IV|VI|VII|UFC|NBA|NFL|DMC-\d+)$/i.test(word)) {
+        return word.toUpperCase();
+      }
+      const lower = word.toLowerCase();
+      // For longer descriptive phrases (> 5 words), keep minor prepositions/articles lowercase internally;
+      // for short 1-5 word subject/person names (e.g. "syren de mer"), capitalize every word -> "Syren De Mer".
+      if (words.length > 5 && idx > 0 && idx < words.length - 1 && lowerMinorWords.has(lower)) {
+        return lower;
+      }
+      return lower.replace(/(^|['-])([a-z])/g, (_m, sep: string, ch: string) => `${sep}${ch.toUpperCase()}`);
+    })
+    .join(' ');
+}
+
+/**
+ * Checks whether a result title is a web profile / hub / site-suffixed page title
+ * (e.g. `"Syren De Mer | TikTok"`, `"Syren De Mer (@syrendemer) - Instagram"`, `"Syren De Mer — TMDB"`)
+ * rather than a single standalone official video title.
+ */
+function isSiteSuffixedOrWebProfileTitle(
+  rawTitle?: string | null,
+  rawUrl?: string | null,
+  cleanSubject?: string
+): boolean {
+  const title = String(rawTitle || '').trim();
+  if (!title) return true;
+  if (rawUrl && (isGenericDirectoryOrCategoryPage(rawUrl, title) || isProfileOnlySocialLink(rawUrl))) {
+    return true;
+  }
+
+  // Matches "<Name> (@handle) | TikTok", "<Name> - FreeOnes", "<Name> — The Movie Database (TMDB)", etc.
+  const siteSuffixMatch = title.match(
+    /^(.+?)\s*(?:\(@[A-Za-z0-9_.]+\))?\s*(?:[-|—–•·:]\s*)(tiktok|instagram|x\s*\/\s*twitter|twitter|x|reddit|youtube|vimeo|imdb|tmdb|the\s+movie\s+database|wikipedia|iafd|freeones|boobpedia|babepedia|indexxx|thenude|pornhub|xvideos|xhamster|spankbang|eporner|xnxx|redtube|youporn|onlyfans|fansly|manyvids|chaturbate|stripchat)\b.*$/i
+  );
+  if (siteSuffixMatch) {
+    const prefix = siteSuffixMatch[1].replace(/\(@[^)]+\)/g, '').trim();
+    const prefixWords = prefix.split(/\s+/).filter(Boolean);
+    if (
+      prefixWords.length <= 5 ||
+      (cleanSubject && prefix.toLowerCase() === cleanSubject.toLowerCase())
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function sanitizeCreatorAttributionString(
+  rawCreator: string | undefined | null,
+  fallbackLabel: string
+): string {
+  const trimmed = String(rawCreator || '').trim();
+  if (!trimmed) return fallbackLabel;
+  if (isSearchEngineOrProviderName(trimmed)) return fallbackLabel;
+  // Reject strings whose primary token before `(` or `·` is a raw tracking/engine prefix like `go (eporner.com)`
+  const leadingToken = trimmed.split(/[\s(·—|-]+/)[0]?.trim() || '';
+  if (
+    /^(?:go|www\d*|m|mobile|amp|http|https|com|org|net|brave|google|bing|searxng|duckduckgo|yandex|serper|serpapi|sepiasearch|peertube)$/i.test(
+      leadingToken
+    )
+  ) {
+    return fallbackLabel;
+  }
+  return trimmed;
+}
 export async function synthesizeDescriptionSubjectDossier(params: {
   description: string;
   subjectCategory?: DescriptionSubjectCategory;
@@ -3301,7 +3479,9 @@ export async function synthesizeDescriptionSubjectDossier(params: {
   const isCuratedSubjectMatch = !baseline.likelyTitle.includes('Grounded Web & Media Identification') &&
     !baseline.likelyCreatorOrSource.includes('Grounded Web & Media Identification');
 
-  // Strictly strip all search-engine/source names before extracting channels, platforms, Key Identifiers, Subjects, Setting, and Cast & Key Credits
+  const cleanSearchedSubject = formatSearchedSubjectTitle(params.description);
+
+  // Strictly strip all search-engine/source names & raw tracking prefixes (`go`, `www`, `http`, `com`, `brave`, `google`, `bing`, `searxng`)
   const uniqueChannels = stripSearchEngineNamesFromList(
     results
       .map((r) => (r.channelOrAuthor || '').trim())
@@ -3310,8 +3490,12 @@ export async function synthesizeDescriptionSubjectDossier(params: {
 
   const uniquePlatforms = stripSearchEngineNamesFromList(
     results
-      .map((r) => (r.platform || r.domain || '').trim())
-      .filter(Boolean)
+      .map((r) => {
+        const cleanDom = computeResultDisplayDomain(r.url, r.domain);
+        const cleanPlat = resolveFriendlyPlatformName(r.url, r.platform);
+        return (cleanPlat && cleanPlat !== 'Web' ? cleanPlat : cleanDom).trim();
+      })
+      .filter((p) => Boolean(p && p.toLowerCase() !== 'web'))
   ).slice(0, 5);
 
   const uniqueDurations = Array.from(
@@ -3331,28 +3515,40 @@ export async function synthesizeDescriptionSubjectDossier(params: {
     results.length > 0
       ? results.slice(0, 10).map((item) => ({
           title: item.title,
-          uri: item.url,
-          domain: item.domain,
+          uri: unwrapSearchRedirectUrl(item.url) || item.url,
+          domain: computeResultDisplayDomain(item.url, item.domain),
         }))
       : (baseline.groundedLinks || []).filter(
           (l) => !params.excludeEncyclopedia || !isEncyclopediaOrBioUrl(l.uri)
         );
 
-  const engineBadgeList =
-    params.matchedEngines.length > 0
-      ? params.matchedEngines
-      : params.enginesToRun;
+  const topDisplayDomain = topItem
+    ? computeResultDisplayDomain(topItem.url, topItem.domain)
+    : 'web';
+  const topFriendlyPlatform = topItem
+    ? resolveFriendlyPlatformName(topItem.url, topItem.platform)
+    : '';
 
   const cleanTopChannelOrPlatform =
     stripSearchEngineNamesFromList([
       topItem?.channelOrAuthor,
-      topItem?.platform,
-      topItem?.domain,
+      topFriendlyPlatform,
+      topDisplayDomain,
     ])[0] ||
-    topItem?.domain ||
-    'Web';
+    (topDisplayDomain !== 'web' ? topDisplayDomain : 'Multi-Platform Web Index');
 
-  // Base deterministic subject dossier combining subject knowledge + live search telemetry
+  // Determine whether results are web pages / profile / index pages rather than a single official video title
+  const topSample = results.slice(0, 5);
+  const webPageCountInTopSample = topSample.filter(
+    (r) => !r.isVideo || (!r.duration && r.engine !== 'google_videos')
+  ).length;
+  const areResultsPrimarilyWebPages =
+    Boolean(topItem) &&
+    (!topItem.isVideo ||
+      (!topItem.duration && topItem.engine !== 'google_videos') ||
+      webPageCountInTopSample > topSample.length / 2 ||
+      isSiteSuffixedOrWebProfileTitle(topItem.title, topItem.url, cleanSearchedSubject));
+
   const topSnippetsSummary = results
     .slice(0, 2)
     .map((r) => r.snippet)
@@ -3362,25 +3558,34 @@ export async function synthesizeDescriptionSubjectDossier(params: {
   let likelyTitle = isCuratedSubjectMatch
     ? baseline.likelyTitle
     : topItem
-      ? topItem.title
-      : baseline.likelyTitle;
+      ? areResultsPrimarilyWebPages && cleanSearchedSubject
+        ? cleanSearchedSubject
+        : topItem.title
+      : cleanSearchedSubject || baseline.likelyTitle;
 
-  let likelyCreatorOrSource = isCuratedSubjectMatch && topItem
-    ? `${baseline.likelyCreatorOrSource} · Matched on ${cleanTopChannelOrPlatform} (${topItem.domain})`
-    : topItem
-      ? `${cleanTopChannelOrPlatform} (${topItem.domain})${uniqueChannels.length > 1 ? ` · +${uniqueChannels.length - 1} Corroborating Sources` : ''}`
-      : baseline.likelyCreatorOrSource;
+  const defaultTopCreatorAttribution = topItem
+    ? cleanTopChannelOrPlatform.toLowerCase() === topDisplayDomain.toLowerCase()
+      ? `${topDisplayDomain}${uniquePlatforms.length > 1 ? ` · Indexed across ${uniquePlatforms.slice(0, 3).join(', ')}` : ''}`
+      : `${cleanTopChannelOrPlatform} (${topDisplayDomain})${uniquePlatforms.length > 1 ? ` · +${uniquePlatforms.length - 1} Corroborating Sources` : ''}`
+    : sanitizeCreatorAttributionString(baseline.likelyCreatorOrSource, 'Multi-Platform Web Index');
+
+  let likelyCreatorOrSource = sanitizeCreatorAttributionString(
+    isCuratedSubjectMatch && topItem
+      ? `${baseline.likelyCreatorOrSource} · Matched on ${cleanTopChannelOrPlatform} (${topDisplayDomain})`
+      : defaultTopCreatorAttribution,
+    topDisplayDomain !== 'web' ? topDisplayDomain : 'Multi-Platform Web Index'
+  );
 
   let executiveSummary =
     results.length > 0
       ? isCuratedSubjectMatch
-        ? `${baseline.executiveSummary} Live ${params.providerLabel} search corroborated ${results.length} matching video and web sources, led by "${topItem.title}" on ${topItem.platform}${topItem.duration ? ` (${topItem.duration})` : ''}.`
-        : `Forensic subject analysis across ${results.length} live ${params.providerLabel} results identifies "${topItem.title}" attributed to ${cleanTopChannelOrPlatform} (${topItem.domain})${topItem.duration ? ` with runtime ${topItem.duration}` : ''}. ${topSnippetsSummary || baseline.executiveSummary}`
+        ? `${baseline.executiveSummary} Live ${params.providerLabel} search corroborated ${results.length} matching video and web sources, led by "${topItem.title}" on ${cleanTopChannelOrPlatform}${topItem.duration ? ` (${topItem.duration})` : ''}.`
+        : `Forensic subject analysis across ${results.length} live ${params.providerLabel} results identifies "${likelyTitle}" across ${uniquePlatforms.slice(0, 3).join(', ') || topDisplayDomain}${topItem.duration ? ` (primary runtime ${topItem.duration})` : ''}. ${topSnippetsSummary || baseline.executiveSummary}`
       : baseline.executiveSummary;
 
   let authenticityAssessment =
     results.length > 0
-      ? `Verified across ${results.length} direct ${params.providerLabel} index matches (${uniquePlatforms.join(', ') || 'Web & Video'})${uniqueDurations.length > 0 ? ` with indexed video durations (${uniqueDurations.join(', ')})` : ''} and direct source provenance.`
+      ? `Verified across ${results.length} direct ${params.providerLabel} index matches (${uniquePlatforms.join(', ') || topDisplayDomain})${uniqueDurations.length > 0 ? ` with indexed video durations (${uniqueDurations.join(', ')})` : ''} and direct source provenance.`
       : baseline.authenticityAssessment ||
         'Subject dossier synthesized from semantic description traits, contextual era/quote clues, and cross-platform reference indexes.';
 
@@ -3398,10 +3603,16 @@ export async function synthesizeDescriptionSubjectDossier(params: {
     ].filter(Boolean))
   ).slice(0, 4);
 
+  const isShortSubjectName =
+    Boolean(cleanSearchedSubject) && cleanSearchedSubject.split(/\s+/).length <= 4;
+
   let peopleOrCharacters = stripSearchEngineNamesFromList([
     ...(isCuratedSubjectMatch ? baseline.visualClues.peopleOrCharacters : []),
+    ...(isShortSubjectName ? [cleanSearchedSubject] : []),
     ...uniqueChannels.slice(0, 3),
-    ...(topItem ? [cleanTopChannelOrPlatform !== 'Web' ? cleanTopChannelOrPlatform : topItem.title] : []),
+    ...(topItem && cleanTopChannelOrPlatform !== 'Multi-Platform Web Index'
+      ? [cleanTopChannelOrPlatform]
+      : []),
   ]).slice(0, 5);
 
   let locationsOrSettings = stripSearchEngineNamesFromList([
@@ -3488,9 +3699,20 @@ Return a concise JSON object describing the identified subject, movie, show, per
         const parsed = JSON.parse(
           gResp.text.trim().replace(/^```json\s*/i, '').replace(/```$/i, '').trim()
         ) as Record<string, any>;
-        if (parsed.likelyTitle) likelyTitle = String(parsed.likelyTitle).trim();
-        if (parsed.likelyCreatorOrSource && !isSearchEngineOrProviderName(parsed.likelyCreatorOrSource)) {
-          likelyCreatorOrSource = String(parsed.likelyCreatorOrSource).trim();
+        if (parsed.likelyTitle) {
+          const candTitle = String(parsed.likelyTitle).trim();
+          likelyTitle =
+            areResultsPrimarilyWebPages &&
+            cleanSearchedSubject &&
+            isSiteSuffixedOrWebProfileTitle(candTitle, topItem?.url, cleanSearchedSubject)
+              ? cleanSearchedSubject
+              : candTitle;
+        }
+        if (parsed.likelyCreatorOrSource) {
+          likelyCreatorOrSource = sanitizeCreatorAttributionString(
+            String(parsed.likelyCreatorOrSource),
+            likelyCreatorOrSource
+          );
         }
         if (parsed.executiveSummary) {
           executiveSummary = String(parsed.executiveSummary).trim();

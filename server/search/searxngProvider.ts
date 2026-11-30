@@ -8,12 +8,14 @@ import {
 } from './serperProvider';
 import {
   deriveInstantVideoThumbnail,
+  extractCleanUrlHostname,
   extractRegistrableDomain,
+  isStrictYouTubeUrl,
   isValidAbsoluteThumbnailUrl,
   unwrapSearchRedirectUrl,
 } from './resultEnricher';
 
-export { extractRegistrableDomain, unwrapSearchRedirectUrl };
+export { extractCleanUrlHostname, extractRegistrableDomain, isStrictYouTubeUrl, unwrapSearchRedirectUrl };
 
 export type DescriptionProviderMode = 'auto' | 'searxng' | 'serper' | 'serpapi';
 export type DescriptionProviderUsed = 'searxng' | 'serper' | 'serpapi' | 'hybrid';
@@ -396,11 +398,18 @@ export function parseSearxngSearchResponse(
       continue;
     }
 
-    const domain = extractRegistrableDomain(url) || extractDomain(url);
+    const hostname = extractCleanUrlHostname(url);
+    const domain =
+      extractRegistrableDomain(url) ||
+      hostname.replace(/^go\./i, '') ||
+      extractDomain(url).replace(/^go\./i, '');
     const title = String(item.title || domain || 'SearXNG Result').trim();
     const snippet = String(
       item.content ?? item.snippet ?? item.description ?? ''
     ).trim();
+
+    const isBareTrackingPrefixToken = (tok: string) =>
+      /^(?:go|www\d*|m|mobile|amp|http|https|com)$/i.test(tok.trim());
 
     const rawEnginesList: string[] = Array.isArray(item.engines)
       ? item.engines
@@ -410,21 +419,27 @@ export function parseSearxngSearchResponse(
         ? [item.engine.trim()]
         : [];
 
-    const enginesList = rawEnginesList.filter(
+    const nonSepiaEngines = rawEnginesList.filter(
       (eng) => !isNoisySepiaOrPeerTubeEngineName(eng)
     );
 
     // If the result came exclusively from sepiasearch / peertube engines, drop it
-    if (rawEnginesList.length > 0 && enginesList.length === 0) {
+    if (rawEnginesList.length > 0 && nonSepiaEngines.length === 0) {
       continue;
     }
+
+    const enginesList = nonSepiaEngines.filter(
+      (eng) => !isBareTrackingPrefixToken(eng)
+    );
 
     for (const eng of enginesList) {
       enginesSet.add(eng);
     }
 
     const rawEngineStr =
-      typeof item.engine === 'string' && !isNoisySepiaOrPeerTubeEngineName(item.engine)
+      typeof item.engine === 'string' &&
+      !isNoisySepiaOrPeerTubeEngineName(item.engine) &&
+      !isBareTrackingPrefixToken(item.engine)
         ? item.engine.trim()
         : '';
 
@@ -488,19 +503,24 @@ export function parseSearxngSearchResponse(
         ? rawPublishedDate.trim()
         : undefined;
 
+    const matchesExactDomain = (target: string) =>
+      hostname === target ||
+      hostname.endsWith(`.${target}`) ||
+      domain === target ||
+      domain.endsWith(`.${target}`);
+
     const isVideoDomain =
       options.category === 'videos' ||
       Boolean(duration) ||
       Boolean(item.iframe_src) ||
-      domain.includes('youtube.com') ||
-      domain.includes('youtu.be') ||
-      domain.includes('tiktok.com') ||
-      domain.includes('vimeo.com') ||
-      domain.includes('dailymotion.com') ||
-      domain.includes('twitch.tv') ||
-      domain.includes('rumble.com') ||
-      domain.includes('odysee.com') ||
-      domain.includes('bilibili.com') ||
+      isStrictYouTubeUrl(url) ||
+      matchesExactDomain('tiktok.com') ||
+      matchesExactDomain('vimeo.com') ||
+      matchesExactDomain('dailymotion.com') ||
+      matchesExactDomain('twitch.tv') ||
+      matchesExactDomain('rumble.com') ||
+      matchesExactDomain('odysee.com') ||
+      matchesExactDomain('bilibili.com') ||
       url.includes('/watch') ||
       url.includes('/video');
 

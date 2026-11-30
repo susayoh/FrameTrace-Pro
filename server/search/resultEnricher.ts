@@ -286,56 +286,69 @@ const SECOND_LEVEL_CCTLD_SUFFIXES = new Set([
   'co.th',
 ]);
 
-/**
- * Unwraps Bing click-tracking redirect URLs (`bing.com/ck/a?...&u=...` or `bing.com/aclick?...&u=...`)
- * by stripping the leading `a1` prefix from `u=` if present and base64url-decoding it to the real
- * destination URL. Also unwraps Google `/url?q=` and DuckDuckGo `/l/?uddg=` redirect links.
- */
-export function unwrapSearchRedirectUrl(rawUrl?: string | null): string {
-  const trimmed = String(rawUrl || '').trim();
+function unwrapSingleSearchRedirectHop(trimmed: string): string {
   if (!trimmed) return '';
 
   try {
     const parsed = new URL(trimmed.startsWith('http') ? trimmed : `https://${trimmed}`);
-    const host = parsed.hostname.toLowerCase().replace(/^(www|m|mobile)\./, '');
-    const pathLower = parsed.pathname.toLowerCase();
+    const host = parsed.hostname.toLowerCase().replace(/^(www\d*|m|mobile)\./, '');
+    const pathLower = parsed.pathname.toLowerCase().replace(/\/+$/, '') || '/';
 
-    // 1. Bing click-tracking redirect: bing.com/ck/a?...&u=a1aHR0cHM6Ly9...
+    // 1. Bing click-tracking redirect: bing.com/ck/a?...&u=a1aHR0cHM6Ly9... or bing.com/aclick?...&u=...
     if (
       (host === 'bing.com' || host.endsWith('.bing.com')) &&
-      (pathLower.startsWith('/ck/a') || pathLower.startsWith('/aclick') || parsed.searchParams.has('u'))
+      (pathLower.startsWith('/ck/a') ||
+        pathLower.startsWith('/aclick') ||
+        parsed.searchParams.has('u'))
     ) {
       const rawU = (parsed.searchParams.get('u') || '').trim();
       if (rawU) {
-        if (/^https?:\/\//i.test(rawU)) {
-          return rawU;
+        const maybeDecodedU = /^https?%3A%2F%2F/i.test(rawU)
+          ? decodeURIComponent(rawU).trim()
+          : rawU;
+        if (/^https?:\/\//i.test(maybeDecodedU)) {
+          return maybeDecodedU;
         }
-        // Strip leading 'a1' (or 'a0'/'a2' before base64 'aHR0c') prefix added by Bing click tracker
-        const strippedPrefix = rawU.startsWith('a1')
-          ? rawU.slice(2)
-          : /^a[0-9](?=aHR0c)/i.test(rawU)
-            ? rawU.slice(2)
-            : rawU;
+        const strippedPrefix = maybeDecodedU.startsWith('a1')
+          ? maybeDecodedU.slice(2)
+          : /^a[0-9a-z](?=aHR0c)/i.test(maybeDecodedU)
+            ? maybeDecodedU.slice(2)
+            : maybeDecodedU;
         const stdBase64 = strippedPrefix.replace(/-/g, '+').replace(/_/g, '/');
         const padded = stdBase64.padEnd(
           stdBase64.length + ((4 - (stdBase64.length % 4)) % 4),
           '='
         );
         const decoded = Buffer.from(padded, 'base64').toString('utf8').trim();
-        if (/^https?:\/\//i.test(decoded)) {
-          return decoded;
+        const finalDecoded = /^https?%3A%2F%2F/i.test(decoded)
+          ? decodeURIComponent(decoded).trim()
+          : decoded;
+        if (/^https?:\/\//i.test(finalDecoded)) {
+          return finalDecoded;
         }
       }
     }
 
-    // 2. Google search redirect: google.com/url?q=... or &url=...
+    // 2. Google search redirect: google.com/url?q=... or &url=... (including country-code Google domains)
+    const isGoogleHost =
+      host === 'google.com' ||
+      host.endsWith('.google.com') ||
+      /^(?:[a-z0-9-]+\.)?google\.[a-z]{2,3}(?:\.[a-z]{2})?$/i.test(host);
     if (
-      (host === 'google.com' || host.endsWith('.google.com')) &&
-      pathLower === '/url'
+      isGoogleHost &&
+      (pathLower === '/url' || pathLower === '/imgres' || pathLower === '/goto')
     ) {
-      const target = (parsed.searchParams.get('q') || parsed.searchParams.get('url') || '').trim();
-      if (/^https?:\/\//i.test(target)) {
-        return target;
+      const rawTarget = (
+        parsed.searchParams.get('q') ||
+        parsed.searchParams.get('url') ||
+        parsed.searchParams.get('imgrefurl') ||
+        ''
+      ).trim();
+      const decodedTarget = /^https?%3A%2F%2F/i.test(rawTarget)
+        ? decodeURIComponent(rawTarget).trim()
+        : rawTarget;
+      if (/^https?:\/\//i.test(decodedTarget)) {
+        return decodedTarget;
       }
     }
 
@@ -344,23 +357,143 @@ export function unwrapSearchRedirectUrl(rawUrl?: string | null): string {
       (host === 'duckduckgo.com' || host.endsWith('.duckduckgo.com')) &&
       parsed.searchParams.has('uddg')
     ) {
-      const target = (parsed.searchParams.get('uddg') || '').trim();
+      const rawUddg = (parsed.searchParams.get('uddg') || '').trim();
+      const target = /^https?%3A%2F%2F/i.test(rawUddg)
+        ? decodeURIComponent(rawUddg).trim()
+        : rawUddg;
       if (/^https?:\/\//i.test(target)) {
         return target;
       }
     }
+
+    // 4. Yahoo redirect: r.search.yahoo.com/.../RU=https%3A%2F%2F.../RK=...
+    if (host.endsWith('.yahoo.com') && /\/RU=([^/]+)\//i.test(parsed.pathname)) {
+      const ruMatch = parsed.pathname.match(/\/RU=([^/]+)\//i);
+      if (ruMatch?.[1]) {
+        const decodedRu = decodeURIComponent(ruMatch[1]).trim();
+        if (/^https?:\/\//i.test(decodedRu)) {
+          return decodedRu;
+        }
+      }
+    }
   } catch {
-    // Fall back to original string if URL parsing fails
+    if (/bing\.com\/(?:ck\/a|aclick)/i.test(trimmed)) {
+      const uMatch = trimmed.match(/[?&]u=([^&#\s]+)/i);
+      if (uMatch?.[1]) {
+        try {
+          const rawParam = decodeURIComponent(uMatch[1]).trim();
+          if (/^https?:\/\//i.test(rawParam)) return rawParam;
+          const stripped = rawParam.startsWith('a1')
+            ? rawParam.slice(2)
+            : /^a[0-9a-z](?=aHR0c)/i.test(rawParam)
+              ? rawParam.slice(2)
+              : rawParam;
+          const stdBase64 = stripped.replace(/-/g, '+').replace(/_/g, '/');
+          const padded = stdBase64.padEnd(
+            stdBase64.length + ((4 - (stdBase64.length % 4)) % 4),
+            '='
+          );
+          const decoded = Buffer.from(padded, 'base64').toString('utf8').trim();
+          if (/^https?:\/\//i.test(decoded)) return decoded;
+        } catch {
+          // ignore
+        }
+      }
+    }
+    if (/google\.[a-z.]+\/url\?/i.test(trimmed)) {
+      const qMatch = trimmed.match(/[?&](?:q|url)=([^&#\s]+)/i);
+      if (qMatch?.[1]) {
+        try {
+          const decoded = decodeURIComponent(qMatch[1]).trim();
+          if (/^https?:\/\//i.test(decoded)) return decoded;
+        } catch {
+          // ignore
+        }
+      }
+    }
   }
 
   return trimmed;
 }
 
 /**
- * Extracts the registrable root domain from a URL or hostname
- * (e.g., `go.spankbang.com` -> `spankbang.com`, `m.youtube.com` -> `youtube.com`,
- * `www2.example.com` -> `example.com`, `www.dmm.co.jp` -> `dmm.co.jp`),
- * never returning a bare subdomain prefix like `"go"` or a `bing.com` redirect host.
+ * Unwraps Bing click-tracking redirect URLs (`bing.com/ck/a?...&u=...` or `bing.com/aclick?...&u=...`)
+ * AND Google redirect links (`google.com/url?q=...` or `&url=...`), plus DuckDuckGo / Yahoo redirects,
+ * into the true destination URL before storing `result.url`.
+ */
+export function unwrapSearchRedirectUrl(rawUrl?: string | null): string {
+  let current = String(rawUrl || '').trim();
+  if (!current) return '';
+
+  for (let hop = 0; hop < 3; hop++) {
+    const next = unwrapSingleSearchRedirectHop(current);
+    if (!next || next === current) break;
+    current = next;
+  }
+
+  return current;
+}
+
+/**
+ * Extracts a clean hostname from a URL string using `new URL(url).hostname.replace(/^www\./, '')`.
+ */
+export function extractCleanUrlHostname(urlOrDomain?: string | null): string {
+  const unwrapped = unwrapSearchRedirectUrl(urlOrDomain);
+  if (!unwrapped) return '';
+  try {
+    const withProto = /^[a-z][a-z0-9+.-]*:\/\//i.test(unwrapped)
+      ? unwrapped
+      : `https://${unwrapped}`;
+    return new URL(withProto).hostname
+      .toLowerCase()
+      .replace(/^\.+|\.+$/g, '')
+      .replace(/^www\./, '');
+  } catch {
+    return unwrapped
+      .replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
+      .split(/[/?#:]/)[0]
+      .toLowerCase()
+      .replace(/^\.+|\.+$/g, '')
+      .replace(/^www\./, '');
+  }
+}
+
+/**
+ * Strictly checks whether a URL or hostname belongs to YouTube
+ * (`hostname === 'youtube.com' || hostname.endsWith('.youtube.com') || hostname === 'youtu.be'`).
+ * Never matches "tube" substrings and never defaults unknown hosts to YouTube.
+ */
+export function isStrictYouTubeUrl(urlOrDomain?: string | null): boolean {
+  const hostname = extractCleanUrlHostname(urlOrDomain);
+  if (!hostname) return false;
+  return (
+    hostname === 'youtube.com' ||
+    hostname.endsWith('.youtube.com') ||
+    hostname === 'youtu.be'
+  );
+}
+
+const INVALID_BARE_DOMAIN_OR_REDIRECT_ROOTS = new Set([
+  'go',
+  'www',
+  'www1',
+  'www2',
+  'www3',
+  'm',
+  'mobile',
+  'amp',
+  'http',
+  'https',
+  'com',
+  'org',
+  'net',
+  'web',
+]);
+
+/**
+ * Extracts the registrable root domain (`displayDomain`) from a URL or hostname
+ * (e.g., `eporner.com`, `spankbang.com`, `tiktok.com`, `themoviedb.org`, `go.spankbang.com` -> `spankbang.com`,
+ * `www.dmm.co.jp` -> `dmm.co.jp`), and NEVER returns `"go"` or a tracking redirect wrapper.
  */
 export function extractRegistrableDomain(
   urlOrDomain?: string | null,
@@ -368,37 +501,40 @@ export function extractRegistrableDomain(
 ): string {
   const tryExtractFromSingle = (candidate?: string | null): string => {
     const raw = unwrapSearchRedirectUrl(candidate);
-    if (!raw) return '';
+    if (!raw || /\s/.test(raw)) return '';
 
-    let host = '';
-    try {
-      const parsed = new URL(raw.includes('://') ? raw : `https://${raw}`);
-      host = parsed.hostname.toLowerCase().replace(/^\.+|\.+$/g, '');
-    } catch {
-      host = raw
-        .replace(/^https?:\/\//i, '')
-        .split(/[/?#]/)[0]
-        .toLowerCase()
-        .replace(/^\.+|\.+$/g, '');
-    }
-
+    let host = extractCleanUrlHostname(raw);
     if (!host) return '';
     if (host === 'localhost' || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
       return host;
     }
 
+    // Strip leading tracking/redirect subdomain prefixes like `go.`, `www2.`, `m.`, `mobile.`, `amp.`
+    host = host.replace(/^(?:(?:www\d*|m|mobile|amp|go)\.)+/i, '');
+
     const parts = host.split('.').filter(Boolean);
-    // Reject single-label subdomain prefixes like "go", "www", "m", "web"
     if (parts.length < 2) {
       return '';
     }
+
     if (parts.length === 2) {
+      if (INVALID_BARE_DOMAIN_OR_REDIRECT_ROOTS.has(parts[0])) {
+        return '';
+      }
       return `${parts[0]}.${parts[1]}`;
     }
 
     const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
     if (SECOND_LEVEL_CCTLD_SUFFIXES.has(lastTwo) && parts.length >= 3) {
-      return parts.slice(-3).join('.');
+      const rootLabel = parts[parts.length - 3];
+      if (INVALID_BARE_DOMAIN_OR_REDIRECT_ROOTS.has(rootLabel)) {
+        return '';
+      }
+      return `${rootLabel}.${lastTwo}`;
+    }
+
+    if (INVALID_BARE_DOMAIN_OR_REDIRECT_ROOTS.has(parts[parts.length - 2])) {
+      return '';
     }
 
     return lastTwo;
@@ -407,8 +543,10 @@ export function extractRegistrableDomain(
   const primary = tryExtractFromSingle(urlOrDomain);
   const fallback = tryExtractFromSingle(fallbackUrlOrDomain);
 
-  // If primary was a bing.com redirect domain and fallback has the real destination domain, prefer fallback
-  if (primary === 'bing.com' && fallback && fallback !== 'bing.com') {
+  const isRedirectWrapperDomain = (d: string) =>
+    d === 'bing.com' || d === 'google.com' || d === 'duckduckgo.com';
+
+  if (isRedirectWrapperDomain(primary) && fallback && !isRedirectWrapperDomain(fallback)) {
     return fallback;
   }
 
@@ -516,13 +654,28 @@ export function isGenericPlaceholderOrLoginWallThumbnail(
     return true;
   }
 
+  // Extract pathname + query string separately from hostname so CDN hosts like `avatars.mds.yandex.net` are not falsely flagged
+  let pathAndQueryLower = lower;
+  try {
+    const parsedImg = new URL(trimmed.startsWith('http') ? trimmed : `https://${trimmed}`);
+    pathAndQueryLower = `${parsedImg.pathname}${parsedImg.search}`.toLowerCase();
+  } catch {
+    pathAndQueryLower = lower.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]+/i, '');
+  }
+
   // 3. Default / blank avatar silhouettes and missing image placeholders:
-  // Reject URLs containing default, blank, placeholder, silhouette, no-avatar, nopicture, missing, or anonymous
+  // Reject URLs containing avatar / noimg / nopic / no_photo / default_avatar / blank / placeholder / silhouette / missing / anonymous
   if (
     !isYoutubeVideoThumb &&
-    /(?:default|blank|placeholder|silhouette|no[-_]?avatar|no[-_]?picture|no[-_]?photo|no[-_]?image|no[-_]?thumb|missing|anonymous|image[_-]?not[_-]?found|spacer|1x1|transparent)/i.test(
-      lower
-    )
+    (/(?:default|blank|placeholder|silhouette|no[-_]?avatar|default[-_]?avatar|avatar[-_]?default|blank[-_]?avatar|generic[-_]?avatar|user[-_]?avatar|profile[-_]?avatar|empty[-_]?avatar|missing[-_]?avatar|no[-_]?img|no[-_]?pic|no[-_]?picture|no[-_]?photo|no[-_]?image|no[-_]?thumb|no[-_]?poster|missing|anonymous|generic[-_]?profile|image[-_]?not[-_]?found|spacer|pixel|1x1|transparent)/i.test(
+      pathAndQueryLower
+    ) ||
+      /(?:^|[/_.-])avatars?(?:[/_.-](?:default|blank|empty|none|null|missing|placeholder|male|female|user|member|person|model|performer|silhouette|icon|thumb|sm|md|lg|\d{1,3}))?(?:\.(?:png|jpe?g|gif|svg|webp|avif)|\/|$)/i.test(
+        pathAndQueryLower
+      ) ||
+      /[?&]d=(?:mp|mm|blank|mystery|mysteryman|identicon|retro|robohash|wavatar)\b/i.test(
+        pathAndQueryLower
+      ))
   ) {
     return true;
   }
@@ -644,26 +797,33 @@ export function isTinyOrBlurryLowResThumbnail(rawThumb?: string | null): boolean
 
 /**
  * Resolves a clean platform display label using exact normalized hostname matching
- * (`hostname === 'x.com' || hostname.endsWith('.x.com') || hostname === 'twitter.com'`)
- * so domains containing the letter 'x' (such as `xnxx.com`, `tnaflix.com`, `daftsex.com`,
- * `indexxx.com`, `netflix.com`, `roblox.com`, `yandex.com`) are never mislabeled as X / Twitter.
+ * (`new URL(result.url).hostname.replace(/^www\./, '')`):
+ * - YouTube is ONLY assigned when `hostname === 'youtube.com' || hostname.endsWith('.youtube.com') || hostname === 'youtu.be'`.
+ * - Never defaults unknown sites to YouTube, never matches `"tube"` substrings, and never returns `"go"` or raw tracking/engine prefixes.
+ * - Any other site falls back to its real `displayDomain` (e.g., `themoviedb.org`, `eporner.com`, `spankbang.com`).
  */
 export function resolveExactPlatformNameFromHost(
   urlOrDomain?: string | null,
   rawPlatform?: string | null
 ): string {
   const unwrapped = unwrapSearchRedirectUrl(urlOrDomain);
-  const rawHost = extractNormalizedHostname(unwrapped);
-  const rootDomain = extractRegistrableDomain(unwrapped);
-  const host = rootDomain || rawHost;
+  const hostname = extractCleanUrlHostname(unwrapped);
+  const displayDomain = extractRegistrableDomain(unwrapped);
+  const host = displayDomain || hostname;
   const matches = (target: string) =>
-    host === target ||
-    host.endsWith(`.${target}`) ||
-    rawHost === target ||
-    rawHost.endsWith(`.${target}`);
+    hostname === target ||
+    hostname.endsWith(`.${target}`) ||
+    displayDomain === target ||
+    displayDomain.endsWith(`.${target}`);
 
+  if (
+    hostname === 'youtube.com' ||
+    hostname.endsWith('.youtube.com') ||
+    hostname === 'youtu.be'
+  ) {
+    return 'YouTube';
+  }
   if (matches('x.com') || matches('twitter.com')) return 'X / Twitter';
-  if (matches('youtube.com') || matches('youtu.be')) return 'YouTube';
   if (matches('tiktok.com')) return 'TikTok';
   if (matches('instagram.com')) return 'Instagram';
   if (matches('reddit.com') || matches('redd.it')) return 'Reddit';
@@ -685,6 +845,7 @@ export function resolveExactPlatformNameFromHost(
   if (matches('sakugabooru.com')) return 'Sakugabooru';
   if (matches('letterboxd.com')) return 'Letterboxd';
   if (matches('rottentomatoes.com')) return 'Rotten Tomatoes';
+  if (matches('themoviedb.org')) return 'themoviedb.org';
   if (matches('archive.org')) return 'Internet Archive';
   if (matches('pornhub.com')) return 'Pornhub';
   if (matches('xvideos.com')) return 'XVideos';
@@ -734,19 +895,24 @@ export function resolveExactPlatformNameFromHost(
   if (matches('netflix.com')) return 'Netflix';
   if (matches('roblox.com')) return 'Roblox';
 
+  // For any other site, always prefer its real registrable displayDomain over rawPlatform
+  // so non-YouTube sites can never inherit 'YouTube', 'go', or search-engine source labels.
+  if (host) {
+    return host;
+  }
+
   const cleanRaw = String(rawPlatform || '').trim();
-  const isBareSubdomainPrefix = /^(?:go|www\d*|m|mobile|amp|cdn|static|bing(?:\.com)?)$/i.test(
-    cleanRaw
-  );
-  // Never allow a non-x.com/twitter.com domain to retain an 'X / Twitter' label or a bare subdomain prefix like 'go'
-  if (cleanRaw && !/^x\s*\/\s*twitter$/i.test(cleanRaw) && !isBareSubdomainPrefix) {
-    // If cleanRaw looks like a subdomain hostname (e.g. "go.spankbang.com"), normalize it to registrable root domain
+  const isInvalidOrMislabeledRaw =
+    /^(?:youtube|x\s*\/\s*twitter|twitter|go|www\d*|m|mobile|amp|http|https|com|org|net|cdn|static|web|google(?:\s*(?:cse|videos?|web))?|bing(?:\.com|\s*videos?)?|brave(?:\.videos|\s*videos?)?|searxng|duckduckgo|ddg|yandex(?:\s*web)?|serper(?:\.dev)?|serpapi|sepiasearch|peertube)$/i.test(
+      cleanRaw
+    );
+  if (cleanRaw && !isInvalidOrMislabeledRaw) {
     if (cleanRaw.includes('.') && !cleanRaw.includes(' ')) {
-      return extractRegistrableDomain(cleanRaw) || host || cleanRaw;
+      return extractRegistrableDomain(cleanRaw) || 'Web';
     }
     return cleanRaw;
   }
-  return host || 'Web';
+  return 'Web';
 }
 
 /**

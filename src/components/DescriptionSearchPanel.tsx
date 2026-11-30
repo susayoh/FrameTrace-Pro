@@ -182,6 +182,9 @@ export function getTargetPlatformsSubtitleForCategory(
 const CLIENT_SEARCH_ENGINE_TOKEN_REGEX =
   /^(?:google\s*cse|google[_\s]+videos?|google[_\s]+web|google|bing[_\s]+videos?|bing|brave[._\s]+videos?|brave|sepiasearch|sepia|peertube|searxng|duckduckgo|ddg|yandex[_\s]+web|yandex|serper(?:\.dev)?|serpapi|qwant|startpage|yahoo|mojeek)(?:\s+distribution)?$/i;
 
+const CLIENT_RAW_TRACKING_PREFIX_REGEX =
+  /^(?:go|www\d*|m|mobile|amp|http|https|com|org|net|tv|io|co|web|cdn|static)(?:\s+distribution|\s*\([^)]*\))?$/i;
+
 const CLIENT_EMBEDDED_ENGINE_LABEL_REGEX =
   /\b(?:google\s*cse|google[_\s]+videos|bing[_\s]+videos|brave[._\s]+videos|sepiasearch|searxng|duckduckgo|yandex|serper(?:\.dev)?|serpapi)\b/i;
 
@@ -192,7 +195,13 @@ export function isClientSearchEngineName(rawVal?: string | null): boolean {
     .replace(/\s+distribution$/i, '')
     .replace(/^indexed\s+via\s+/i, '')
     .trim();
-  if (CLIENT_SEARCH_ENGINE_TOKEN_REGEX.test(cleaned)) return true;
+  if (
+    CLIENT_SEARCH_ENGINE_TOKEN_REGEX.test(cleaned) ||
+    CLIENT_RAW_TRACKING_PREFIX_REGEX.test(cleaned) ||
+    CLIENT_RAW_TRACKING_PREFIX_REGEX.test(trimmed)
+  ) {
+    return true;
+  }
   const parts = cleaned
     .split(/[,/|]+/)
     .map((p) => p.trim())
@@ -202,6 +211,7 @@ export function isClientSearchEngineName(rawVal?: string | null): boolean {
     parts.every(
       (part) =>
         CLIENT_SEARCH_ENGINE_TOKEN_REGEX.test(part) ||
+        CLIENT_RAW_TRACKING_PREFIX_REGEX.test(part) ||
         CLIENT_EMBEDDED_ENGINE_LABEL_REGEX.test(part)
     )
   ) {
@@ -387,59 +397,108 @@ export function resolveEmbeddableHdVideoUrl(
   return null;
 }
 
-export function unwrapClientSearchRedirectUrl(rawUrl?: string): string {
-  const trimmed = String(rawUrl || '').trim();
+function decodeBase64Utf8Client(paddedBase64: string): string {
+  if (typeof atob === 'function') {
+    const binary = atob(paddedBase64);
+    if (typeof TextDecoder !== 'undefined') {
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      return new TextDecoder('utf-8').decode(bytes);
+    }
+    return binary;
+  }
+  return Buffer.from(paddedBase64, 'base64').toString('utf8');
+}
+
+function unwrapSingleClientRedirectHop(trimmed: string): string {
   if (!trimmed) return '';
   try {
     const parsed = new URL(trimmed.startsWith('http') ? trimmed : `https://${trimmed}`);
-    const host = parsed.hostname.toLowerCase();
+    const host = parsed.hostname.toLowerCase().replace(/^(www\d*|m|mobile)\./, '');
+    const pathLower = parsed.pathname.toLowerCase().replace(/\/+$/, '') || '/';
 
     if (
       (host === 'bing.com' || host.endsWith('.bing.com')) &&
-      parsed.pathname.toLowerCase().startsWith('/ck/a')
+      (pathLower.startsWith('/ck/a') ||
+        pathLower.startsWith('/aclick') ||
+        parsed.searchParams.has('u'))
     ) {
-      const uParam = parsed.searchParams.get('u');
-      if (uParam) {
-        const rawToken = uParam.startsWith('a1') ? uParam.slice(2) : uParam;
+      const rawU = (parsed.searchParams.get('u') || '').trim();
+      if (rawU) {
+        const maybeDecodedU = /^https?%3A%2F%2F/i.test(rawU)
+          ? decodeURIComponent(rawU).trim()
+          : rawU;
+        if (/^https?:\/\//i.test(maybeDecodedU)) {
+          return maybeDecodedU;
+        }
+        const rawToken = maybeDecodedU.startsWith('a1')
+          ? maybeDecodedU.slice(2)
+          : /^a[0-9a-z](?=aHR0c)/i.test(maybeDecodedU)
+            ? maybeDecodedU.slice(2)
+            : maybeDecodedU;
         const stdB64 = rawToken.replace(/-/g, '+').replace(/_/g, '/');
         const padded = stdB64.padEnd(stdB64.length + ((4 - (stdB64.length % 4)) % 4), '=');
-        const decoded =
-          typeof atob === 'function'
-            ? atob(padded)
-            : Buffer.from(padded, 'base64').toString('utf8');
-        const cleanDecoded = decoded.trim();
-        if (/^https?:\/\//i.test(cleanDecoded)) {
-          return cleanDecoded;
+        const cleanDecoded = decodeBase64Utf8Client(padded).trim();
+        const finalDecoded = /^https?%3A%2F%2F/i.test(cleanDecoded)
+          ? decodeURIComponent(cleanDecoded).trim()
+          : cleanDecoded;
+        if (/^https?:\/\//i.test(finalDecoded)) {
+          return finalDecoded;
         }
       }
     }
 
+    const isGoogleHost =
+      host === 'google.com' ||
+      host.endsWith('.google.com') ||
+      /^(?:[a-z0-9-]+\.)?google\.[a-z]{2,3}(?:\.[a-z]{2})?$/i.test(host);
     if (
-      (host === 'google.com' || host.endsWith('.google.com')) &&
-      (parsed.pathname === '/url' || parsed.pathname === '/imgres')
+      isGoogleHost &&
+      (pathLower === '/url' || pathLower === '/imgres' || pathLower === '/goto')
     ) {
-      const target =
+      const rawTarget = (
         parsed.searchParams.get('q') ||
         parsed.searchParams.get('url') ||
-        parsed.searchParams.get('imgrefurl');
-      if (target && /^https?:\/\//i.test(target.trim())) {
-        return target.trim();
+        parsed.searchParams.get('imgrefurl') ||
+        ''
+      ).trim();
+      const target = /^https?%3A%2F%2F/i.test(rawTarget)
+        ? decodeURIComponent(rawTarget).trim()
+        : rawTarget;
+      if (/^https?:\/\//i.test(target)) {
+        return target;
       }
     }
 
     if (
       (host === 'duckduckgo.com' || host.endsWith('.duckduckgo.com')) &&
-      parsed.pathname.startsWith('/l/')
+      parsed.searchParams.has('uddg')
     ) {
-      const uddg = parsed.searchParams.get('uddg');
-      if (uddg && /^https?:\/\//i.test(uddg.trim())) {
-        return uddg.trim();
+      const rawUddg = (parsed.searchParams.get('uddg') || '').trim();
+      const uddg = /^https?%3A%2F%2F/i.test(rawUddg)
+        ? decodeURIComponent(rawUddg).trim()
+        : rawUddg;
+      if (/^https?:\/\//i.test(uddg)) {
+        return uddg;
       }
     }
   } catch {
     // ignore URL parse failure
   }
   return trimmed;
+}
+
+export function unwrapClientSearchRedirectUrl(rawUrl?: string): string {
+  let current = String(rawUrl || '').trim();
+  if (!current) return '';
+  for (let hop = 0; hop < 3; hop++) {
+    const next = unwrapSingleClientRedirectHop(current);
+    if (!next || next === current) break;
+    current = next;
+  }
+  return current;
 }
 
 export function isClientPlaceholderOrLoginWallThumb(rawUrl?: string): boolean {
@@ -472,19 +531,33 @@ export function isClientPlaceholderOrLoginWallThumb(rawUrl?: string): boolean {
   ) {
     return true;
   }
+  let pathAndQueryLower = lower;
+  try {
+    const parsedImg = new URL(trimmed.startsWith('http') ? trimmed : `https://${trimmed}`);
+    pathAndQueryLower = `${parsedImg.pathname}${parsedImg.search}`.toLowerCase();
+  } catch {
+    pathAndQueryLower = lower.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]+/i, '');
+  }
+
   if (
     !isYoutubeVideoThumb &&
-    /(?:default|blank|placeholder|silhouette|no[-_]?avatar|no[-_]?picture|no[-_]?photo|no[-_]?image|no[-_]?thumb|missing|anonymous|generic_profile|spacer\.gif|pixel\.gif|1x1\.|logo|banner|sprite|favicon|apple-touch-icon)/i.test(
-      lower
-    )
+    (/(?:default|blank|placeholder|silhouette|no[-_]?avatar|default[-_]?avatar|avatar[-_]?default|blank[-_]?avatar|generic[-_]?avatar|user[-_]?avatar|profile[-_]?avatar|empty[-_]?avatar|missing[-_]?avatar|no[-_]?img|no[-_]?pic|no[-_]?picture|no[-_]?photo|no[-_]?image|no[-_]?thumb|no[-_]?poster|missing|anonymous|generic[-_]?profile|spacer\.gif|pixel\.gif|1x1\.|logo|banner|sprite|favicon|apple-touch-icon)/i.test(
+      pathAndQueryLower
+    ) ||
+      /(?:^|[/_.-])avatars?(?:[/_.-](?:default|blank|empty|none|null|missing|placeholder|male|female|user|member|person|model|performer|silhouette|icon|thumb|sm|md|lg|\d{1,3}))?(?:\.(?:png|jpe?g|gif|svg|webp|avif)|\/|$)/i.test(
+        pathAndQueryLower
+      ) ||
+      /[?&]d=(?:mp|mm|blank|mystery|mysteryman|identicon|retro|robohash|wavatar)\b/i.test(
+        pathAndQueryLower
+      ))
   ) {
     return true;
   }
   if (
-    /\/favicon(\.[a-z0-9]+)?(\?|$)/i.test(lower) ||
-    /\/apple-touch-icon/i.test(lower) ||
-    /\.ico(\?|$)/i.test(lower) ||
-    /[_-](16x16|24x24|32x32|48x48|64x64)(\.[a-z0-9]+)?(\?|$)/i.test(lower)
+    /\/favicon(\.[a-z0-9]+)?(\?|$)/i.test(pathAndQueryLower) ||
+    /\/apple-touch-icon/i.test(pathAndQueryLower) ||
+    /\.ico(\?|$)/i.test(pathAndQueryLower) ||
+    /[_-](16x16|24x24|32x32|48x48|64x64)(\.[a-z0-9]+)?(\?|$)/i.test(pathAndQueryLower)
   ) {
     return true;
   }
@@ -648,51 +721,132 @@ const CLIENT_COMPOUND_PUBLIC_SUFFIXES = new Set([
 
 const CLIENT_PRESERVED_MULTI_LABEL_HOSTS = new Set(['danbooru.donmai.us']);
 
-export function extractHostnameForFavicon(urlOrDomain?: string, fallbackDomain?: string): string {
+const CLIENT_INVALID_BARE_ROOT_LABELS = new Set([
+  'go',
+  'www',
+  'www1',
+  'www2',
+  'www3',
+  'm',
+  'mobile',
+  'amp',
+  'http',
+  'https',
+  'com',
+  'org',
+  'net',
+  'web',
+]);
+
+export function extractCleanClientHostname(urlOrDomain?: string): string {
+  const unwrapped = unwrapClientSearchRedirectUrl(urlOrDomain);
+  if (!unwrapped) return '';
+  try {
+    const withProto = /^[a-z][a-z0-9+.-]*:\/\//i.test(unwrapped)
+      ? unwrapped
+      : `https://${unwrapped}`;
+    return new URL(withProto).hostname
+      .toLowerCase()
+      .replace(/^\.+|\.+$/g, '')
+      .replace(/^www\./, '');
+  } catch {
+    return unwrapped
+      .replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
+      .split(/[/?#:\s]/)[0]
+      .toLowerCase()
+      .replace(/^\.+|\.+$/g, '')
+      .replace(/^www\./, '');
+  }
+}
+
+export function isClientStrictYouTubeUrl(urlOrDomain?: string): boolean {
+  const hostname = extractCleanClientHostname(urlOrDomain);
+  if (!hostname) return false;
+  return (
+    hostname === 'youtube.com' ||
+    hostname.endsWith('.youtube.com') ||
+    hostname === 'youtu.be'
+  );
+}
+
+/**
+ * Computes `displayDomain` by taking the real registrable root domain
+ * (e.g. `eporner.com`, `spankbang.com`, `tiktok.com`, `themoviedb.org`),
+ * stripping `go.` / `www.` prefixes and NEVER returning `"go"` or defaulting to `youtube.com`.
+ */
+export function computeDisplayDomain(
+  urlOrDomain?: string,
+  fallbackDomain?: string
+): string {
   const extractFromSingleCandidate = (candidate?: string): string => {
     const raw = unwrapClientSearchRedirectUrl(candidate);
-    if (!raw || /\s/.test(raw)) return '';
-    let host = '';
-    try {
-      const parsed = new URL(raw.startsWith('http') ? raw : `https://${raw}`);
-      host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
-    } catch {
-      host = raw
-        .replace(/^https?:\/\//i, '')
-        .split('/')[0]
-        .split('?')[0]
-        .split('#')[0]
-        .split(':')[0]
-        .toLowerCase()
-        .replace(/\.+$/, '');
-    }
+    if (!raw) return '';
+    let host = extractCleanClientHostname(raw);
     if (!host || !host.includes('.')) return '';
-    host = host.replace(/^(?:www\d*|m|mobile)\./i, '');
+    host = host.replace(/^(?:(?:www\d*|m|mobile|amp|go)\.)+/i, '');
     if (CLIENT_PRESERVED_MULTI_LABEL_HOSTS.has(host)) return host;
     const labels = host.split('.').filter(Boolean);
     if (labels.length < 2) return '';
     const tld = labels[labels.length - 1];
     if (!/^[a-z]{2,24}$|^xn--[a-z0-9]+$/i.test(tld)) return '';
-    if (labels.length === 2) return labels.join('.');
+    if (labels.length === 2) {
+      if (CLIENT_INVALID_BARE_ROOT_LABELS.has(labels[0])) return '';
+      return labels.join('.');
+    }
     const lastTwo = `${labels[labels.length - 2]}.${labels[labels.length - 1]}`;
     if (CLIENT_COMPOUND_PUBLIC_SUFFIXES.has(lastTwo) && labels.length >= 3) {
-      return `${labels[labels.length - 3]}.${lastTwo}`;
+      const rootLabel = labels[labels.length - 3];
+      if (CLIENT_INVALID_BARE_ROOT_LABELS.has(rootLabel)) return '';
+      return `${rootLabel}.${lastTwo}`;
     }
+    if (CLIENT_INVALID_BARE_ROOT_LABELS.has(labels[labels.length - 2])) return '';
     return lastTwo;
   };
 
-  return (
-    extractFromSingleCandidate(urlOrDomain) ||
-    extractFromSingleCandidate(fallbackDomain) ||
-    'youtube.com'
-  );
+  const primary = extractFromSingleCandidate(urlOrDomain);
+  const fallback = extractFromSingleCandidate(fallbackDomain);
+  const isWrapper = (d: string) =>
+    d === 'bing.com' || d === 'google.com' || d === 'duckduckgo.com';
+  if (isWrapper(primary) && fallback && !isWrapper(fallback)) {
+    return fallback;
+  }
+  return primary || fallback || '';
+}
+
+export function extractHostnameForFavicon(urlOrDomain?: string, fallbackDomain?: string): string {
+  return computeDisplayDomain(urlOrDomain, fallbackDomain);
+}
+
+export function resolveCardPlatformBadge(
+  urlOrDomain?: string,
+  fallbackDomain?: string
+): string {
+  if (
+    isClientStrictYouTubeUrl(urlOrDomain) ||
+    (!urlOrDomain && isClientStrictYouTubeUrl(fallbackDomain))
+  ) {
+    return 'YouTube';
+  }
+  const displayDomain = computeDisplayDomain(urlOrDomain, fallbackDomain);
+  return displayDomain || 'Web';
 }
 
 export function formatFriendlyDomainLabel(
   urlOrDomain?: string,
   rawPlatform?: string
 ): string {
-  const hostname = extractHostnameForFavicon(urlOrDomain, rawPlatform);
+  const cleanHost = extractCleanClientHostname(urlOrDomain);
+  const hostname = computeDisplayDomain(urlOrDomain, rawPlatform);
+
+  if (
+    cleanHost === 'youtube.com' ||
+    cleanHost.endsWith('.youtube.com') ||
+    cleanHost === 'youtu.be' ||
+    (!cleanHost && isClientStrictYouTubeUrl(rawPlatform))
+  ) {
+    return 'YouTube';
+  }
+
   const matches = (target: string) => hostname === target || hostname.endsWith(`.${target}`);
 
   if (matches('x.com') || matches('twitter.com')) return 'X / Twitter';
@@ -717,7 +871,6 @@ export function formatFriendlyDomainLabel(
   if (matches('manyvids.com')) return 'ManyVids';
   if (matches('brazzers.com')) return 'Brazzers';
   if (matches('vixen.com')) return 'Vixen';
-  if (matches('youtube.com') || matches('youtu.be')) return 'YouTube';
   if (matches('tiktok.com')) return 'TikTok';
   if (matches('instagram.com')) return 'Instagram';
   if (matches('reddit.com') || matches('redd.it')) return 'Reddit';
@@ -763,8 +916,10 @@ export function formatFriendlyDomainLabel(
 
   const cleanRaw = String(rawPlatform || '').trim();
   if (
+    !hostname &&
     cleanRaw &&
     cleanRaw !== 'X / Twitter' &&
+    !/^youtube$/i.test(cleanRaw) &&
     cleanRaw.toLowerCase() !== 'web' &&
     !cleanRaw.includes('.') &&
     !isClientSearchEngineName(cleanRaw)
@@ -772,7 +927,8 @@ export function formatFriendlyDomainLabel(
     return cleanRaw;
   }
 
-  // Strip common and compound TLDs (.com, .org, .net, .tv, .co.uk, etc.) and title-case the root domain label
+  if (!hostname) return 'Web';
+
   let rootName = hostname;
   for (const compound of CLIENT_COMPOUND_PUBLIC_SUFFIXES) {
     if (rootName.endsWith(`.${compound}`)) {
@@ -806,7 +962,8 @@ export function resolveClientExactPlatformLabel(
 }
 
 export function buildGoogleFaviconUrl(urlOrDomain?: string, fallbackDomain?: string): string {
-  const hostname = extractHostnameForFavicon(urlOrDomain, fallbackDomain);
+  const hostname = computeDisplayDomain(urlOrDomain, fallbackDomain);
+  if (!hostname) return '';
   return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(hostname)}&sz=64`;
 }
 
@@ -1583,14 +1740,14 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
         baseReport.likelyCreatorOrSource.includes('Grounded Web & Media Identification');
       const channels = stripClientSearchEngineNames(
         items.map((r) =>
-          (r.channelOrAuthor || resolveClientExactPlatformLabel(r.url, r.platform) || '').trim()
+          (r.channelOrAuthor || resolveCardPlatformBadge(r.url, r.domain) || '').trim()
         )
       ).slice(0, 5);
       const platforms = stripClientSearchEngineNames(
         items.map((r) =>
           (
-            resolveClientExactPlatformLabel(r.url, r.platform) ||
-            extractHostnameForFavicon(r.url, r.domain) ||
+            resolveCardPlatformBadge(r.url, r.domain) ||
+            computeDisplayDomain(r.url, r.domain) ||
             ''
           ).trim()
         )
@@ -1602,21 +1759,42 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
             .filter(Boolean)
         )
       ).slice(0, 3);
-      const topDomain = top ? extractHostnameForFavicon(top.url, top.domain) : 'web';
-      const topPlatform = top ? resolveClientExactPlatformLabel(top.url, top.platform) : '';
+      const topDomain = top ? computeDisplayDomain(top.url, top.domain) || 'web' : 'web';
+      const topPlatform = top ? resolveCardPlatformBadge(top.url, top.domain) : '';
       const cleanTopCreator =
         stripClientSearchEngineNames([top?.channelOrAuthor, topPlatform, topDomain])[0] ||
-        topDomain ||
-        'Web';
+        (topDomain !== 'web' ? topDomain : 'Multi-Platform Web Index');
+      const cleanSubjectLabel = cleanDesc
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+        .join(' ');
+      const topAreWebPages =
+        Boolean(top) && (!top.isVideo || (!top.duration && top.engine !== 'google_videos'));
+      const rawBaseCreator = String(baseReport.likelyCreatorOrSource || '').trim();
+      const baseCreatorLeading = rawBaseCreator.split(/[\s(·—|-]+/)[0]?.trim() || '';
+      const isBaseCreatorInvalid =
+        !rawBaseCreator ||
+        isClientSearchEngineName(rawBaseCreator) ||
+        isClientSearchEngineName(baseCreatorLeading);
 
       const nextReport: GeminiDetectiveReport = {
         ...baseReport,
         likelyTitle:
-          isGenericFallback && top ? top.title : baseReport.likelyTitle,
-        likelyCreatorOrSource:
           isGenericFallback && top
-            ? `${cleanTopCreator} (${topDomain})`
-            : baseReport.likelyCreatorOrSource,
+            ? topAreWebPages && cleanSubjectLabel
+              ? cleanSubjectLabel
+              : top.title
+            : baseReport.likelyTitle,
+        likelyCreatorOrSource:
+          (isGenericFallback || isBaseCreatorInvalid) && top
+            ? cleanTopCreator.toLowerCase() === topDomain.toLowerCase()
+              ? topDomain
+              : `${cleanTopCreator} (${topDomain})`
+            : isBaseCreatorInvalid
+              ? cleanTopCreator
+              : baseReport.likelyCreatorOrSource,
         authenticityAssessment:
           baseReport.authenticityAssessment ||
           (items.length > 0
@@ -1731,28 +1909,48 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
           } else if (Array.isArray(data.serpResults)) {
             nextSerpResults = data.serpResults;
           } else if (Array.isArray(data.candidates)) {
-            nextSerpResults = data.candidates.map((c: Record<string, any>, idx: number) => ({
-              id: String(c.id || `cand_${idx + 1}`),
-              title: String(c.title || c.clipTitle || 'Matched Video / Web Source'),
-              url: String(c.url || 'https://www.youtube.com'),
-              thumbnail: String(c.thumbnailUrl || c.thumbnail || ''),
-              imageUrl: String(c.thumbnailUrl || c.imageUrl || ''),
-              previewImageUrl: String(c.thumbnailUrl || c.previewImageUrl || ''),
-              duration: typeof c.duration === 'string' ? c.duration : undefined,
-              platform: String(c.source || c.channelName || c.sourceDomain || 'Web'),
-              domain: String(c.sourceDomain || c.domain || 'youtube.com'),
-              source: String(c.source || c.engine || 'searxng'),
-              snippet: String(c.snippet || c.matchReason || ''),
-              publishedDate: typeof c.publishedDate === 'string' ? c.publishedDate : undefined,
-              channelOrAuthor: String(c.channelName || c.source || ''),
-              engine: engineMode === 'all' ? 'google_videos' : engineMode,
-              isVideo: Boolean(c.isPlayableVideo ?? c.isplayableVideo ?? true),
-            }));
+            nextSerpResults = data.candidates.map((c: Record<string, any>, idx: number) => {
+              const unwrappedUrl = unwrapClientSearchRedirectUrl(String(c.url || ''));
+              const cleanDom = computeDisplayDomain(
+                unwrappedUrl,
+                String(c.sourceDomain || c.domain || '')
+              );
+              return {
+                id: String(c.id || `cand_${idx + 1}`),
+                title: String(c.title || c.clipTitle || 'Matched Video / Web Source'),
+                url: unwrappedUrl,
+                thumbnail: String(c.thumbnailUrl || c.thumbnail || ''),
+                imageUrl: String(c.thumbnailUrl || c.imageUrl || ''),
+                previewImageUrl: String(c.thumbnailUrl || c.previewImageUrl || ''),
+                duration: typeof c.duration === 'string' ? c.duration : undefined,
+                platform: resolveCardPlatformBadge(unwrappedUrl, cleanDom),
+                domain: cleanDom || 'web',
+                source: String(c.source || c.engine || 'searxng'),
+                snippet: String(c.snippet || c.matchReason || ''),
+                publishedDate: typeof c.publishedDate === 'string' ? c.publishedDate : undefined,
+                channelOrAuthor: stripClientSearchEngineNames([
+                  String(c.channelName || c.source || ''),
+                ])[0],
+                engine: engineMode === 'all' ? 'google_videos' : engineMode,
+                isVideo: Boolean(c.isPlayableVideo ?? c.isplayableVideo ?? true),
+              };
+            });
           }
-          // Filter out any dailymotion.com / dai.ly links which return 403 Forbidden
-          nextSerpResults = nextSerpResults.filter(
-            (it) => !/dailymotion\.com|dai\.ly/i.test(`${it.url || ''} ${it.domain || ''}`)
-          );
+          // Unwrap all Bing & Google tracking redirect URLs into true destination URLs and normalize displayDomain
+          nextSerpResults = nextSerpResults
+            .map((it) => {
+              const unwrappedUrl = unwrapClientSearchRedirectUrl(it.url) || it.url;
+              const cleanDom = computeDisplayDomain(unwrappedUrl, it.domain) || it.domain;
+              return {
+                ...it,
+                url: unwrappedUrl,
+                domain: cleanDom,
+                channelOrAuthor: stripClientSearchEngineNames([it.channelOrAuthor])[0],
+              };
+            })
+            .filter(
+              (it) => !/dailymotion\.com|dai\.ly/i.test(`${it.url || ''} ${it.domain || ''}`)
+            );
           if (data.report) {
             report = enrichSubjectReportWithResults(data.report, nextSerpResults);
           } else {
@@ -2385,6 +2583,31 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                 );
               })}
             </div>
+
+            {/* Subtle Tip when Google Web alone is selected on Unfiltered */}
+            {engineMode === 'google' &&
+              (intentCategory === 'unfiltered' ||
+                serpapiStatus?.resolvedCategory === 'unfiltered' ||
+                detectClientPreviewCategory(
+                  [description, visualDetailsHint, quoteOrDialogueHint, eraOrYearHint]
+                    .filter(Boolean)
+                    .join(' '),
+                  subjectCategory
+                ) === 'unfiltered') && (
+                <div
+                  data-testid="describe-google-web-unfiltered-tip"
+                  className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-[#D97757]/10 border border-[#D97757]/30 text-[11px] font-mono text-[#E6C7BA]"
+                >
+                  <span>Tip: Switch to All Engines for more video thumbnails</span>
+                  <button
+                    type="button"
+                    onClick={() => setEngineMode('all')}
+                    className="px-2 py-0.5 rounded bg-[#D97757]/20 hover:bg-[#D97757]/35 text-[#F4E3DC] border border-[#D97757]/45 text-[10px] font-semibold transition-colors cursor-pointer shrink-0"
+                  >
+                    Switch to All Engines
+                  </button>
+                </div>
+              )}
 
             {/* Compact Search Filter Toggles */}
             <div className="pt-2 border-t border-[#262421] flex flex-wrap items-center justify-between gap-2">
@@ -3125,16 +3348,17 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                   );
                   const resolvedThumb = candidateChain.find((u) => !failedImageUrls[u]);
                   const hasThumb = Boolean(resolvedThumb);
-                  const hostname = extractHostnameForFavicon(cleanItemUrl, item.domain);
-                  const resolvedPlatform = formatFriendlyDomainLabel(
-                    cleanItemUrl || item.domain,
-                    item.platform
-                  );
+                  const rawHost = extractCleanClientHostname(cleanItemUrl || item.domain);
+                  const displayDomain = computeDisplayDomain(cleanItemUrl, item.domain);
+                  const hostname = displayDomain || rawHost;
+                  const resolvedPlatform = resolveCardPlatformBadge(cleanItemUrl, item.domain);
                   const engineBadgeMeta = getSearchEngineSourceBadgeMeta(
                     item,
                     serpapiStatus?.providerUsed
                   );
-                  const faviconUrl = `https://www.google.com/s2/favicons?domain=${hostname}&sz=64`;
+                  const faviconUrl = hostname
+                    ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(hostname)}&sz=64`
+                    : '';
                   const matchPercent = Math.max(
                     1,
                     Math.min(100, Math.round(item.relevanceScore ?? Math.max(68, 96 - idx * 3)))
@@ -3146,10 +3370,12 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                   const hasLoadedThumb = Boolean(
                     hasThumb && resolvedThumb && imgDims && imgDims.w > 0
                   );
+                  // Render normal-aspect thumbnails (naturalWidth >= 160 and ratio <= 2.4) full-bleed with object-cover;
+                  // only use object-contain for extreme wide banners (ratio > 2.4) or small 120-159px thumbs.
                   const isUltraLowResThumb = Boolean(
                     imgDims &&
                       imgDims.w > 0 &&
-                      (imgDims.w < 300 || (imgDims.h > 0 && imgDims.w / imgDims.h > 2.4))
+                      (imgDims.w < 160 || (imgDims.h > 0 && imgDims.w / imgDims.h > 2.4))
                   );
                   const isHdPreviewEligible = Boolean(
                     hasLoadedThumb &&
@@ -3232,7 +3458,7 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                                         onLoad={(e) => {
                                           const nw = e.currentTarget.naturalWidth;
                                           const nh = e.currentTarget.naturalHeight;
-                                          if (resolvedThumb && nw > 0 && nw < 140) {
+                                          if (resolvedThumb && nw > 0 && nw < 120) {
                                             setFailedImageUrls((prev) => ({
                                               ...prev,
                                               [resolvedThumb]: true,
@@ -3290,11 +3516,11 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                                       onLoad={(e) => {
                                         const nw = e.currentTarget.naturalWidth;
                                         const nh = e.currentTarget.naturalHeight;
-                                        // Swap to clean fallback card if < 140px wide, tiny icon/favicon (<= 64x64), or YouTube 120x90 gray placeholder
+                                        // Swap to clean fallback card only for tiny micro-icons (< 120px wide, <= 64x64) or YouTube 120x90 gray placeholder
                                         if (
                                           resolvedThumb &&
                                           nw > 0 &&
-                                          (nw < 140 ||
+                                          (nw < 120 ||
                                             (nw <= 64 && nh <= 64) ||
                                             (nw <= 120 &&
                                               resolvedThumb.includes('ytimg.com') &&
@@ -3331,17 +3557,21 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                                   className="w-full h-full flex flex-col items-center justify-center p-4 text-center gap-2 bg-gradient-to-br from-[#1A1916] to-[#121110]"
                                 >
                                   <div className="w-11 h-11 rounded-xl bg-[#1F1E1B] border border-[#33312E] flex items-center justify-center shadow-inner">
-                                    <img
-                                      src={faviconUrl}
-                                      alt={`${resolvedPlatform} favicon`}
-                                      loading="lazy"
-                                      referrerPolicy="no-referrer"
-                                      className="w-6 h-6 object-contain rounded-sm"
-                                      onError={(e) => {
-                                        (e.currentTarget as HTMLImageElement).style.display =
-                                          'none';
-                                      }}
-                                    />
+                                    {faviconUrl ? (
+                                      <img
+                                        src={faviconUrl}
+                                        alt={`${resolvedPlatform} favicon`}
+                                        loading="lazy"
+                                        referrerPolicy="no-referrer"
+                                        className="w-6 h-6 object-contain rounded-sm"
+                                        onError={(e) => {
+                                          (e.currentTarget as HTMLImageElement).style.display =
+                                            'none';
+                                        }}
+                                      />
+                                    ) : (
+                                      <Globe className="w-5 h-5 text-[#A6A29A]" />
+                                    )}
                                   </div>
                                   <span className="text-xs font-mono font-semibold text-[#ECEAE4] truncate max-w-full">
                                     {resolvedPlatform}
@@ -3464,17 +3694,21 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                               className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#141311] text-[#ECEAE4] border border-[#33312E] truncate max-w-[200px]"
                               title={`Platform: ${resolvedPlatform}`}
                             >
-                              <img
-                                src={faviconUrl}
-                                alt={`${resolvedPlatform} icon`}
-                                data-testid={`describe-result-favicon-${idx}`}
-                                loading="lazy"
-                                referrerPolicy="no-referrer"
-                                className="w-3.5 h-3.5 object-contain rounded-sm shrink-0"
-                                onError={(e) => {
-                                  (e.currentTarget as HTMLImageElement).style.display = 'none';
-                                }}
-                              />
+                              {faviconUrl ? (
+                                <img
+                                  src={faviconUrl}
+                                  alt={`${resolvedPlatform} icon`}
+                                  data-testid={`describe-result-favicon-${idx}`}
+                                  loading="lazy"
+                                  referrerPolicy="no-referrer"
+                                  className="w-3.5 h-3.5 object-contain rounded-sm shrink-0"
+                                  onError={(e) => {
+                                    (e.currentTarget as HTMLImageElement).style.display = 'none';
+                                  }}
+                                />
+                              ) : (
+                                <Globe className="w-3.5 h-3.5 text-[#A6A29A] shrink-0" />
+                              )}
                               <span className="truncate font-semibold text-[#D97757]">
                                 {resolvedPlatform}
                               </span>
