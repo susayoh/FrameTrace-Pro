@@ -124,11 +124,14 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   const [hasServerSerperApiKey, setHasServerSerperApiKey] = useState<boolean>(false);
 
   // SEARXNG_URL (Zero-Credit Primary Description Search Engine) saved in localStorage
+  const DEFAULT_SEARXNG_INSTANCE_URL = 'https://my-searxng-w0oz.onrender.com';
   const [searxngUrl, setSearxngUrl] = useState<string>(() => {
     try {
-      return (localStorage.getItem('frametrace_searxng_url_v1') || '').replace(/\/+$/, '');
+      return (
+        localStorage.getItem('frametrace_searxng_url_v1') || DEFAULT_SEARXNG_INSTANCE_URL
+      ).replace(/\/+$/, '');
     } catch {
-      return '';
+      return DEFAULT_SEARXNG_INSTANCE_URL;
     }
   });
   const [hasServerSearxngUrl, setHasServerSearxngUrl] = useState<boolean>(false);
@@ -338,7 +341,11 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     if (!isOpen) return;
     try {
       setSerperApiKey(localStorage.getItem('frametrace_serper_key_v1') || '');
-      setSearxngUrl((localStorage.getItem('frametrace_searxng_url_v1') || '').replace(/\/+$/, ''));
+      setSearxngUrl(
+        (
+          localStorage.getItem('frametrace_searxng_url_v1') || DEFAULT_SEARXNG_INSTANCE_URL
+        ).replace(/\/+$/, '')
+      );
       const savedProv = (localStorage.getItem('frametrace_search_provider_v1') || 'auto')
         .trim()
         .toLowerCase();

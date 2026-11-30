@@ -957,11 +957,11 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
           data-testid="tier0-local-cache-hit-banner"
           className="px-5 py-3.5 rounded-lg bg-[#1A231E] border border-emerald-500/60 flex flex-wrap items-center justify-between gap-3 shadow-md"
         >
-          <div className="flex items-start sm:items-center gap-3 min-w-0">
+          <div className="flex items-start sm:items-center gap-3 min-w-0 max-w-full">
             <span className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 shrink-0">
               <Zap className="w-4 h-4" />
             </span>
-            <div className="space-y-0.5 min-w-0">
+            <div className="space-y-0.5 min-w-0 max-w-full">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-[10px] font-mono font-bold text-emerald-200">
                   TIER 0 · PREVIOUSLY TRACED MATCH (0 QUOTA USED)
@@ -973,21 +973,21 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                   {localCacheMatch.matchedFramesCount === 1 ? '' : 's'})
                 </span>
               </div>
-              <p className="text-xs text-[#ECEAE4] truncate">
+              <p className="text-xs text-[#ECEAE4] break-words sm:truncate">
                 Matched local IndexedDB fingerprint:{' '}
                 <strong className="font-semibold text-white">
                   {localCacheMatch.entry.geminiReport?.likelyTitle ||
                     localCacheMatch.entry.likelyTitle ||
                     localCacheMatch.entry.videoFilename}
                 </strong>{' '}
-                <span className="text-[#A6A29A] font-mono">
+                <span className="text-[#A6A29A] font-mono break-all">
                   ({localCacheMatch.entry.videoFilename})
                 </span>
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 max-w-full">
             {onViewCachedResults && (
               <button
                 type="button"
@@ -2405,10 +2405,10 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                           onTriggerCluePivotSearch(chip.query);
                         }
                       }}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-mono transition-colors cursor-pointer ${chipStyle}`}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-mono transition-colors cursor-pointer max-w-full min-w-0 ${chipStyle}`}
                     >
-                      <span className="text-[9px] font-bold opacity-75">{prefixLabel}:</span>
-                      <span className="truncate max-w-[260px]">{chip.text || chip.label}</span>
+                      <span className="text-[9px] font-bold opacity-75 shrink-0">{prefixLabel}:</span>
+                      <span className="truncate max-w-[200px] sm:max-w-[260px]">{chip.text || chip.label}</span>
                       <Search className="w-3 h-3 opacity-80 shrink-0" />
                     </button>
                   );

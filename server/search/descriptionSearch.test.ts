@@ -8,11 +8,31 @@ import {
   isAdultVideoOrPerformerDomain,
   isEncyclopediaOrBioUrl,
   isForbiddenOrBlockedSearchUrl,
+  isSearchEngineOrProviderName,
   parseGoogleVideosSerpResponse,
   parseGoogleWebSerpResponse,
   parseYandexWebSerpResponse,
   scoreAndFilterDescriptionResults,
+  stripSearchEngineNamesFromList,
+  synthesizeDescriptionSubjectDossier,
 } from './descriptionSearch';
+import {
+  DEFAULT_SEARXNG_INSTANCE_URL,
+  isNoisySepiaOrPeerTubeMirrorUrl,
+  parseSearxngSearchResponse,
+} from './searxngProvider';
+import {
+  enrichMissingThumbnails,
+  EnrichableSearchResult,
+  isGenericPlaceholderOrLoginWallThumbnail,
+  isTinyOrBlurryLowResThumbnail,
+  normalizeTitleForDedup,
+  rankAndFilterResults,
+} from './resultEnricher';
+import {
+  getTargetPlatformsSummaryForCategory,
+  UNFILTERED_PENALIZED_SPORTS_AND_NEWS_DOMAINS,
+} from './intentRouter';
 
 test('formatOutgoingQueryForEngine sanitizes queries and handles encyclopedia exclusion strictly in post-processing', () => {
   const gvQuery = formatOutgoingQueryForEngine({
@@ -326,3 +346,664 @@ test('detectSearchIntentProfile and scoreAndFilterDescriptionResults gear adult 
   assert.equal(scoredOutcome.results[1].platform, 'IAFD');
   assert.equal(scoredOutcome.results[1].intentMatched, true);
 });
+
+test('Bug 1: kills sepiasearch / PeerTube mirror spam, enforces 100% coverage for 2-word queries, and deduplicates by normalized title', () => {
+  assert.equal(DEFAULT_SEARXNG_INSTANCE_URL, 'https://my-searxng-w0oz.onrender.com');
+  assert.equal(isNoisySepiaOrPeerTubeMirrorUrl('https://p.eertu.be/w/p/abc123'), true);
+  assert.equal(isNoisySepiaOrPeerTubeMirrorUrl('https://peertube.be/videos/watch/d8a64234-1234-5678-9abc-def012345678'), true);
+  assert.equal(isNoisySepiaOrPeerTubeMirrorUrl('https://sepiasearch.org/search?search=test'), true);
+  assert.equal(isNoisySepiaOrPeerTubeMirrorUrl('https://www.youtube.com/watch?v=abc123'), false);
+
+  // Verify parseSearxngSearchResponse drops sepiasearch and PeerTube mirrors automatically
+  const searxParsed = parseSearxngSearchResponse(
+    {
+      results: [
+        {
+          title: 'DEE VEE DEE — Off-Topic PeerTube Mirror 1',
+          url: 'https://p.eertu.be/videos/watch/11111111-2222-3333-4444-555555555555',
+          engine: 'sepiasearch',
+          engines: ['sepiasearch'],
+          content: 'Random PeerTube upload matching only the word Dee.',
+        },
+        {
+          title: 'Sophie Dee Official Interview Clip',
+          url: 'https://www.youtube.com/watch?v=sophiedee1',
+          engine: 'google videos',
+          engines: ['google videos', 'sepiasearch'],
+          content: 'Full interview with Sophie Dee in Los Angeles.',
+        },
+      ],
+    },
+    {
+      category: 'videos',
+      excludeEncyclopedia: true,
+    }
+  );
+
+  assert.equal(searxParsed.results.length, 1);
+  assert.equal(searxParsed.results[0].url, 'https://www.youtube.com/watch?v=sophiedee1');
+  assert.equal(searxParsed.results[0].engines?.includes('sepiasearch'), false);
+  assert.equal(searxParsed.matchedEngines.includes('sepiasearch'), false);
+
+  // Verify rankAndFilterResults enforces coverage === 1.0 for 2-word queries and deduplicates identical titles across mirror domains
+  assert.equal(
+    normalizeTitleForDedup('Sophie Dee Exclusive Scene - Pornhub'),
+    normalizeTitleForDedup('Sophie Dee Exclusive Scene | XVideos')
+  );
+
+  const ranked = rankAndFilterResults(
+    [
+      {
+        title: 'Tweedle Dee and Tweedle Dum Cartoon Clip',
+        url: 'https://www.youtube.com/watch?v=tweedle1',
+        domain: 'youtube.com',
+        snippet: 'Classic cartoon clip with Tweedle Dee.',
+      },
+      {
+        title: 'DEE VEE DEE — Retro DVD Collection',
+        url: 'https://vimeo.com/9182736',
+        domain: 'vimeo.com',
+        snippet: 'A video about DEE VEE DEE discs.',
+      },
+      {
+        title: 'Sophie Dee Exclusive Poolside Scene - Pornhub',
+        url: 'https://www.pornhub.com/view_video.php?viewkey=ph111',
+        domain: 'pornhub.com',
+        snippet: 'Watch Sophie Dee in full HD.',
+      },
+      {
+        title: 'Sophie Dee Exclusive Poolside Scene | XVideos',
+        url: 'https://www.xvideos.com/video999/sophie_dee_mirror',
+        domain: 'xvideos.com',
+        snippet: 'Watch Sophie Dee in full HD mirror.',
+      },
+    ],
+    'Sophie Dee',
+    {
+      mode: 'video',
+      category: 'unfiltered',
+      strictMatch: true,
+    }
+  );
+
+  // Single-word matches ("Tweedle Dee", "DEE VEE DEE") must be dropped for 2-word query "Sophie Dee",
+  // and the duplicate mirror title must be deduplicated down to 1 result
+  assert.equal(ranked.length, 1);
+  assert.equal(ranked[0].domain, 'pornhub.com');
+});
+
+test('Bug 2: unfiltered mode demotes sports/mainstream-news collision domains by -40 and only awards Matched Intent to actual boosted adult domains', () => {
+  assert.ok(UNFILTERED_PENALIZED_SPORTS_AND_NEWS_DOMAINS.includes('espn.com'));
+  assert.ok(UNFILTERED_PENALIZED_SPORTS_AND_NEWS_DOMAINS.includes('utsports.com'));
+  assert.ok(UNFILTERED_PENALIZED_SPORTS_AND_NEWS_DOMAINS.includes('britannica.com'));
+
+  const ranked = rankAndFilterResults<EnrichableSearchResult>(
+    [
+      {
+        title: 'Dee Beckwith — Tennessee Volunteers Football Roster | UTSports',
+        url: 'https://utsports.com/sports/football/roster/dee-beckwith/12345',
+        domain: 'utsports.com',
+        snippet: 'Dee Beckwith bio and stats on UTSports.',
+      },
+      {
+        title: 'Dee Beckwith Highlight Clip — YouTube',
+        url: 'https://www.youtube.com/watch?v=deebeckwith1',
+        domain: 'youtube.com',
+        snippet: 'Dee Beckwith video clip on YouTube.',
+      },
+      {
+        title: 'Dee Beckwith Scene Profile — IAFD',
+        url: 'https://www.iafd.com/person.rme/perfid=deebeckwith',
+        domain: 'iafd.com',
+        snippet: 'Dee Beckwith performer profile on IAFD.',
+      },
+    ],
+    'Dee Beckwith',
+    {
+      mode: 'video',
+      category: 'unfiltered',
+      strictMatch: true,
+    }
+  );
+
+  const iafdItem = ranked.find((r) => r.domain === 'iafd.com');
+  const ytItem = ranked.find((r) => r.domain === 'youtube.com');
+  const utsportsItem = ranked.find((r) => r.domain === 'utsports.com');
+
+  assert.ok(iafdItem);
+  assert.ok(ytItem);
+  assert.ok(utsportsItem);
+
+  // Only IAFD (actual unfiltered boosted domain) gets intentMatched: true; YouTube and UTSports do NOT
+  assert.equal(iafdItem.intentMatched, true);
+  assert.equal(ytItem.intentMatched, false);
+  assert.equal(utsportsItem.intentMatched, false);
+  assert.ok((iafdItem.relevanceScore || 0) > (ytItem.relevanceScore || 0));
+  assert.ok((ytItem.relevanceScore || 0) > (utsportsItem.relevanceScore || 0));
+
+  // Verify dynamic subtitle per category
+  assert.ok(getTargetPlatformsSummaryForCategory('unfiltered').includes('Pornhub'));
+  assert.ok(getTargetPlatformsSummaryForCategory('anime').includes('Crunchyroll'));
+  assert.ok(getTargetPlatformsSummaryForCategory('general').includes('YouTube'));
+});
+
+test('Bug 3: strips search engine and provider names from Subject Forensic Dossier entities, subjects, and cast', async () => {
+  assert.equal(isSearchEngineOrProviderName('google cse'), true);
+  assert.equal(isSearchEngineOrProviderName('google videos'), true);
+  assert.equal(isSearchEngineOrProviderName('bing videos'), true);
+  assert.equal(isSearchEngineOrProviderName('brave.videos'), true);
+  assert.equal(isSearchEngineOrProviderName('sepiasearch'), true);
+  assert.equal(isSearchEngineOrProviderName('searxng'), true);
+  assert.equal(isSearchEngineOrProviderName('duckduckgo'), true);
+  assert.equal(isSearchEngineOrProviderName('yandex'), true);
+  assert.equal(isSearchEngineOrProviderName('serper'), true);
+  assert.equal(isSearchEngineOrProviderName('serpapi'), true);
+  assert.equal(isSearchEngineOrProviderName('Sophie Dee'), false);
+
+  const cleanedList = stripSearchEngineNamesFromList([
+    'google cse',
+    'bing videos',
+    'brave.videos',
+    'sepiasearch',
+    'Sophie Dee',
+    'Vixen Studio',
+  ]);
+  assert.deepEqual(cleanedList, ['Sophie Dee', 'Vixen Studio']);
+
+  const dossier = await synthesizeDescriptionSubjectDossier({
+    description: 'Sophie Dee interview clip',
+    mergedResults: [
+      {
+        id: 'res_1',
+        position: 1,
+        title: 'Sophie Dee Exclusive Studio Interview',
+        url: 'https://www.youtube.com/watch?v=sophiedee99',
+        normalizedUrl: 'youtube.com/watch?v=sophiedee99',
+        domain: 'youtube.com',
+        platform: 'YouTube',
+        channelOrAuthor: 'google cse',
+        engine: 'google_videos',
+        isVideo: true,
+        snippet: 'Featuring Sophie Dee, google videos, bing videos, brave.videos, and sepiasearch.',
+        queryExecuted: 'Sophie Dee interview clip',
+      },
+    ],
+    executedQueries: ['Sophie Dee interview clip'],
+    enginesToRun: ['google_videos', 'google'],
+    matchedEngines: ['google videos', 'bing videos', 'brave.videos', 'sepiasearch'],
+    providerLabel: 'SearXNG (0 credits)',
+    excludeEncyclopedia: true,
+    aiClient: null,
+  });
+
+  const allDossierEntities = [
+    ...dossier.visibleTextAndLogos,
+    ...dossier.visualClues.peopleOrCharacters,
+    ...dossier.visualClues.locationsOrSettings,
+    ...(dossier.webIntelligence?.castAndKeyCredits || []),
+  ];
+
+  for (const entity of allDossierEntities) {
+    assert.equal(
+      isSearchEngineOrProviderName(entity),
+      false,
+      `Expected search engine tag "${entity}" to be stripped from Subject Forensic Dossier`
+    );
+  }
+});
+
+test('Bug 4: rejects default/blank avatar silhouette thumbnail URLs while preserving valid YouTube hqdefault/maxresdefault thumbnails', () => {
+  // Blank/default silhouette avatars must be rejected
+  assert.equal(
+    isGenericPlaceholderOrLoginWallThumbnail('https://cdn.example.com/images/default-avatar.png'),
+    true
+  );
+  assert.equal(
+    isGenericPlaceholderOrLoginWallThumbnail('https://cdn.example.com/users/blank_profile.jpg'),
+    true
+  );
+  assert.equal(
+    isGenericPlaceholderOrLoginWallThumbnail('https://cdn.example.com/assets/silhouette-male.svg'),
+    true
+  );
+  assert.equal(
+    isGenericPlaceholderOrLoginWallThumbnail('https://cdn.example.com/avatars/no-avatar.webp'),
+    true
+  );
+  assert.equal(
+    isGenericPlaceholderOrLoginWallThumbnail('https://cdn.example.com/img/nopicture_thumb.gif'),
+    true
+  );
+  assert.equal(
+    isGenericPlaceholderOrLoginWallThumbnail('https://cdn.example.com/user/missing_photo.png'),
+    true
+  );
+  assert.equal(
+    isGenericPlaceholderOrLoginWallThumbnail('https://cdn.example.com/user/anonymous-user.jpg'),
+    true
+  );
+
+  // Standard YouTube video frame thumbnails must remain accepted
+  assert.equal(
+    isGenericPlaceholderOrLoginWallThumbnail('https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg'),
+    false
+  );
+  assert.equal(
+    isGenericPlaceholderOrLoginWallThumbnail('https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg'),
+    false
+  );
+});
+
+test('Deep Fan-Out, SearXNG pageno/time_range, SubjectCategory intent steering, and Domain Diversity Soft Cap work accurately', async () => {
+  const { querySearxngInstance } = await import('./searxngProvider');
+  const {
+    buildDeepFanoutQueryPlan,
+    executeDeepFanoutSearxngSearch,
+    EXHAUSTED_FRESH_RESULTS_MESSAGE,
+    resolveTimeRangeForRound,
+  } = await import('./deepFanout');
+  const { detectSearchIntent, packIntentRoutingEnvelope, unpackIntentRoutingEnvelope } =
+    await import('./intentRouter');
+
+  // 1. Verify SearXNG pagination (&pageno=...) and time_range (&time_range=...) parameters
+  const capturedSearxUrls: string[] = [];
+  const mockSearxFetch = (async (input: RequestInfo | URL) => {
+    const u = String(input);
+    capturedSearxUrls.push(u);
+    return new Response(
+      JSON.stringify({
+        results: [
+          {
+            title: `Frieren Beyond Journey End Episode 10 Scene Clip Part ${capturedSearxUrls.length}`,
+            url: `https://www.youtube.com/watch?v=frieren_${capturedSearxUrls.length}`,
+            engine: 'google videos',
+            content: 'Frieren anime scene episode clip.',
+          },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  await querySearxngInstance('Frieren episode 10', 'videos', {
+    searxngUrl: 'https://my-searxng-w0oz.onrender.com',
+    pageno: 3,
+    timeRange: 'month',
+    fetchImpl: mockSearxFetch,
+  });
+
+  assert.equal(capturedSearxUrls.length, 1);
+  assert.ok(capturedSearxUrls[0].includes('pageno=3'));
+  assert.ok(capturedSearxUrls[0].includes('time_range=month'));
+
+  // 2. Verify timeRange rotation across rounds
+  assert.equal(resolveTimeRangeForRound(1), '');
+  assert.equal(resolveTimeRangeForRound(2), 'year');
+  assert.equal(resolveTimeRangeForRound(3), 'month');
+  assert.equal(resolveTimeRangeForRound(4), 'week');
+
+  // 3. Verify Round 1 standard (2-3 sub-queries) vs deep (4-5 sub-queries)
+  const round1StandardPlan = await buildDeepFanoutQueryPlan({
+    rawQuery: 'Frieren Zoltraak',
+    category: 'anime',
+    searchDepth: 'standard',
+    searchRound: 1,
+  });
+  assert.ok(round1StandardPlan.length >= 2 && round1StandardPlan.length <= 3);
+  assert.ok(round1StandardPlan.some((t) => t.query.includes('anime scene')));
+
+  const round1DeepUnfilteredPlan = await buildDeepFanoutQueryPlan({
+    rawQuery: 'Sophie Dee',
+    category: 'unfiltered',
+    searchDepth: 'deep',
+    searchRound: 1,
+    customBoostDomains: { unfiltered: 'spankbang.com' },
+  });
+  assert.ok(round1DeepUnfilteredPlan.length >= 4 && round1DeepUnfilteredPlan.length <= 5);
+  assert.ok(round1DeepUnfilteredPlan.some((t) => t.pageno === 2));
+  assert.ok(round1DeepUnfilteredPlan.some((t) => t.query.includes('full video')));
+  assert.ok(round1DeepUnfilteredPlan.some((t) => t.searxngCategory === 'general'));
+  assert.ok(round1DeepUnfilteredPlan.some((t) => t.query.includes('spankbang')));
+
+  // 4. Verify Round 2+ advances pageno, rotates timeRange, filters excludeUrls, marks isFresh: true, and falls back gracefully when all seen
+  const round2Outcome = await executeDeepFanoutSearxngSearch({
+    rawQuery: 'Frieren episode 10',
+    category: 'anime',
+    searchDepth: 'deep',
+    searchRound: 2,
+    excludeUrls: ['https://www.youtube.com/watch?v=frieren_2'],
+    searxngUrl: 'https://my-searxng-w0oz.onrender.com',
+    fetchImpl: mockSearxFetch,
+  });
+
+  assert.equal(round2Outcome.timeRangeUsed, 'year');
+  assert.ok(round2Outcome.pagesSearched.includes(2));
+  assert.equal(round2Outcome.previouslySeenHiddenCount, 1);
+  assert.ok(round2Outcome.results.length > 0);
+  assert.equal(round2Outcome.results[0].isFresh, true);
+  assert.equal(round2Outcome.exhaustedFreshResults, false);
+
+  // Test graceful fallback when ALL returned URLs are in excludeUrls
+  const allSeenFetch = (async () =>
+    new Response(
+      JSON.stringify({
+        results: [
+          {
+            title: 'Already Seen Clip 1',
+            url: 'https://www.youtube.com/watch?v=seen_clip_1',
+            engine: 'google videos',
+            content: 'Already seen video clip.',
+          },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )) as typeof fetch;
+
+  const exhaustedOutcome = await executeDeepFanoutSearxngSearch({
+    rawQuery: 'Seen Clip',
+    category: 'general',
+    searchDepth: 'standard',
+    searchRound: 3,
+    excludeUrls: ['https://www.youtube.com/watch?v=seen_clip_1'],
+    searxngUrl: 'https://my-searxng-w0oz.onrender.com',
+    fetchImpl: allSeenFetch,
+  });
+
+  assert.equal(exhaustedOutcome.exhaustedFreshResults, true);
+  assert.equal(exhaustedOutcome.exhaustedFreshMessage, EXHAUSTED_FRESH_RESULTS_MESSAGE);
+  assert.equal(exhaustedOutcome.results.length, 1);
+
+  // 5. Verify subjectCategory directly steers detectSearchIntent when category === 'auto'
+  const animeSteered = await detectSearchIntent('mystery glowing sword fight', {
+    requestedCategory: 'auto',
+    subjectCategory: 'anime_gaming',
+  });
+  assert.equal(animeSteered.resolvedCategory, 'anime');
+
+  const movieSteered = await detectSearchIntent('dramatic rain rooftop dialogue', {
+    requestedCategory: 'auto',
+    subjectCategory: 'movie_tv_scene',
+  });
+  assert.equal(movieSteered.resolvedCategory, 'movies_tv');
+
+  const socialSteered = await detectSearchIntent('guy falling off skateboard', {
+    requestedCategory: 'auto',
+    subjectCategory: 'viral_clip_meme',
+  });
+  assert.equal(socialSteered.resolvedCategory, 'social');
+
+  // Verify pack/unpack envelope preserves searchDepth, searchRound, and excludeUrls
+  const packed = packIntentRoutingEnvelope('movie_tv_scene', {
+    category: 'auto',
+    searchDepth: 'deep',
+    searchRound: 3,
+    excludeUrls: ['https://youtube.com/watch?v=abc'],
+  });
+  const unpacked = unpackIntentRoutingEnvelope(packed);
+  assert.equal(unpacked.legacySubjectCategory, 'movie_tv_scene');
+  assert.equal(unpacked.searchDepth, 'deep');
+  assert.equal(unpacked.searchRound, 3);
+  assert.deepEqual(unpacked.excludeUrls, ['https://youtube.com/watch?v=abc']);
+
+  // 6. Verify Domain Diversity Soft Cap (-12 penalty after first 4 results from the same hostname)
+  const sameHostItems: EnrichableSearchResult[] = [1, 2, 3, 4, 5, 6].map((n) => ({
+    title: `Interstellar Docking Scene Analysis Clip Part ${n}`,
+    url: `https://www.youtube.com/watch?v=docking_part_${n}`,
+    domain: 'youtube.com',
+    snippet: 'Interstellar docking scene clip.',
+    isVideo: true,
+    duration: '3:10',
+  }));
+  const vimeoCompetitor: EnrichableSearchResult = {
+    title: 'Interstellar Docking Scene Analysis Clip Vimeo',
+    url: 'https://vimeo.com/88776655',
+    domain: 'vimeo.com',
+    snippet: 'Interstellar docking scene clip.',
+    isVideo: true,
+    duration: '3:10',
+  };
+
+  const diversityRanked = rankAndFilterResults(
+    [...sameHostItems, vimeoCompetitor],
+    'Interstellar Docking Scene',
+    {
+      mode: 'video',
+      category: 'movies_tv',
+      strictMatch: true,
+    }
+  );
+
+  // First 4 YouTube results keep full score, 5th and 6th receive -12 diversity penalty so Vimeo ranks ahead of the 5th YouTube link
+  const ytScores = diversityRanked
+    .filter((r) => r.domain === 'youtube.com')
+    .map((r) => r.relevanceScore || 0);
+  assert.equal(ytScores.length, 6);
+  assert.ok(
+    ytScores[0] - ytScores[4] >= 10,
+    `Expected 5th result from same host (${ytScores[4]}) to be penalized by -12 vs 1st (${ytScores[0]})`
+  );
+  const vimeoIndex = diversityRanked.findIndex((r) => r.domain === 'vimeo.com');
+  assert.ok(vimeoIndex >= 0 && vimeoIndex <= 4, `Expected Vimeo result to rank in top 5 (got index ${vimeoIndex})`);
+});
+
+test('All Engines SearXNG populates Web > 0, SearXNG-only skips Yandex with note, Auto+Yandex mixes 1 SerpApi credit, and enrichMissingThumbnails upgrades top 36 blurry micro-thumbnails', async () => {
+  const { buildDeepFanoutQueryPlan } = await import('./deepFanout');
+
+  // 1. When All Engines (engineMode === 'all') is selected, always include 1-2 categories=general calls alongside categories=videos
+  for (const cat of ['anime', 'movies_tv', 'gaming', 'music', 'social', 'general', 'unfiltered'] as const) {
+    const stdPlan = await buildDeepFanoutQueryPlan({
+      rawQuery: 'Interstellar Gargantua',
+      category: cat,
+      searchDepth: 'standard',
+      searchRound: 1,
+      engineMode: 'all',
+    });
+    const stdGeneralCount = stdPlan.filter((t) => t.searxngCategory === 'general').length;
+    const stdVideosCount = stdPlan.filter((t) => t.searxngCategory === 'videos').length;
+    assert.ok(
+      stdGeneralCount >= 1,
+      `Expected standard All Engines plan for ${cat} to include >= 1 general call (got ${stdGeneralCount})`
+    );
+    assert.ok(
+      stdVideosCount >= 1,
+      `Expected standard All Engines plan for ${cat} to include >= 1 videos call (got ${stdVideosCount})`
+    );
+
+    const deepPlan = await buildDeepFanoutQueryPlan({
+      rawQuery: 'Interstellar Gargantua',
+      category: cat,
+      searchDepth: 'deep',
+      searchRound: 1,
+      engineMode: 'all',
+    });
+    const deepGeneralCount = deepPlan.filter((t) => t.searxngCategory === 'general').length;
+    assert.ok(
+      deepGeneralCount >= 2,
+      `Expected deep All Engines plan for ${cat} to include >= 2 general calls (got ${deepGeneralCount})`
+    );
+  }
+
+  // 2. Verify SearXNG (Free) mode populates Web > 0, keeps Yandex at 0 credits, and returns yandexSkipNote
+  const mockSearxAndYandexFetch = (async (input: RequestInfo | URL) => {
+    const urlStr = typeof input === 'string' ? input : input.toString();
+
+    if (urlStr.includes('serpapi.com/search.json') && urlStr.includes('engine=yandex')) {
+      return new Response(
+        JSON.stringify({
+          organic_results: [
+            {
+              position: 1,
+              title: 'Interstellar Gargantua Yandex Web Analysis',
+              link: 'https://vimeo.com/99112233',
+              snippet: 'Interstellar Gargantua black hole scene analysis.',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (urlStr.includes('categories=general')) {
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              title: 'Interstellar Gargantua Relativistic Lensing Paper & Clip',
+              url: 'https://www.reddit.com/r/movies/comments/gargantua_clip',
+              engine: 'google',
+              engines: ['google'],
+              content: 'Interstellar Gargantua accretion disk scene breakdown.',
+              thumbnail: 'https://i.ytimg.com/vi/gargantua_web/hqdefault.jpg',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (urlStr.includes('categories=videos')) {
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              title: 'Interstellar Gargantua Slingshot Scene 4K',
+              url: 'https://www.youtube.com/watch?v=gargantua_vid1',
+              engine: 'google videos',
+              engines: ['google videos'],
+              content: 'Interstellar Gargantua orbital slingshot scene.',
+              thumbnail: 'https://i.ytimg.com/vi/gargantua_vid1/hqdefault.jpg',
+              length: '3:42',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    return new Response('<html><head></head></html>', {
+      status: 200,
+      headers: { 'Content-Type': 'text/html' },
+    });
+  }) as typeof fetch;
+
+  const searxOnlyOutcome = await executeMultiEngineDescriptionSerpSearch({
+    description: 'Interstellar Gargantua',
+    subjectCategory: 'movie_tv_scene',
+    engine: 'all',
+    providerMode: 'searxng',
+    searxngUrl: 'https://my-searxng-w0oz.onrender.com',
+    serpApiKey: 'test_serpapi_key_should_not_be_used_in_searxng_only',
+    fetchImpl: mockSearxAndYandexFetch,
+  });
+
+  assert.ok(
+    searxOnlyOutcome.serpapiStatus.googleVideosCount > 0,
+    'Expected Vid > 0 in SearXNG All Engines mode'
+  );
+  assert.ok(
+    searxOnlyOutcome.serpapiStatus.googleWebCount > 0,
+    'Expected Web > 0 in SearXNG All Engines mode'
+  );
+  assert.equal(
+    searxOnlyOutcome.serpapiStatus.yandexWebCount,
+    0,
+    'Expected Yandex to stay at 0 credits when Provider is SearXNG (Free)'
+  );
+  assert.equal(searxOnlyOutcome.serpapiStatus.zeroCreditUsed, true);
+  assert.equal(
+    searxOnlyOutcome.serpapiStatus.yandexSkipNote,
+    'Yan: skipped in SearXNG-only mode — switch to Auto or enable SerpApi Yandex to include Yandex Web'
+  );
+
+  // 3. Verify Auto + All Engines (or explicit Yandex Web) with SERPAPI_KEY routes 1 Yandex query to SerpApi and merges cleanly
+  const autoYandexMixOutcome = await executeMultiEngineDescriptionSerpSearch({
+    description: 'Interstellar Gargantua',
+    subjectCategory: 'movie_tv_scene',
+    engine: 'all',
+    providerMode: 'auto',
+    searxngUrl: 'https://my-searxng-w0oz.onrender.com',
+    serpApiKey: 'test_serpapi_key_for_yandex_mix',
+    fetchImpl: mockSearxAndYandexFetch,
+  });
+
+  assert.ok(autoYandexMixOutcome.serpapiStatus.googleVideosCount > 0);
+  assert.ok(autoYandexMixOutcome.serpapiStatus.googleWebCount > 0);
+  assert.equal(autoYandexMixOutcome.serpapiStatus.yandexWebCount, 1);
+  assert.ok(
+    autoYandexMixOutcome.results.some((r) => r.url === 'https://vimeo.com/99112233'),
+    'Expected SerpApi Yandex result to be merged into SearXNG results'
+  );
+
+  // 4. Verify isTinyOrBlurryLowResThumbnail & enrichMissingThumbnails (top 36 coverage + og:image upgrade with fallback)
+  const smallBase64Thumb = `data:image/jpeg;base64,${'A'.repeat(400)}`; // ~300 bytes (< 12 KB)
+  const encryptedTbnThumb =
+    'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTinyBlurryMicroThumb';
+  const highResThumb = 'https://cdn.example.com/videos/full_1080p_scene.jpg';
+
+  assert.equal(isTinyOrBlurryLowResThumbnail(smallBase64Thumb), true);
+  assert.equal(isTinyOrBlurryLowResThumbnail(encryptedTbnThumb), true);
+  assert.equal(isTinyOrBlurryLowResThumbnail(highResThumb), false);
+
+  // Build 36 items: #0 has small base64 (page has og:image), #1 has encrypted-tbn (page fails so it falls back to original), #35 is index 35 (36th item, page has twitter:image)
+  const thirtySixItems: EnrichableSearchResult[] = Array.from({ length: 36 }, (_, i) => ({
+    title: `Scene Clip #${i + 1}`,
+    url: `https://example.com/watch/clip-${i + 1}`,
+    thumbnail:
+      i === 0
+        ? smallBase64Thumb
+        : i === 1
+          ? encryptedTbnThumb
+          : undefined,
+  }));
+
+  const mockOgUpgradeFetch = (async (input: RequestInfo | URL) => {
+    const urlStr = typeof input === 'string' ? input : input.toString();
+    if (urlStr === 'https://example.com/watch/clip-1') {
+      return new Response(
+        '<html><head><meta property="og:image" content="https://cdn.example.com/hd/clip-1-og-1080p.jpg"></head></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html' } }
+      );
+    }
+    if (urlStr === 'https://example.com/watch/clip-2') {
+      // Simulate page without og:image so item #1 must fall back to its original encrypted-tbn thumbnail
+      return new Response('<html><head><title>No OG Image</title></head></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html' },
+      });
+    }
+    if (urlStr === 'https://example.com/watch/clip-36') {
+      return new Response(
+        '<html><head><meta name="twitter:image" content="https://cdn.example.com/hd/clip-36-twitter-hd.jpg"></head></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html' } }
+      );
+    }
+    return new Response('<html><head></head></html>', {
+      status: 200,
+      headers: { 'Content-Type': 'text/html' },
+    });
+  }) as typeof fetch;
+
+  await enrichMissingThumbnails(thirtySixItems, undefined, {
+    fetchImpl: mockOgUpgradeFetch,
+    timeoutMs: 1500,
+  });
+
+  assert.equal(
+    thirtySixItems[0].thumbnail,
+    'https://cdn.example.com/hd/clip-1-og-1080p.jpg',
+    'Expected tiny base64 thumbnail (<12KB) to be upgraded via og:image'
+  );
+  assert.equal(
+    thirtySixItems[1].thumbnail,
+    encryptedTbnThumb,
+    'Expected encrypted-tbn thumbnail to be preserved as fallback when og:image is unavailable'
+  );
+  assert.equal(
+    thirtySixItems[35].thumbnail,
+    'https://cdn.example.com/hd/clip-36-twitter-hd.jpg',
+    'Expected default limit=36 to enrich the 36th result via twitter:image'
+  );
+});
+
+
+

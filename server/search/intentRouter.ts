@@ -52,6 +52,23 @@ export const DEFAULT_PENALIZED_MERCH_DOMAINS: string[] = [
   'wish.com',
 ];
 
+export const UNFILTERED_PENALIZED_SPORTS_AND_NEWS_DOMAINS: string[] = [
+  'espn.com',
+  'nfl.com',
+  'nba.com',
+  'utsports.com',
+  'ncaa.com',
+  'cbssports.com',
+  'britannica.com',
+  '247sports.com',
+  'maxpreps.com',
+  'hudl.com',
+  'bleacherreport.com',
+  'foxsports.com',
+  'nbcsports.com',
+  'si.com',
+];
+
 export const SEARCH_PROFILES: Record<ResolvedSearchCategory, SearchProfile> = {
   general: {
     category: 'general',
@@ -225,9 +242,34 @@ export const SEARCH_PROFILES: Record<ResolvedSearchCategory, SearchProfile> = {
       'r18.com',
       'dmm.co.jp',
     ],
-    penalizedDomains: DEFAULT_PENALIZED_MERCH_DOMAINS,
+    penalizedDomains: [
+      ...DEFAULT_PENALIZED_MERCH_DOMAINS,
+      ...UNFILTERED_PENALIZED_SPORTS_AND_NEWS_DOMAINS,
+    ],
   },
 };
+
+export function getTargetPlatformsSummaryForCategory(
+  category?: SearchCategory | ResolvedSearchCategory | string | null
+): string {
+  const clean = String(category || 'general').trim().toLowerCase();
+  switch (clean) {
+    case 'unfiltered':
+      return 'Adult Video Sites & Performer Databases (Pornhub, XVideos, xHamster, SpankBang, IAFD, FreeOnes, Boobpedia)';
+    case 'anime':
+      return 'Crunchyroll, MyAnimeList, AniList, Sakugabooru, YouTube, Bilibili, Reddit';
+    case 'movies_tv':
+      return 'YouTube, Vimeo, Letterboxd, Rotten Tomatoes, Internet Archive, Reddit';
+    case 'gaming':
+      return 'Twitch, YouTube Gaming, Kick, IGN, GameSpot, Steam, Reddit';
+    case 'music':
+      return 'YouTube, Vimeo, SoundCloud, Genius, Bandcamp, Spotify, TikTok';
+    case 'social':
+      return 'TikTok, Instagram Reels, X / Twitter, Reddit, YouTube Shorts, Twitch';
+    default:
+      return 'YouTube, Vimeo, Reddit, Internet Archive, TikTok, Web';
+  }
+}
 
 export function isValidSearchCategory(value: unknown): value is SearchCategory {
   return (
@@ -313,12 +355,16 @@ function findMatchedTerms(text: string, patterns: RegExp[]): string[] {
 
 /**
  * Fast 0ms, 0-API-quota local heuristic intent classifier.
+ * Factors `subjectCategory` (Anime / Game, Movie / TV Scene, Person or Character, Viral Clip / Meme, Thing / Object)
+ * directly into routing when `requestedCategory === 'auto'`.
  */
 export function detectSearchIntentHeuristics(
   query: string,
-  requestedCategory: SearchCategory = 'auto'
+  requestedCategory: SearchCategory = 'auto',
+  subjectCategory?: string | null
 ): DetectedIntentResult {
   const cleanQuery = String(query || '').trim();
+  const cleanSubjectCat = String(subjectCategory || 'any').trim().toLowerCase();
 
   // If the user explicitly selected a non-auto category in the UI, honor it directly
   if (requestedCategory && requestedCategory !== 'auto' && isValidSearchCategory(requestedCategory)) {
@@ -337,6 +383,48 @@ export function detectSearchIntentHeuristics(
   }
 
   if (!cleanQuery) {
+    if (cleanSubjectCat === 'anime_gaming' || cleanSubjectCat === 'anime / game') {
+      const profile = SEARCH_PROFILES.anime;
+      const reason = 'Selected Subject Category: Anime / Game';
+      return {
+        category: 'anime',
+        resolvedCategory: 'anime',
+        reason,
+        intentReason: reason,
+        profile,
+        confidence: 'medium',
+        source: 'heuristic',
+        matchedKeywords: ['anime_gaming'],
+      };
+    }
+    if (cleanSubjectCat === 'movie_tv_scene' || cleanSubjectCat === 'movie / tv scene') {
+      const profile = SEARCH_PROFILES.movies_tv;
+      const reason = 'Selected Subject Category: Movie / TV Scene';
+      return {
+        category: 'movies_tv',
+        resolvedCategory: 'movies_tv',
+        reason,
+        intentReason: reason,
+        profile,
+        confidence: 'medium',
+        source: 'heuristic',
+        matchedKeywords: ['movie_tv_scene'],
+      };
+    }
+    if (cleanSubjectCat === 'viral_clip_meme' || cleanSubjectCat === 'viral clip / meme') {
+      const profile = SEARCH_PROFILES.social;
+      const reason = 'Selected Subject Category: Viral Clip / Meme';
+      return {
+        category: 'social',
+        resolvedCategory: 'social',
+        reason,
+        intentReason: reason,
+        profile,
+        confidence: 'medium',
+        source: 'heuristic',
+        matchedKeywords: ['viral_clip_meme'],
+      };
+    }
     const profile = SEARCH_PROFILES.general;
     const reason = 'Empty query — using General profile';
     return {
@@ -369,45 +457,89 @@ export function detectSearchIntentHeuristics(
   }
 
   // 2. Score remaining categories by keyword match count so multi-signal queries route to the strongest match
+  const animeHits = findMatchedTerms(cleanQuery, ANIME_HEURISTIC_PATTERNS);
+  const gamingHits = findMatchedTerms(cleanQuery, GAMING_HEURISTIC_PATTERNS);
+  const musicHits = findMatchedTerms(cleanQuery, MUSIC_HEURISTIC_PATTERNS);
+  const socialHits = findMatchedTerms(cleanQuery, SOCIAL_HEURISTIC_PATTERNS);
+  const moviesTvHits = findMatchedTerms(cleanQuery, MOVIES_TV_HEURISTIC_PATTERNS);
+
+  // Factor subjectCategory directly into routing when requestedCategory === 'auto'
+  const isAnimeGamingSubject =
+    cleanSubjectCat === 'anime_gaming' ||
+    cleanSubjectCat === 'anime' ||
+    cleanSubjectCat === 'gaming' ||
+    cleanSubjectCat === 'anime / game';
+  const isMovieTvSubject =
+    cleanSubjectCat === 'movie_tv_scene' ||
+    cleanSubjectCat === 'movies_tv' ||
+    cleanSubjectCat === 'movie / tv scene';
+  const isViralSocialSubject =
+    cleanSubjectCat === 'viral_clip_meme' ||
+    cleanSubjectCat === 'social' ||
+    cleanSubjectCat === 'viral clip / meme';
+  const isPersonSubject =
+    cleanSubjectCat === 'person_or_character' ||
+    cleanSubjectCat === 'person or character';
+  const isThingObjectSubject =
+    cleanSubjectCat === 'thing_or_object' ||
+    cleanSubjectCat === 'thing / object';
+
   const categoryCandidates: Array<{
     category: ResolvedSearchCategory;
     label: string;
     hits: string[];
+    score: number;
     priority: number;
   }> = [
     {
       category: 'anime',
       label: 'anime/manga/character',
-      hits: findMatchedTerms(cleanQuery, ANIME_HEURISTIC_PATTERNS),
-      priority: 5,
+      hits: animeHits,
+      score:
+        animeHits.length +
+        (isAnimeGamingSubject && gamingHits.length === 0 ? 2 : 0) +
+        (isPersonSubject && animeHits.length > 0 ? 1 : 0),
+      priority: isAnimeGamingSubject ? 10 : 5,
     },
     {
       category: 'gaming',
       label: 'gaming/stream/gameplay',
-      hits: findMatchedTerms(cleanQuery, GAMING_HEURISTIC_PATTERNS),
-      priority: 4,
+      hits: gamingHits,
+      score:
+        gamingHits.length +
+        (isAnimeGamingSubject && gamingHits.length > 0 ? 2 : 0),
+      priority: isAnimeGamingSubject && gamingHits.length > 0 ? 11 : 4,
     },
     {
       category: 'music',
       label: 'music/MV/lyrics',
-      hits: findMatchedTerms(cleanQuery, MUSIC_HEURISTIC_PATTERNS),
+      hits: musicHits,
+      score: musicHits.length,
       priority: 3,
     },
     {
       category: 'social',
       label: 'social/TikTok/clip',
-      hits: findMatchedTerms(cleanQuery, SOCIAL_HEURISTIC_PATTERNS),
-      priority: 2,
+      hits: socialHits,
+      score: socialHits.length + (isViralSocialSubject ? 2 : 0),
+      priority: isViralSocialSubject ? 10 : 2,
     },
     {
       category: 'movies_tv',
       label: 'movie/TV/scene',
-      hits: findMatchedTerms(cleanQuery, MOVIES_TV_HEURISTIC_PATTERNS),
-      priority: 1,
+      hits: moviesTvHits,
+      score:
+        moviesTvHits.length +
+        (isMovieTvSubject ? 2 : 0) +
+        (isPersonSubject && moviesTvHits.length > 0 ? 1 : 0),
+      priority: isMovieTvSubject ? 10 : 1,
     },
   ];
 
   categoryCandidates.sort((a, b) => {
+    if (b.score !== a.score) {
+      return b.score - a.score;
+    }
     if (b.hits.length !== a.hits.length) {
       return b.hits.length - a.hits.length;
     }
@@ -415,18 +547,37 @@ export function detectSearchIntentHeuristics(
   });
 
   const best = categoryCandidates[0];
-  if (best && best.hits.length > 0) {
+  if (best && best.score > 0) {
     const profile = SEARCH_PROFILES[best.category];
-    const reason = `Matched ${best.label} keywords (${best.hits.slice(0, 3).join(', ')})`;
+    const reason =
+      best.hits.length > 0
+        ? `Matched ${best.label} keywords (${best.hits.slice(0, 3).join(', ')})`
+        : `Routed via Subject Category (${profile.label})`;
     return {
       category: best.category,
       resolvedCategory: best.category,
       reason,
       intentReason: reason,
       profile,
-      confidence: best.hits.length >= 2 ? 'high' : 'medium',
+      confidence: best.score >= 2 ? 'high' : 'medium',
       source: 'heuristic',
-      matchedKeywords: best.hits,
+      matchedKeywords:
+        best.hits.length > 0 ? best.hits : [cleanSubjectCat || best.category],
+    };
+  }
+
+  if (isThingObjectSubject) {
+    const profile = SEARCH_PROFILES.general;
+    const reason = 'Selected Subject Category: Thing / Object (General Web & Video)';
+    return {
+      category: 'general',
+      resolvedCategory: 'general',
+      reason,
+      intentReason: reason,
+      profile,
+      confidence: 'medium',
+      source: 'heuristic',
+      matchedKeywords: ['thing_or_object'],
     };
   }
 
@@ -453,6 +604,7 @@ export async function detectSearchIntent(
   query: string,
   options: {
     requestedCategory?: SearchCategory;
+    subjectCategory?: string | null;
     aiClient?: GoogleGenAI | null;
     useGeminiFallback?: boolean;
     timeoutMs?: number;
@@ -460,7 +612,8 @@ export async function detectSearchIntent(
 ): Promise<DetectedIntentResult> {
   const heuristicResult = detectSearchIntentHeuristics(
     query,
-    options.requestedCategory || 'auto'
+    options.requestedCategory || 'auto',
+    options.subjectCategory
   );
 
   // If explicit category or local heuristic matched, return immediately (0ms, 0 API quota)
@@ -850,12 +1003,17 @@ export function isDirectVideoPageUrl(
 
 const INTENT_ENVELOPE_DELIMITER = '||__FT_INTENT__||';
 
+export type SearchDepthMode = 'standard' | 'deep';
+
 export interface PackedIntentPayload {
   legacySubjectCategory?: string;
   category?: SearchCategory;
   smartQueryBoost?: boolean;
   customBoostDomains?: CustomBoostDomainsMap | string[] | string;
   customBlockedDomains?: string[] | string;
+  searchDepth?: SearchDepthMode;
+  searchRound?: number;
+  excludeUrls?: string[];
 }
 
 /**

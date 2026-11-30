@@ -17,12 +17,68 @@
   <body class="bg-[#1A1917] text-[#ECEAE4] antialiased selection:bg-[#D97757]/25 selection:text-[#F4E3DC]">
     <div id="root"></div>
     <script>
-      window.addEventListener('unhandledrejection', function (event) {
-        var msg = event && event.reason && (event.reason.message || String(event.reason));
-        if (typeof msg === 'string' && msg.indexOf('WebSocket closed without opened') !== -1) {
-          event.preventDefault();
+      (function () {
+        function isViteWsError(msg, stack) {
+          var combined = String(msg || '') + ' ' + String(stack || '');
+          return (
+            combined.indexOf('WebSocket closed without opened') !== -1 ||
+            combined.indexOf('@vite/client') !== -1
+          );
         }
-      });
+        window.addEventListener(
+          'unhandledrejection',
+          function (event) {
+            var reason = event && event.reason;
+            var msg = reason && (reason.message || String(reason));
+            var stack = reason && reason.stack;
+            if (isViteWsError(msg, stack)) {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+            }
+          },
+          true
+        );
+        window.addEventListener(
+          'error',
+          function (event) {
+            var msg = event && (event.message || (event.error && event.error.message));
+            var stack = (event && event.filename) || (event && event.error && event.error.stack);
+            if (isViteWsError(msg, stack)) {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+            }
+          },
+          true
+        );
+        var NativeWebSocket = window.WebSocket;
+        if (typeof NativeWebSocket === 'function') {
+          function PatchedWebSocket(url, protocols) {
+            var isViteHmr =
+              typeof protocols === 'string'
+                ? protocols.indexOf('vite-hmr') !== -1 || protocols.indexOf('vite-ping') !== -1
+                : Array.isArray(protocols) &&
+                  (protocols.indexOf('vite-hmr') !== -1 || protocols.indexOf('vite-ping') !== -1);
+            if (isViteHmr) {
+              var fakeTarget = new EventTarget();
+              fakeTarget.readyState = 1;
+              fakeTarget.OPEN = 1;
+              fakeTarget.CLOSED = 3;
+              fakeTarget.send = function () {};
+              fakeTarget.close = function () {};
+              return fakeTarget;
+            }
+            return protocols !== undefined
+              ? new NativeWebSocket(url, protocols)
+              : new NativeWebSocket(url);
+          }
+          PatchedWebSocket.prototype = NativeWebSocket.prototype;
+          PatchedWebSocket.CONNECTING = NativeWebSocket.CONNECTING;
+          PatchedWebSocket.OPEN = NativeWebSocket.OPEN;
+          PatchedWebSocket.CLOSING = NativeWebSocket.CLOSING;
+          PatchedWebSocket.CLOSED = NativeWebSocket.CLOSED;
+          window.WebSocket = PatchedWebSocket;
+        }
+      })();
     </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>

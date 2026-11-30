@@ -3475,7 +3475,7 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-screen bg-[#1A1917] text-[#ECEAE4] flex flex-col">
+    <div className="min-h-screen max-w-full overflow-x-hidden bg-[#1A1917] text-[#ECEAE4] flex flex-col">
       {/* Professional Startup Screen Tailored to FrameTrace Forensics Engine */}
       <StartupSplashScreen
         isVisible={showStartupScreen}
@@ -3610,6 +3610,9 @@ export default function App() {
               onClick={() => {
                 setIsDevToolsUnlocked(false);
                 setShowDevTelemetry(false);
+                if (studioWorkstationMode === 'songs') {
+                  setStudioWorkstationMode('video');
+                }
                 try {
                   localStorage.removeItem(LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY);
                 } catch {
@@ -3760,7 +3763,7 @@ export default function App() {
       </nav>
 
       {/* Main Claude-Style AI Workspace with Left History Rail */}
-      <div className="flex-1 flex min-h-0">
+      <div className="flex-1 flex min-h-0 min-w-0 max-w-full">
         <HistorySidebar
           history={history}
           isCollapsed={isSidebarCollapsed}
@@ -3800,7 +3803,7 @@ export default function App() {
           ref={mainWorkspaceRef}
           tabIndex={-1}
           data-testid="main-workspace"
-          className="flex-1 overflow-y-auto px-4 sm:px-8 py-7 space-y-6 max-w-[1220px] mx-auto w-full focus:outline-none"
+          className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden px-3 sm:px-8 py-5 sm:py-7 space-y-6 max-w-[1220px] mx-auto w-full focus:outline-none"
         >
           {/* Read-Only Shared Forensic Trace Banner when viewing a shared URL */}
           {isReadOnlySharedView && (
@@ -4077,20 +4080,22 @@ export default function App() {
                   <Compass className="w-3.5 h-3.5" />
                   <span>Search Engine</span>
                 </button>
-                <button
-                  type="button"
-                  role="tab"
-                  data-testid="workstation-mode-songs-btn"
-                  aria-selected={studioWorkstationMode === 'songs'}
-                  onClick={() => setStudioWorkstationMode('songs')}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
-                    studioWorkstationMode === 'songs'
-                      ? 'bg-[#1DB954] text-[#0b0e0c] font-bold shadow-[0_0_15px_rgba(29,185,84,0.35)]'
-                      : 'text-[#A6A29A] hover:text-[#1ed760]'
-                  }`}
-                >
-                  <span>Songs</span>
-                </button>
+                {isDevToolsUnlocked && (
+                  <button
+                    type="button"
+                    role="tab"
+                    data-testid="workstation-mode-songs-btn"
+                    aria-selected={studioWorkstationMode === 'songs'}
+                    onClick={() => setStudioWorkstationMode('songs')}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
+                      studioWorkstationMode === 'songs'
+                        ? 'bg-[#1DB954] text-[#0b0e0c] font-bold shadow-[0_0_15px_rgba(29,185,84,0.35)]'
+                        : 'text-[#A6A29A] hover:text-[#1ed760]'
+                    }`}
+                  >
+                    <span>Songs</span>
+                  </button>
+                )}
               </div>
 
               {studioWorkstationMode !== 'image' &&
@@ -4108,13 +4113,15 @@ export default function App() {
             </div>
           </div>
 
-          {/* Hi-Fi Studio Music Player — kept mounted so selecting a new video or performing a reverse image search never resets playlist state */}
-          <div className={studioWorkstationMode === 'songs' ? 'block' : 'hidden'}>
-            <StudioMusicPlayerPanel
-              audioVolume={audioVolume}
-              onChangeAudioVolume={handleChangeAudioVolume}
-            />
-          </div>
+          {/* Hi-Fi Studio Music Player — kept mounted when DevTools unlocked so selecting a new video or performing a reverse image search never resets playlist state */}
+          {isDevToolsUnlocked && (
+            <div className={studioWorkstationMode === 'songs' ? 'block' : 'hidden'}>
+              <StudioMusicPlayerPanel
+                audioVolume={audioVolume}
+                onChangeAudioVolume={handleChangeAudioVolume}
+              />
+            </div>
+          )}
 
           {/* Standalone Reverse Image Search Panel when 'image' mode is active (Strictly Isolated from Reverse Video Search) */}
           {studioWorkstationMode === 'image' && (
@@ -6317,13 +6324,15 @@ export default function App() {
         </div>
       </footer>
 
-      {/* Persistent Bottom-Right Mini-Player Overlay when 'Songs' tab is not active */}
-      <StudioMiniPlayerOverlay
-        isVisible={studioWorkstationMode !== 'songs'}
-        onMaximize={() => setStudioWorkstationMode('songs')}
-        audioVolume={audioVolume}
-        onChangeAudioVolume={handleChangeAudioVolume}
-      />
+      {/* Persistent Bottom-Right Mini-Player Overlay when DevTools is unlocked and 'Songs' tab is not active */}
+      {isDevToolsUnlocked && (
+        <StudioMiniPlayerOverlay
+          isVisible={studioWorkstationMode !== 'songs'}
+          onMaximize={() => setStudioWorkstationMode('songs')}
+          audioVolume={audioVolume}
+          onChangeAudioVolume={handleChangeAudioVolume}
+        />
+      )}
 
       {/* Interactive Crop Modal */}
       {croppingFrame && (

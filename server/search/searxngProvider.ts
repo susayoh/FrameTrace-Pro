@@ -8,13 +8,19 @@ import {
 } from './serperProvider';
 import {
   deriveInstantVideoThumbnail,
+  extractRegistrableDomain,
   isValidAbsoluteThumbnailUrl,
+  unwrapSearchRedirectUrl,
 } from './resultEnricher';
+
+export { extractRegistrableDomain, unwrapSearchRedirectUrl };
 
 export type DescriptionProviderMode = 'auto' | 'searxng' | 'serper' | 'serpapi';
 export type DescriptionProviderUsed = 'searxng' | 'serper' | 'serpapi' | 'hybrid';
 
 export type SearxngCategory = 'videos' | 'general';
+
+export type SearxngTimeRange = 'day' | 'week' | 'month' | 'year' | '';
 
 export interface NormalizedSearxngResult {
   title: string;
@@ -34,12 +40,19 @@ export interface NormalizedSearxngResult {
   isVideo: boolean;
   relevanceScore?: number;
   keywordCoverage?: number;
+  isFresh?: boolean;
+  searchRound?: number;
+  queryAngle?: string;
+  normalizedUrl?: string;
+  queryExecuted?: string;
 }
 
 export interface SearxngCallOptions {
   searxngUrl?: string;
   safeSearchOff?: boolean;
   excludeEncyclopedia?: boolean;
+  pageno?: number;
+  timeRange?: SearxngTimeRange;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
 }
@@ -48,6 +61,8 @@ export interface SearxngQueryOutcome {
   category: SearxngCategory;
   queryExecuted: string;
   baseUrl: string;
+  pageno?: number;
+  timeRange?: SearxngTimeRange;
   results: NormalizedSearxngResult[];
   matchedEngines: string[];
   callsMade: number;
@@ -73,18 +88,75 @@ const ENCYCLOPEDIA_BIO_DOMAINS = [
   'britannica.com',
 ];
 
+const NOISY_SEPIA_PEERTUBE_HOST_PATTERNS = [
+  'sepiasearch',
+  'peertube',
+  'p.eertu.be',
+  'eertu.be',
+  'tilvids.com',
+  'framatube.org',
+  'diode.zone',
+  'tube.tchncs.de',
+  'piped.video',
+  'piped.kavin.rocks',
+  'yewtu.be',
+  'invidious',
+];
+
+export const DEFAULT_SEARXNG_INSTANCE_URL = 'https://my-searxng-w0oz.onrender.com';
+
 const SEARXNG_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36 FrameTrace/1.0';
 
-let runtimeClientSearxngUrl = '';
+let runtimeClientSearxngUrl = DEFAULT_SEARXNG_INSTANCE_URL;
 let runtimeDescriptionProviderMode: DescriptionProviderMode = 'auto';
+
+export function isNoisySepiaOrPeerTubeEngineName(engineName?: string | null): boolean {
+  const lower = String(engineName || '').trim().toLowerCase();
+  if (!lower) return false;
+  return (
+    lower === 'sepiasearch' ||
+    lower === 'sepia' ||
+    lower === 'peertube' ||
+    lower.includes('sepiasearch') ||
+    lower.includes('peertube')
+  );
+}
+
+export function isNoisySepiaOrPeerTubeMirrorUrl(rawUrl?: string | null): boolean {
+  const unwrapped = unwrapSearchRedirectUrl(rawUrl);
+  const lower = String(unwrapped || '').trim().toLowerCase();
+  if (!lower) return false;
+  const fullHost = extractDomain(lower).toLowerCase();
+  const rootDomain = extractRegistrableDomain(lower).toLowerCase();
+  if (
+    NOISY_SEPIA_PEERTUBE_HOST_PATTERNS.some(
+      (pat) =>
+        fullHost === pat ||
+        fullHost.endsWith(`.${pat}`) ||
+        fullHost.includes(pat) ||
+        rootDomain === pat ||
+        rootDomain.includes(pat)
+    )
+  ) {
+    return true;
+  }
+  // PeerTube federated watch UUID paths (/videos/watch/<uuid>, /w/p/, /w/<short-uuid>) on non-major video hosts
+  if (
+    /\/videos\/watch\/[0-9a-f]{8}-[0-9a-f]{4}-/i.test(lower) ||
+    /\/w\/p\/[A-Za-z0-9_-]{6,}/i.test(lower)
+  ) {
+    return true;
+  }
+  return false;
+}
 
 export function getRuntimeSearxngPreferences(): {
   clientSearxngUrl: string;
   descriptionProvider: DescriptionProviderMode;
 } {
   return {
-    clientSearxngUrl: runtimeClientSearxngUrl,
+    clientSearxngUrl: runtimeClientSearxngUrl || DEFAULT_SEARXNG_INSTANCE_URL,
     descriptionProvider: runtimeDescriptionProviderMode,
   };
 }
@@ -97,7 +169,8 @@ export function updateRuntimeSearxngPreferences(partial: {
   descriptionProvider: DescriptionProviderMode;
 } {
   if (typeof partial.clientSearxngUrl === 'string') {
-    runtimeClientSearxngUrl = normalizeSearxngBaseUrl(partial.clientSearxngUrl);
+    const normalized = normalizeSearxngBaseUrl(partial.clientSearxngUrl);
+    runtimeClientSearxngUrl = normalized || DEFAULT_SEARXNG_INSTANCE_URL;
   }
   if (typeof partial.descriptionProvider === 'string') {
     const clean = partial.descriptionProvider.trim().toLowerCase();
@@ -126,7 +199,8 @@ export function normalizeSearxngBaseUrl(rawUrl?: string | null): string {
 
 /**
  * Resolves the active SEARXNG_URL from explicit parameter, request headers (`x-searxng-url`),
- * request body (`clientSearxngUrl` / `searxngUrl`), runtime settings, or `process.env.SEARXNG_URL`.
+ * request body (`clientSearxngUrl` / `searxngUrl`), runtime settings, `process.env.SEARXNG_URL`,
+ * or the default instance (`https://my-searxng-w0oz.onrender.com`).
  * Strips any trailing slash.
  */
 export function resolveActiveSearxngUrl(
@@ -155,14 +229,14 @@ export function resolveActiveSearxngUrl(
   );
   if (fromBody) return fromBody;
 
+  const fromEnv = normalizeSearxngBaseUrl(process.env.SEARXNG_URL);
+  if (fromEnv) return fromEnv;
+
   if (runtimeClientSearxngUrl) {
     return runtimeClientSearxngUrl;
   }
 
-  const fromEnv = normalizeSearxngBaseUrl(process.env.SEARXNG_URL);
-  if (fromEnv) return fromEnv;
-
-  return '';
+  return DEFAULT_SEARXNG_INSTANCE_URL;
 }
 
 /**
@@ -230,9 +304,10 @@ export function resolveDescriptionProviderMode(
  * IMDb (`imdb.com`), or generic encyclopedia bio sites.
  */
 export function isSearxngEncyclopediaOrBioUrl(urlOrDomain: string): boolean {
-  const lower = String(urlOrDomain || '').toLowerCase();
+  const unwrapped = unwrapSearchRedirectUrl(urlOrDomain);
+  const lower = String(unwrapped || '').toLowerCase();
   if (!lower) return false;
-  const domain = extractDomain(lower).toLowerCase();
+  const domain = (extractRegistrableDomain(lower) || extractDomain(lower)).toLowerCase();
   return ENCYCLOPEDIA_BIO_DOMAINS.some(
     (d) => domain === d || domain.endsWith(`.${d}`) || lower.includes(d)
   );
@@ -277,7 +352,7 @@ export function formatSearxngDuration(rawLength: unknown): string | undefined {
  * Normalizes a raw SearXNG JSON `results[]` array into FrameTrace's standard description
  * search result format:
  * - `title`
- * - `url`
+ * - `url` (with Bing `bing.com/ck/a?...&u=a1...` click-tracking redirect URLs unwrapped to destination URL)
  * - `snippet` from `content` (or `snippet` / `description`)
  * - `thumbnail` from `thumbnail || img_src` (upgraded to >=1080p / 2048px where applicable)
  * - `duration` from `length` (or `duration`)
@@ -306,7 +381,9 @@ export function parseSearxngSearchResponse(
 
   for (let i = 0; i < rawResults.length; i++) {
     const item = rawResults[i] || {};
-    const url = String(item.url || item.link || '').trim();
+    const rawUrl = String(item.url || item.link || '').trim();
+    if (!rawUrl || !rawUrl.startsWith('http')) continue;
+    const url = unwrapSearchRedirectUrl(rawUrl);
     if (!url || !url.startsWith('http')) continue;
 
     // Apply "Hide Wikipedia/Bios" filter strictly in JavaScript post-processing
@@ -314,13 +391,18 @@ export function parseSearxngSearchResponse(
       continue;
     }
 
-    const domain = extractDomain(url);
+    // Drop noisy sepiasearch / PeerTube mirror results by default (e.g. p.eertu.be, peertube.be)
+    if (isNoisySepiaOrPeerTubeMirrorUrl(url)) {
+      continue;
+    }
+
+    const domain = extractRegistrableDomain(url) || extractDomain(url);
     const title = String(item.title || domain || 'SearXNG Result').trim();
     const snippet = String(
       item.content ?? item.snippet ?? item.description ?? ''
     ).trim();
 
-    const enginesList: string[] = Array.isArray(item.engines)
+    const rawEnginesList: string[] = Array.isArray(item.engines)
       ? item.engines
           .map((e) => String(e || '').trim())
           .filter(Boolean)
@@ -328,16 +410,28 @@ export function parseSearxngSearchResponse(
         ? [item.engine.trim()]
         : [];
 
+    const enginesList = rawEnginesList.filter(
+      (eng) => !isNoisySepiaOrPeerTubeEngineName(eng)
+    );
+
+    // If the result came exclusively from sepiasearch / peertube engines, drop it
+    if (rawEnginesList.length > 0 && enginesList.length === 0) {
+      continue;
+    }
+
     for (const eng of enginesList) {
       enginesSet.add(eng);
     }
 
+    const rawEngineStr =
+      typeof item.engine === 'string' && !isNoisySepiaOrPeerTubeEngineName(item.engine)
+        ? item.engine.trim()
+        : '';
+
     const sourceFromEngines =
       enginesList.length > 0
         ? enginesList.join(', ')
-        : typeof item.engine === 'string' && item.engine.trim()
-          ? item.engine.trim()
-          : domain;
+        : rawEngineStr || domain;
 
     // Always prioritize SearXNG's native thumbnail / img_src field first
     const rawNativeThumb = String(
@@ -457,6 +551,18 @@ export async function querySearxngInstance(
   const cleanQuery = sanitizeSerperQuery(rawQuery);
   const safeSearchParam = options.safeSearchOff ? 0 : 1;
   const excludeEncyclopedia = options.excludeEncyclopedia !== false;
+  const pageno =
+    typeof options.pageno === 'number' && Number.isFinite(options.pageno) && options.pageno >= 1
+      ? Math.floor(options.pageno)
+      : 1;
+  const rawTimeRange = String(options.timeRange || '').trim().toLowerCase();
+  const timeRange: SearxngTimeRange =
+    rawTimeRange === 'day' ||
+    rawTimeRange === 'week' ||
+    rawTimeRange === 'month' ||
+    rawTimeRange === 'year'
+      ? rawTimeRange
+      : '';
   const timeoutMs =
     typeof options.timeoutMs === 'number' && options.timeoutMs > 0
       ? options.timeoutMs
@@ -468,6 +574,8 @@ export async function querySearxngInstance(
       category,
       queryExecuted: cleanQuery,
       baseUrl: '',
+      pageno,
+      timeRange,
       results: [],
       matchedEngines: [],
       callsMade: 0,
@@ -480,6 +588,8 @@ export async function querySearxngInstance(
       category,
       queryExecuted: '',
       baseUrl,
+      pageno,
+      timeRange,
       results: [],
       matchedEngines: [],
       callsMade: 0,
@@ -494,12 +604,20 @@ export async function querySearxngInstance(
     parsedUrl.searchParams.set('format', 'json');
     parsedUrl.searchParams.set('categories', category);
     parsedUrl.searchParams.set('safesearch', String(safeSearchParam));
+    if (pageno >= 1) {
+      parsedUrl.searchParams.set('pageno', String(pageno));
+    }
+    if (timeRange) {
+      parsedUrl.searchParams.set('time_range', timeRange);
+    }
     searchUrl = parsedUrl.toString();
   } catch {
     return {
       category,
       queryExecuted: cleanQuery,
       baseUrl,
+      pageno,
+      timeRange,
       results: [],
       matchedEngines: [],
       callsMade: 0,
@@ -523,6 +641,8 @@ export async function querySearxngInstance(
         category,
         queryExecuted: cleanQuery,
         baseUrl,
+        pageno,
+        timeRange,
         results: [],
         matchedEngines: [],
         callsMade: 1,
@@ -541,6 +661,8 @@ export async function querySearxngInstance(
         category,
         queryExecuted: cleanQuery,
         baseUrl,
+        pageno,
+        timeRange,
         results: [],
         matchedEngines: [],
         callsMade: 1,
@@ -557,6 +679,8 @@ export async function querySearxngInstance(
       category,
       queryExecuted: cleanQuery,
       baseUrl,
+      pageno,
+      timeRange,
       results: parsed.results,
       matchedEngines: parsed.matchedEngines,
       callsMade: 1,

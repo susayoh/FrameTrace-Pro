@@ -13,6 +13,7 @@ import {
   resolveCustomBoostDomainsForCategory,
   SearchCategory,
   SearchProfile,
+  UNFILTERED_PENALIZED_SPORTS_AND_NEWS_DOMAINS,
   urlMatchesDomainList,
 } from './intentRouter';
 
@@ -30,6 +31,8 @@ export interface EnrichableSearchResult {
   title?: string;
   url?: string;
   link?: string;
+  domain?: string;
+  platform?: string;
   snippet?: string;
   content?: string;
   thumbnail?: string;
@@ -47,8 +50,12 @@ export interface EnrichableSearchResult {
   normalizedUrl?: string;
   relevanceScore?: number;
   keywordCoverage?: number;
+  intentMatched?: boolean;
   domainBoosted?: boolean;
   domainPenalized?: boolean;
+  isFresh?: boolean;
+  searchRound?: number;
+  queryAngle?: string;
   [key: string]: any;
 }
 
@@ -56,9 +63,12 @@ export interface RankAndFilterOptions {
   mode?: ResultEnricherSearchMode | string;
   strictMatch?: boolean;
   category?: SearchCategory | ResolvedSearchCategory | string;
+  subjectCategory?: string;
   profile?: SearchProfile;
   customBoostDomains?: CustomBoostDomainsMap | string[] | string;
   customBlockedDomains?: string[] | string;
+  searchDepth?: 'standard' | 'deep';
+  maxResults?: number;
 }
 
 export interface ThumbnailEnricherOptions {
@@ -127,13 +137,23 @@ export const MAJOR_VIDEO_HOSTS = [
   'odysee.com',
 ];
 
-const LOW_SIGNAL_PEERTUBE_OR_AGGREGATOR_PATTERNS = [
+const NOISY_SEPIA_OR_PEERTUBE_URL_PATTERNS = [
+  'sepiasearch',
   'peertube',
-  'sepia',
+  'p.eertu.be',
+  'peertube.be',
+  'eertu.be',
   'tilvids.com',
   'framatube.org',
   'diode.zone',
   'tube.tchncs.de',
+  '/videos/watch/',
+  '/w/p/',
+];
+
+const LOW_SIGNAL_PEERTUBE_OR_AGGREGATOR_PATTERNS = [
+  ...NOISY_SEPIA_OR_PEERTUBE_URL_PATTERNS,
+  'sepia',
   'piped.video',
   'piped.kavin.rocks',
   'invidious',
@@ -142,8 +162,6 @@ const LOW_SIGNAL_PEERTUBE_OR_AGGREGATOR_PATTERNS = [
   'vidlii.com',
   'metacafe.com',
   'veoh.com',
-  '/videos/watch/',
-  '/w/p/',
 ];
 
 const TRACKING_QUERY_PARAMS = new Set([
@@ -166,7 +184,7 @@ const TRACKING_QUERY_PARAMS = new Set([
 export function tokenizeSearchQuery(rawQuery: string): string[] {
   const cleaned = String(rawQuery || '')
     .toLowerCase()
-    .replace(/[^\w\s]+/g, ' ')
+    .replace(/[^a-z0-9\s]+/g, ' ')
     .trim();
   if (!cleaned) return [];
 
@@ -235,12 +253,174 @@ export function extractDailymotionIdFromUrl(rawUrl?: string | null): string | nu
   return match[1].split('_')[0] || null;
 }
 
+const SECOND_LEVEL_CCTLD_SUFFIXES = new Set([
+  'co.uk',
+  'org.uk',
+  'ac.uk',
+  'gov.uk',
+  'co.jp',
+  'or.jp',
+  'ne.jp',
+  'ac.jp',
+  'com.au',
+  'net.au',
+  'org.au',
+  'edu.au',
+  'com.br',
+  'co.kr',
+  'co.nz',
+  'co.za',
+  'co.in',
+  'com.mx',
+  'com.tw',
+  'com.hk',
+  'com.sg',
+  'com.tr',
+  'com.ar',
+  'co.il',
+  'com.pl',
+  'com.ua',
+  'com.my',
+  'com.ph',
+  'co.id',
+  'co.th',
+]);
+
 /**
- * Normalizes a result URL for deduplication, merging YouTube `watch?v=`, `youtu.be/`, and `/shorts/` IDs
- * into a single canonical key (`youtube.com/watch?v=${videoId}`).
+ * Unwraps Bing click-tracking redirect URLs (`bing.com/ck/a?...&u=...` or `bing.com/aclick?...&u=...`)
+ * by stripping the leading `a1` prefix from `u=` if present and base64url-decoding it to the real
+ * destination URL. Also unwraps Google `/url?q=` and DuckDuckGo `/l/?uddg=` redirect links.
+ */
+export function unwrapSearchRedirectUrl(rawUrl?: string | null): string {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '';
+
+  try {
+    const parsed = new URL(trimmed.startsWith('http') ? trimmed : `https://${trimmed}`);
+    const host = parsed.hostname.toLowerCase().replace(/^(www|m|mobile)\./, '');
+    const pathLower = parsed.pathname.toLowerCase();
+
+    // 1. Bing click-tracking redirect: bing.com/ck/a?...&u=a1aHR0cHM6Ly9...
+    if (
+      (host === 'bing.com' || host.endsWith('.bing.com')) &&
+      (pathLower.startsWith('/ck/a') || pathLower.startsWith('/aclick') || parsed.searchParams.has('u'))
+    ) {
+      const rawU = (parsed.searchParams.get('u') || '').trim();
+      if (rawU) {
+        if (/^https?:\/\//i.test(rawU)) {
+          return rawU;
+        }
+        // Strip leading 'a1' (or 'a0'/'a2' before base64 'aHR0c') prefix added by Bing click tracker
+        const strippedPrefix = rawU.startsWith('a1')
+          ? rawU.slice(2)
+          : /^a[0-9](?=aHR0c)/i.test(rawU)
+            ? rawU.slice(2)
+            : rawU;
+        const stdBase64 = strippedPrefix.replace(/-/g, '+').replace(/_/g, '/');
+        const padded = stdBase64.padEnd(
+          stdBase64.length + ((4 - (stdBase64.length % 4)) % 4),
+          '='
+        );
+        const decoded = Buffer.from(padded, 'base64').toString('utf8').trim();
+        if (/^https?:\/\//i.test(decoded)) {
+          return decoded;
+        }
+      }
+    }
+
+    // 2. Google search redirect: google.com/url?q=... or &url=...
+    if (
+      (host === 'google.com' || host.endsWith('.google.com')) &&
+      pathLower === '/url'
+    ) {
+      const target = (parsed.searchParams.get('q') || parsed.searchParams.get('url') || '').trim();
+      if (/^https?:\/\//i.test(target)) {
+        return target;
+      }
+    }
+
+    // 3. DuckDuckGo redirect: duckduckgo.com/l/?uddg=...
+    if (
+      (host === 'duckduckgo.com' || host.endsWith('.duckduckgo.com')) &&
+      parsed.searchParams.has('uddg')
+    ) {
+      const target = (parsed.searchParams.get('uddg') || '').trim();
+      if (/^https?:\/\//i.test(target)) {
+        return target;
+      }
+    }
+  } catch {
+    // Fall back to original string if URL parsing fails
+  }
+
+  return trimmed;
+}
+
+/**
+ * Extracts the registrable root domain from a URL or hostname
+ * (e.g., `go.spankbang.com` -> `spankbang.com`, `m.youtube.com` -> `youtube.com`,
+ * `www2.example.com` -> `example.com`, `www.dmm.co.jp` -> `dmm.co.jp`),
+ * never returning a bare subdomain prefix like `"go"` or a `bing.com` redirect host.
+ */
+export function extractRegistrableDomain(
+  urlOrDomain?: string | null,
+  fallbackUrlOrDomain?: string | null
+): string {
+  const tryExtractFromSingle = (candidate?: string | null): string => {
+    const raw = unwrapSearchRedirectUrl(candidate);
+    if (!raw) return '';
+
+    let host = '';
+    try {
+      const parsed = new URL(raw.includes('://') ? raw : `https://${raw}`);
+      host = parsed.hostname.toLowerCase().replace(/^\.+|\.+$/g, '');
+    } catch {
+      host = raw
+        .replace(/^https?:\/\//i, '')
+        .split(/[/?#]/)[0]
+        .toLowerCase()
+        .replace(/^\.+|\.+$/g, '');
+    }
+
+    if (!host) return '';
+    if (host === 'localhost' || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
+      return host;
+    }
+
+    const parts = host.split('.').filter(Boolean);
+    // Reject single-label subdomain prefixes like "go", "www", "m", "web"
+    if (parts.length < 2) {
+      return '';
+    }
+    if (parts.length === 2) {
+      return `${parts[0]}.${parts[1]}`;
+    }
+
+    const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
+    if (SECOND_LEVEL_CCTLD_SUFFIXES.has(lastTwo) && parts.length >= 3) {
+      return parts.slice(-3).join('.');
+    }
+
+    return lastTwo;
+  };
+
+  const primary = tryExtractFromSingle(urlOrDomain);
+  const fallback = tryExtractFromSingle(fallbackUrlOrDomain);
+
+  // If primary was a bing.com redirect domain and fallback has the real destination domain, prefer fallback
+  if (primary === 'bing.com' && fallback && fallback !== 'bing.com') {
+    return fallback;
+  }
+
+  return primary || fallback || '';
+}
+
+/**
+ * Normalizes a result URL for deduplication, unwrapping search redirect URLs and merging
+ * YouTube `watch?v=`, `youtu.be/`, and `/shorts/` IDs into a single canonical key (`youtube.com/watch?v=${videoId}`).
  */
 export function normalizeUrlForEnricher(rawUrl: string): string {
-  const trimmed = String(rawUrl || '').trim();
+  const trimmed = unwrapSearchRedirectUrl(rawUrl);
   if (!trimmed) return '';
 
   const ytId = extractYouTubeIdFromUrl(trimmed);
@@ -261,7 +441,9 @@ export function normalizeUrlForEnricher(rawUrl: string): string {
         parsed.searchParams.delete(key);
       }
     }
-    const host = parsed.hostname.toLowerCase().replace(/^(www|m)\./, '');
+    const host =
+      extractRegistrableDomain(parsed.hostname) ||
+      parsed.hostname.toLowerCase().replace(/^(www\d*|m|mobile|go)\./, '');
     const path = parsed.pathname.replace(/\/+$/, '') || '/';
     const search = parsed.searchParams.toString();
     return `${host}${path}${search ? `?${search}` : ''}`;
@@ -271,9 +453,30 @@ export function normalizeUrlForEnricher(rawUrl: string): string {
 }
 
 /**
- * Detects generic placeholder, silhouette, login-wall, or tiny favicon/icon images
+ * Normalizes a result title for mirror-domain deduplication so identical videos hosted across
+ * mirror domains (e.g. `p.eertu.be` vs `peertube.be` or tube mirror sites) never appear twice.
+ */
+export function normalizeTitleForDedup(rawTitle?: string | null): string {
+  const raw = String(rawTitle || '').toLowerCase().trim();
+  if (!raw) return '';
+
+  // Strip common trailing platform/site suffixes like " - YouTube", " | Pornhub", " — PeerTube"
+  const withoutPlatformSuffix = raw.replace(
+    /\s+(?:[-|—–•·]\s*)(?:youtube|peertube|sepiasearch|vimeo|dailymotion|tiktok|twitch|reddit|pornhub|xvideos|xhamster|spankbang|eporner|xnxx|redtube|youporn|iafd|freeones|boobpedia|babepedia|brazzers|vixen|x\s*\/\s*twitter|twitter|instagram)\s*$/i,
+    ''
+  );
+
+  return withoutPlatformSuffix
+    .replace(/[^a-z0-9\s]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Detects generic placeholder, silhouette, login-wall, blank/default avatar, or tiny favicon/icon images
  * (e.g., `abs.twimg.com` / "see what's happening" login banners, default profile silhouettes,
- * or 16x16/32x32/64x64 favicons) so cards fall back cleanly to the styled domain card.
+ * paths containing `default`, `blank`, `placeholder`, `silhouette`, `no-avatar`, `nopicture`, `missing`, or `anonymous`,
+ * or 16x16/32x32/64x64 favicons) so cards fall back cleanly to the dark studio fallback card.
  */
 export function isGenericPlaceholderOrLoginWallThumbnail(
   rawImgUrl?: string | null,
@@ -283,6 +486,12 @@ export function isGenericPlaceholderOrLoginWallThumbnail(
   if (!trimmed) return true;
   const lower = trimmed.toLowerCase();
   const contextLower = String(metaAltOrContext || '').toLowerCase();
+
+  // Preserve valid YouTube video frame thumbnails (`hqdefault.jpg`, `maxresdefault.jpg`, `sddefault.jpg`, `mqdefault.jpg`)
+  const isYoutubeVideoThumb =
+    /(?:ytimg\.com|img\.youtube\.com)\/vi(?:_webp)?\/[^/]+\/(?:maxres|hq|sd|mq)default\.(?:jpg|webp|png)/i.test(
+      lower
+    );
 
   // 1. Known Twitter/X, Instagram, Reddit, Facebook login-wall or site-wide placeholder assets
   if (
@@ -307,23 +516,30 @@ export function isGenericPlaceholderOrLoginWallThumbnail(
     return true;
   }
 
-  // 3. Generic default silhouettes, blank avatars, and missing image placeholders
+  // 3. Default / blank avatar silhouettes and missing image placeholders:
+  // Reject URLs containing default, blank, placeholder, silhouette, no-avatar, nopicture, missing, or anonymous
   if (
-    /(?:^|[/_.-])(default[_-]?profile|default[_-]?avatar|default[_-]?user|default[_-]?thumb|default[_-]?image|default[_-]?video|no[_-]?avatar|no[_-]?image|noimage|no[_-]?thumb|missing[_-]?avatar|missing[_-]?image|blank[_-]?avatar|blank[_-]?profile|user[_-]?silhouette|avatar[_-]?silhouette|silhouette|placeholder|image[_-]?not[_-]?found|spacer|pixel|1x1|transparent)(?:[/_.-]|$)/i.test(
+    !isYoutubeVideoThumb &&
+    /(?:default|blank|placeholder|silhouette|no[-_]?avatar|no[-_]?picture|no[-_]?photo|no[-_]?image|no[-_]?thumb|missing|anonymous|image[_-]?not[_-]?found|spacer|1x1|transparent)/i.test(
       lower
     )
   ) {
     return true;
   }
 
-  // 4. Tiny icons, favicons, and touch icons masquerading as og:image
+  // 4. Site-wide logos, banners, sprites, favicons, and touch icons masquerading as og:image
+  // Reject obvious site-wide logo/banner filenames in og:image (paths containing logo, banner, sprite, favicon, apple-touch-icon)
   if (
-    /(?:^|[/_.-])(favicon|apple-touch-icon|android-chrome-\d+x\d+|mstile-\d+x\d+|safari-pinned-tab|site-icon)(?:[/_.-]|$)/i.test(
+    !isYoutubeVideoThumb &&
+    (/(?:^|[/_.-])(favicon|apple-touch-icon|android-chrome-\d+x\d+|mstile-\d+x\d+|safari-pinned-tab|site-icon)(?:[/_.-]|$)/i.test(
       lower
     ) ||
-    /\.(?:ico|cur)(?:[?#]|$)/i.test(lower) ||
-    /[?&](?:w|width|h|height|s|sz|size)=(?:16|20|24|32|40|48|50|60|64)\b/i.test(lower) ||
-    /(?:^|[/_.-])(?:16x16|24x24|32x32|48x48|64x64)(?:[/_.-]|$)/i.test(lower)
+      /(?:\/|^|[/_.-])(?:logo|site[-_]?logo|header[-_]?logo|brand[-_]?logo|nav[-_]?logo|banner|site[-_]?banner|header[-_]?banner|top[-_]?banner|promo[-_]?banner|sprite|sprites|spritesheet)(?:[/_0-9.-]|\.(?:png|jpg|jpeg|gif|svg|webp|avif)|$)/i.test(
+        lower
+      ) ||
+      /\.(?:ico|cur|svg)(?:[?#]|$)/i.test(lower) ||
+      /[?&](?:w|width|h|height|s|sz|size)=(?:16|20|24|32|40|48|50|60|64)\b/i.test(lower) ||
+      /(?:^|[/_.-])(?:16x16|24x24|32x32|48x48|64x64)(?:[/_.-]|$)/i.test(lower))
   ) {
     return true;
   }
@@ -349,6 +565,84 @@ export function isValidAbsoluteThumbnailUrl(rawThumb?: string | null): boolean {
 }
 
 /**
+ * Checks whether a string is a valid non-empty `data:image/` base64 thumbnail
+ * (excluding tiny 1x1 transparent spacer pixels).
+ */
+export function isValidDataImageThumbnailUrl(rawThumb?: string | null): boolean {
+  const trimmed = String(rawThumb || '').trim();
+  if (!trimmed.toLowerCase().startsWith('data:image/')) return false;
+  const match = trimmed.match(
+    /^data:image\/(?:jpeg|jpg|png|webp|gif|avif);base64,([A-Za-z0-9+/=\s]+)$/i
+  );
+  if (!match?.[1]) return false;
+  const cleanBase64 = match[1].replace(/\s+/g, '');
+  // Reject 1x1 spacer pixels (< ~100 bytes)
+  return cleanBase64.length >= 140;
+}
+
+/**
+ * Detects tiny or blurry low-res thumbnails that should be upgraded via the target page's
+ * `<meta property="og:image">` or `<meta name="twitter:image">`:
+ * - Base64 `data:image/` strings under 12 KB
+ * - Tiny `encrypted-tbn` / `gstatic.com/images?q=tbn:` SERP thumbnails
+ * - Small thumbnail URLs (explicit dimensions < 240px, YouTube `default.jpg`, Yandex `&n=13`, etc.)
+ */
+export function isTinyOrBlurryLowResThumbnail(rawThumb?: string | null): boolean {
+  const trimmed = String(rawThumb || '').trim();
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+
+  // 1. Base64 data:image/ strings under 12 KB (12 * 1024 = 12288 bytes)
+  if (lower.startsWith('data:image/')) {
+    const commaIdx = trimmed.indexOf(',');
+    if (commaIdx === -1) return true;
+    const base64Payload = trimmed.slice(commaIdx + 1).replace(/\s+/g, '');
+    const padding = base64Payload.endsWith('==') ? 2 : base64Payload.endsWith('=') ? 1 : 0;
+    const estimatedBytes = Math.max(0, Math.floor((base64Payload.length * 3) / 4) - padding);
+    return estimatedBytes < 12 * 1024;
+  }
+
+  // 2. Tiny encrypted-tbn / Google gstatic SERP thumbnails
+  if (
+    lower.includes('encrypted-tbn') ||
+    lower.includes('gstatic.com/images?q=tbn:') ||
+    lower.includes('googleusercontent.com/proxy/')
+  ) {
+    return true;
+  }
+
+  // 3. YouTube tiny 120x90 default frame thumbnails (`/default.jpg`, `/1.jpg`, `/2.jpg`, `/3.jpg`)
+  if (
+    /(?:ytimg\.com|img\.youtube\.com)\/vi(?:_webp)?\/[^/]+\/(?:default|[123])\.(?:jpg|webp|png)(?:[?#]|$)/i.test(
+      lower
+    )
+  ) {
+    return true;
+  }
+
+  // 4. Explicit small width/height query parameters (< 240px) or Yandex micro-thumb `&n=13`
+  if (
+    /[?&](?:w|width|h|height|s|sz|size)=(?:\d{1,2}|1\d\d|2[0-3]\d)\b/i.test(lower) ||
+    /[?&](?:size|thumb)=(?:small|tiny|micro|xs|s)\b/i.test(lower) ||
+    (lower.includes('avatars.mds.yandex.net/i?') && /[?&]n=13\b/i.test(lower))
+  ) {
+    return true;
+  }
+
+  // 5. Small dimensions embedded in URL path (e.g. /120x90/, /160x90/, /100x100/, /150px-)
+  if (
+    /(?:^|[/_.-])(?:72x72|80x80|90x90|96x96|100x100|120x68|120x90|120x120|128x72|128x128|144x144|150x150|160x90|160x120|180x101|180x120|200x112|200x150|200x200)(?:[/_.-]|$)/i.test(
+      lower
+    ) ||
+    /\/(?:\d{2}|1\d\d|2[0-3]\d)px-[^/]+$/i.test(lower)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
  * Resolves a clean platform display label using exact normalized hostname matching
  * (`hostname === 'x.com' || hostname.endsWith('.x.com') || hostname === 'twitter.com'`)
  * so domains containing the letter 'x' (such as `xnxx.com`, `tnaflix.com`, `daftsex.com`,
@@ -358,8 +652,15 @@ export function resolveExactPlatformNameFromHost(
   urlOrDomain?: string | null,
   rawPlatform?: string | null
 ): string {
-  const host = extractNormalizedHostname(urlOrDomain);
-  const matches = (target: string) => host === target || host.endsWith(`.${target}`);
+  const unwrapped = unwrapSearchRedirectUrl(urlOrDomain);
+  const rawHost = extractNormalizedHostname(unwrapped);
+  const rootDomain = extractRegistrableDomain(unwrapped);
+  const host = rootDomain || rawHost;
+  const matches = (target: string) =>
+    host === target ||
+    host.endsWith(`.${target}`) ||
+    rawHost === target ||
+    rawHost.endsWith(`.${target}`);
 
   if (matches('x.com') || matches('twitter.com')) return 'X / Twitter';
   if (matches('youtube.com') || matches('youtu.be')) return 'YouTube';
@@ -434,11 +735,18 @@ export function resolveExactPlatformNameFromHost(
   if (matches('roblox.com')) return 'Roblox';
 
   const cleanRaw = String(rawPlatform || '').trim();
-  // Never allow a non-x.com/twitter.com domain to retain an 'X / Twitter' label from loose substring matching
-  if (cleanRaw && !/^x\s*\/\s*twitter$/i.test(cleanRaw)) {
+  const isBareSubdomainPrefix = /^(?:go|www\d*|m|mobile|amp|cdn|static|bing(?:\.com)?)$/i.test(
+    cleanRaw
+  );
+  // Never allow a non-x.com/twitter.com domain to retain an 'X / Twitter' label or a bare subdomain prefix like 'go'
+  if (cleanRaw && !/^x\s*\/\s*twitter$/i.test(cleanRaw) && !isBareSubdomainPrefix) {
+    // If cleanRaw looks like a subdomain hostname (e.g. "go.spankbang.com"), normalize it to registrable root domain
+    if (cleanRaw.includes('.') && !cleanRaw.includes(' ')) {
+      return extractRegistrableDomain(cleanRaw) || host || cleanRaw;
+    }
     return cleanRaw;
   }
-  return host || cleanRaw || 'Web';
+  return host || 'Web';
 }
 
 /**
@@ -463,7 +771,12 @@ export function deriveInstantVideoThumbnail(pageUrl?: string | null): string | u
   return undefined;
 }
 
-function collectResultEngines(item: EnrichableSearchResult): string[] {
+function isSepiaOrPeerTubeEngineName(rawEngine?: string | null): boolean {
+  const lower = String(rawEngine || '').toLowerCase().trim();
+  return lower.includes('sepiasearch') || lower.includes('sepia') || lower.includes('peertube');
+}
+
+function collectRawResultEngines(item: EnrichableSearchResult): string[] {
   const set = new Set<string>();
   const addEngine = (val?: unknown) => {
     const clean = String(val || '').trim();
@@ -492,15 +805,57 @@ function collectResultEngines(item: EnrichableSearchResult): string[] {
   return Array.from(set);
 }
 
+function collectResultEngines(item: EnrichableSearchResult): string[] {
+  return collectRawResultEngines(item).filter((eng) => !isSepiaOrPeerTubeEngineName(eng));
+}
+
 function isMajorVideoHost(urlOrDomain: string): boolean {
   const host = extractNormalizedHostname(urlOrDomain);
   if (!host) return false;
   return MAJOR_VIDEO_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
 }
 
+/**
+ * Checks whether a result is a noisy `sepiasearch` or PeerTube mirror result
+ * (e.g. `p.eertu.be`, `peertube.be`, `/videos/watch/<uuid>`, `/w/p/`, or sourced exclusively from `sepiasearch`).
+ */
+export function isNoisySepiaOrPeerTubeResult(
+  item: EnrichableSearchResult,
+  url: string
+): boolean {
+  if (isMajorVideoHost(url)) return false;
+  const lowerUrl = String(url || '').toLowerCase();
+  const host = extractNormalizedHostname(url);
+
+  if (
+    host === 'p.eertu.be' ||
+    host === 'peertube.be' ||
+    host === 'eertu.be' ||
+    host.endsWith('.eertu.be') ||
+    host.endsWith('.peertube.be') ||
+    host.includes('peertube') ||
+    host.includes('sepiasearch') ||
+    NOISY_SEPIA_OR_PEERTUBE_URL_PATTERNS.some((pattern) => lowerUrl.includes(pattern)) ||
+    /\/videos\/watch\/[0-9a-f-]{8,}/i.test(lowerUrl)
+  ) {
+    return true;
+  }
+
+  const rawEngines = collectRawResultEngines(item);
+  if (
+    rawEngines.length > 0 &&
+    rawEngines.every((eng) => isSepiaOrPeerTubeEngineName(eng))
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 function isLowSignalPeerTubeOrAggregatorSpam(item: EnrichableSearchResult, url: string): boolean {
   if (isMajorVideoHost(url)) return false;
-  const enginesStr = collectResultEngines(item).join(' ').toLowerCase();
+  if (isNoisySepiaOrPeerTubeResult(item, url)) return true;
+  const enginesStr = collectRawResultEngines(item).join(' ').toLowerCase();
   const sourceStr = String(item.source || '').toLowerCase();
   const combined = `${url.toLowerCase()} ${enginesStr} ${sourceStr}`;
   return LOW_SIGNAL_PEERTUBE_OR_AGGREGATOR_PATTERNS.some((pattern) =>
@@ -510,27 +865,161 @@ function isLowSignalPeerTubeOrAggregatorSpam(item: EnrichableSearchResult, url: 
 
 function tokenMatchesText(token: string, rawText: string, wordSet: Set<string>): boolean {
   if (wordSet.has(token)) return true;
-  if (rawText.includes(token)) return true;
+  // For longer tokens (>= 5 chars), also allow compound/substring match
+  if (token.length >= 5 && rawText.includes(token)) return true;
   // Handle simple plural/singular inflection for tokens >= 4 chars
   if (token.length >= 4) {
     const singular = token.endsWith('s') ? token.slice(0, -1) : '';
     const plural = !token.endsWith('s') ? `${token}s` : '';
-    if (singular && (wordSet.has(singular) || rawText.includes(singular))) return true;
-    if (plural && (wordSet.has(plural) || rawText.includes(plural))) return true;
+    if (singular && (wordSet.has(singular) || (singular.length >= 5 && rawText.includes(singular)))) {
+      return true;
+    }
+    if (plural && (wordSet.has(plural) || (plural.length >= 5 && rawText.includes(plural)))) {
+      return true;
+    }
   }
   return false;
 }
 
 /**
+ * Checks whether a URL has an explicit individual video page URL pattern
+ * (`/video`, `/watch`, `/view_video`, `/v/`, `/shorts/`, `/embed/`, or a video ID parameter).
+ */
+export function hasExplicitVideoPageUrlPattern(rawUrl?: string | null): boolean {
+  const unwrapped = unwrapSearchRedirectUrl(rawUrl);
+  if (!unwrapped) return false;
+  if (extractYouTubeIdFromUrl(unwrapped) || extractDailymotionIdFromUrl(unwrapped)) {
+    return true;
+  }
+
+  try {
+    const parsed = new URL(unwrapped.startsWith('http') ? unwrapped : `https://${unwrapped}`);
+    const pathLower = parsed.pathname.toLowerCase();
+    const searchLower = parsed.search.toLowerCase();
+
+    // Exclude bare directory paths like `/pornstar/name`, `/models/name`, `/tags/name`, `/categories/name`, `/s/query`
+    if (
+      /^\/(?:pornstars?|models?|actors?|actresses|performers?|categories|category|tags?|channels?|studios?|profiles?|directory|search|s)(?:\/[^/]+\/?)?$/i.test(
+        pathLower
+      ) &&
+      !searchLower.includes('viewkey=') &&
+      !searchLower.includes('v=')
+    ) {
+      return false;
+    }
+
+    if (
+      pathLower.includes('/view_video') ||
+      pathLower.includes('/watch') ||
+      pathLower.includes('/shorts/') ||
+      pathLower.includes('/v/') ||
+      pathLower.includes('/embed/') ||
+      /\/video(?:s|[._-][a-z0-9]+)?\/[^/]+/i.test(pathLower) ||
+      /\/[a-z0-9]{4,14}\/video\//i.test(pathLower) ||
+      /[?&](?:viewkey|v|video_id|clip_id)=[a-z0-9_-]{3,}/i.test(searchLower)
+    ) {
+      return true;
+    }
+  } catch {
+    // ignore URL parse failure
+  }
+
+  return /\/(?:watch|view_video|video|v|shorts)\b/i.test(unwrapped);
+}
+
+/**
+ * Detects generic category, hub, tag, or performer directory pages:
+ * - Titles matching `"porn videos - free"`, `"sex movies"`, `"pornstar page"`, etc.
+ * - Bare `/pornstar/`, `/models/`, `/tags/`, `/categories/`, `/channels/` directory URLs without a specific video slug/ID.
+ */
+export function isGenericDirectoryOrCategoryPage(
+  rawUrl?: string | null,
+  rawTitle?: string | null
+): boolean {
+  const unwrapped = unwrapSearchRedirectUrl(rawUrl);
+  const titleLower = String(rawTitle || '').toLowerCase().trim();
+
+  // Generic directory / hub title patterns
+  const hasDirectoryTitlePattern =
+    /porn\s+videos?\s*[-|—–:]\s*free\b/i.test(titleLower) ||
+    /\bfree\s+porn\s+videos?\b/i.test(titleLower) ||
+    /\bsex\s+movies\b/i.test(titleLower) ||
+    /\bpornstar\s+page\b/i.test(titleLower) ||
+    /\bpornstar\s+videos?\b/i.test(titleLower) ||
+    /\bpornstar\s+profile\b/i.test(titleLower) ||
+    /\bmodel\s+page\b/i.test(titleLower) ||
+    /\bperformer\s+profile\b/i.test(titleLower);
+
+  try {
+    const parsed = new URL(unwrapped.startsWith('http') ? unwrapped : `https://${unwrapped}`);
+    const pathLower = parsed.pathname.toLowerCase().replace(/\/+$/, '');
+    const searchLower = parsed.search.toLowerCase();
+
+    // Bare directory URL paths without a specific video slug/ID
+    const isBareDirectoryUrl =
+      /^\/(?:pornstars?|models?|actors?|actresses|performers?|girls?|stars?|categories|category|tags?|channels?|studios?|profiles?|directory|search|s)(?:\/[a-z0-9_+%.~-]+)?$/i.test(
+        pathLower
+      ) ||
+      /^\/[a-z0-9_-]{1,10}\/(?:pornstars?|models?|categories|category|tags?|search)(?:\/[a-z0-9_+%.~-]+)?$/i.test(
+        pathLower
+      ) ||
+      ((pathLower === '/videos' || pathLower === '/porn' || pathLower === '/movies') &&
+        !searchLower.includes('viewkey=') &&
+        !searchLower.includes('v='));
+
+    if (isBareDirectoryUrl && !hasExplicitVideoPageUrlPattern(unwrapped)) {
+      return true;
+    }
+  } catch {
+    // ignore URL parse errors
+  }
+
+  if (hasDirectoryTitlePattern && !hasExplicitVideoPageUrlPattern(unwrapped)) {
+    return true;
+  }
+
+  return hasDirectoryTitlePattern;
+}
+
+/**
+ * Checks whether a search result is an actual individual video page
+ * (has a real video thumbnail, duration, or explicit video URL pattern like `/video`, `/watch`, `/view_video`, `/v/`, `/shorts/`,
+ * and is not a bare generic directory/category/hub page).
+ */
+export function isIndividualVideoPageResult(
+  rawUrl: string,
+  item: EnrichableSearchResult
+): boolean {
+  const unwrapped = unwrapSearchRedirectUrl(rawUrl);
+  const hasDuration = Boolean(item.duration && String(item.duration).trim());
+  const hasExplicitVideoUrl =
+    hasExplicitVideoPageUrlPattern(unwrapped) || isDirectVideoPageUrl(unwrapped, item);
+  const hasRealThumb = Boolean(
+    isValidAbsoluteThumbnailUrl(
+      item.thumbnail || item.img_src || item.imageUrl || item.previewImageUrl
+    ) || deriveInstantVideoThumbnail(unwrapped)
+  );
+  const isDirectory = isGenericDirectoryOrCategoryPage(unwrapped, item.title);
+
+  if (isDirectory && !hasDuration && !hasExplicitVideoPageUrlPattern(unwrapped)) {
+    return false;
+  }
+
+  return hasExplicitVideoUrl || hasDuration || (hasRealThumb && Boolean(item.isVideo));
+}
+
+/**
  * Relevance Scorer & Junk Filter:
  * - Tokenizes `rawQuery` (lowercased, common stop words removed).
- * - Deduplicates results by normalized URL (merging YouTube `watch?v=`, `youtu.be/`, and `/shorts/` IDs
- *   and combining their engine lists).
- * - Computes Keyword Coverage (0–1) across `title + snippet + url` and filters out results with `< 0.40`
- *   coverage when the query has 2+ keywords (or `< 0.50` when `strictMatch` is enabled).
- * - Applies Exact Phrase Bonus (+40 in title, +20 in snippet), Multi-Engine Consensus Bonus (+15 per additional engine),
- *   and Video Platform Bonus (+15 for major video hosts, -25 penalty for noisy PeerTube/aggregator spam unless coverage >= 0.8).
- * - Attaches a clean `relevanceScore` (0–100) to each result and sorts highest-first.
+ * - Drops noisy `sepiasearch` / PeerTube mirror results by default.
+ * - Deduplicates results by normalized URL AND normalized title so identical videos on mirror domains never appear twice.
+ * - Strict Relevance keyword coverage gate:
+ *   - For 2-word queries (e.g. a person or character name), requires BOTH words (`coverage === 1.0`) in `title + snippet + url`
+ *     so single-word partial matches like "Tweedle Dee" or "DEE VEE DEE" are strictly filtered out.
+ *   - For 3+ word queries, requires `>= 0.65` coverage (or `>= 0.40` if `strictMatch === false`).
+ * - In `'unfiltered'` mode, demotes unrelated sports/mainstream-news domains (`espn.com`, `nfl.com`, `nba.com`, `utsports.com`,
+ *   `ncaa.com`, `cbssports.com`, `britannica.com`) by `-40` points, and only awards `intentMatched: true` when a result
+ *   actually matches the active category's boosted intent (never marking `youtube.com`, `instagram.com`, or `x.com` as Matched Intent in `'unfiltered'`).
  */
 export function rankAndFilterResults<T extends EnrichableSearchResult>(
   results: T[],
@@ -543,40 +1032,54 @@ export function rankAndFilterResults<T extends EnrichableSearchResult>(
   }
 
   let modeStr = 'video';
-  let strictMatch = false;
+  let strictMatch = true;
   let requestedCategory: SearchCategory | string | undefined;
+  let subjectCategoryHint: string | undefined;
   let customProfile: SearchProfile | undefined;
   let customBoostInput: CustomBoostDomainsMap | string[] | string | undefined;
   let customBlockedInput: string[] | string | undefined;
+  let searchDepthOption: 'standard' | 'deep' | undefined;
+  let maxResultsOption: number | undefined;
 
   if (typeof mode === 'object' && mode !== null) {
     modeStr = String(mode.mode || 'video').toLowerCase();
     strictMatch =
-      mode.strictMatch ??
-      (typeof options === 'boolean' ? options : Boolean(options?.strictMatch));
+      mode.strictMatch !== undefined
+        ? Boolean(mode.strictMatch)
+        : typeof options === 'boolean'
+          ? options
+          : options?.strictMatch !== undefined
+            ? Boolean(options.strictMatch)
+            : true;
     requestedCategory = mode.category;
+    subjectCategoryHint = mode.subjectCategory;
     customProfile = mode.profile;
     customBoostInput = mode.customBoostDomains;
     customBlockedInput = mode.customBlockedDomains;
+    searchDepthOption = mode.searchDepth;
+    maxResultsOption = mode.maxResults;
   } else {
     modeStr = String(mode || 'video').toLowerCase();
     if (typeof options === 'boolean') {
       strictMatch = options;
     } else if (options && typeof options === 'object') {
-      strictMatch = Boolean(options.strictMatch);
+      strictMatch = options.strictMatch !== undefined ? Boolean(options.strictMatch) : true;
       requestedCategory = options.category;
+      subjectCategoryHint = options.subjectCategory;
       customProfile = options.profile;
       customBoostInput = options.customBoostDomains;
       customBlockedInput = options.customBlockedDomains;
+      searchDepthOption = options.searchDepth;
+      maxResultsOption = options.maxResults;
     }
   }
 
-  // Resolve active category profile (explicit or heuristic auto-detect)
+  // Resolve active category profile (explicit or heuristic auto-detect with subjectCategory)
   const resolvedCategory: ResolvedSearchCategory = customProfile?.category
     ? customProfile.category
     : isValidSearchCategory(requestedCategory) && requestedCategory !== 'auto'
       ? requestedCategory
-      : detectSearchIntentHeuristics(rawQuery, 'auto').resolvedCategory;
+      : detectSearchIntentHeuristics(rawQuery, 'auto', subjectCategoryHint).resolvedCategory;
 
   const activeProfile: SearchProfile =
     customProfile || getSearchProfile(resolvedCategory);
@@ -600,69 +1103,151 @@ export function rankAndFilterResults<T extends EnrichableSearchResult>(
     modeStr === 'google_videos' ||
     modeStr === 'all';
 
-  // 1. Deduplicate results by normalized URL (merging YouTube watch?v=, youtu.be/, and /shorts/ IDs)
-  //    and hard-filter any customBlockedDomains
+  // 1. Drop noisy sepiasearch / PeerTube mirror results, hard-filter customBlockedDomains,
+  //    and deduplicate results by BOTH normalized URL and normalized title
   const dedupMap = new Map<string, { item: T; engines: Set<string>; firstIdx: number }>();
+  const titleToNormKeyMap = new Map<string, string>();
+
+  const scoreHostSignalForDedup = (candidateUrl: string, candidateItem: T): number => {
+    let s = 0;
+    if (urlMatchesDomainList(candidateUrl, effectiveBoostDomains)) s += 20;
+    if (isMajorVideoHost(candidateUrl)) s += 15;
+    if (isValidAbsoluteThumbnailUrl(candidateItem.thumbnail || candidateItem.imageUrl || candidateItem.previewImageUrl)) {
+      s += 10;
+    }
+    if (candidateItem.duration) s += 5;
+    return s;
+  };
 
   for (let i = 0; i < results.length; i++) {
     const rawItem = results[i];
     if (!rawItem) continue;
-    const rawUrl = String(rawItem.url || rawItem.link || '').trim();
+    const rawOriginalUrl = String(rawItem.url || rawItem.link || '').trim();
+    if (!rawOriginalUrl) continue;
+    const rawUrl = unwrapSearchRedirectUrl(rawOriginalUrl);
     if (!rawUrl) continue;
+    const cleanRootDomain = extractRegistrableDomain(rawUrl, rawItem.domain);
 
     // Hard-filter any customBlockedDomains
     if (
       userCustomBlockedDomains.length > 0 &&
       (urlMatchesDomainList(rawUrl, userCustomBlockedDomains) ||
-        urlMatchesDomainList(String(rawItem.domain || ''), userCustomBlockedDomains))
+        urlMatchesDomainList(cleanRootDomain, userCustomBlockedDomains))
     ) {
       continue;
     }
 
-    const normKey = normalizeUrlForEnricher(rawUrl);
+    // Drop noisy sepiasearch / PeerTube mirror results by default unless explicitly boosted by the user
+    if (
+      !urlMatchesDomainList(rawUrl, userCustomBoostDomains) &&
+      isNoisySepiaOrPeerTubeResult(rawItem, rawUrl)
+    ) {
+      continue;
+    }
+
+    const normUrlKey = normalizeUrlForEnricher(rawUrl);
+    const normTitleKey = normalizeTitleForDedup(rawItem.title);
+    const existingKeyByTitle =
+      normTitleKey.length >= 4 ? titleToNormKeyMap.get(normTitleKey) : undefined;
+    const targetDedupKey = dedupMap.has(normUrlKey)
+      ? normUrlKey
+      : existingKeyByTitle && dedupMap.has(existingKeyByTitle)
+        ? existingKeyByTitle
+        : normUrlKey;
+
     const itemEngines = collectResultEngines(rawItem);
-    const existing = dedupMap.get(normKey);
+    const existing = dedupMap.get(targetDedupKey);
 
     if (!existing) {
-      const cloned = { ...rawItem, normalizedUrl: normKey } as T;
-      // Prioritize SearXNG native thumbnail / img_src if valid, and strip any placeholder/login-wall thumbnail
+      const cloned = {
+        ...rawItem,
+        url: rawUrl,
+        ...(rawItem.link ? { link: rawUrl } : {}),
+        ...(cleanRootDomain ? { domain: cleanRootDomain } : {}),
+        normalizedUrl: normUrlKey,
+      } as T;
+      // Prioritize SearXNG native thumbnail / img_src if valid, and strip any placeholder/login-wall/blank-avatar thumbnail
       const nativeSearxThumb = String(rawItem.thumbnail || rawItem.img_src || '').trim();
       const normNativeThumb = nativeSearxThumb.startsWith('//')
         ? `https:${nativeSearxThumb}`
         : nativeSearxThumb;
-      if (isValidAbsoluteThumbnailUrl(normNativeThumb)) {
+      if (isValidAbsoluteThumbnailUrl(normNativeThumb) || isValidDataImageThumbnailUrl(normNativeThumb)) {
         cloned.thumbnail = normNativeThumb;
-      } else if (cloned.thumbnail && !isValidAbsoluteThumbnailUrl(cloned.thumbnail)) {
+      } else if (
+        cloned.thumbnail &&
+        !isValidAbsoluteThumbnailUrl(cloned.thumbnail) &&
+        !isValidDataImageThumbnailUrl(cloned.thumbnail)
+      ) {
         cloned.thumbnail = undefined;
       }
-      if (cloned.imageUrl && !isValidAbsoluteThumbnailUrl(cloned.imageUrl)) {
+      if (
+        cloned.imageUrl &&
+        !isValidAbsoluteThumbnailUrl(cloned.imageUrl) &&
+        !isValidDataImageThumbnailUrl(cloned.imageUrl)
+      ) {
         cloned.imageUrl = cloned.thumbnail;
       }
-      if (cloned.previewImageUrl && !isValidAbsoluteThumbnailUrl(cloned.previewImageUrl)) {
+      if (
+        cloned.previewImageUrl &&
+        !isValidAbsoluteThumbnailUrl(cloned.previewImageUrl) &&
+        !isValidDataImageThumbnailUrl(cloned.previewImageUrl)
+      ) {
         cloned.previewImageUrl = cloned.thumbnail;
       }
       const engineSet = new Set<string>(itemEngines);
-      dedupMap.set(normKey, {
+      dedupMap.set(targetDedupKey, {
         item: cloned,
         engines: engineSet,
         firstIdx: i,
       });
+      if (normTitleKey.length >= 4) {
+        titleToNormKeyMap.set(normTitleKey, targetDedupKey);
+      }
     } else {
       for (const eng of itemEngines) {
         existing.engines.add(eng);
       }
       const cur = existing.item;
+      const curUrl = String(cur.url || cur.link || '');
+
+      // If this duplicate came from a higher-signal host (e.g. canonical site vs mirror), promote its primary URL/domain
+      if (scoreHostSignalForDedup(rawUrl, rawItem) > scoreHostSignalForDedup(curUrl, cur)) {
+        cur.url = rawUrl;
+        if (rawItem.link) cur.link = rawUrl;
+        if (cleanRootDomain) cur.domain = cleanRootDomain;
+        if (rawItem.platform) cur.platform = rawItem.platform;
+        cur.normalizedUrl = normUrlKey;
+      }
+
       const candidateNativeThumb = String(rawItem.thumbnail || rawItem.img_src || '').trim();
       const normCandidateNative = candidateNativeThumb.startsWith('//')
         ? `https:${candidateNativeThumb}`
         : candidateNativeThumb;
-      if (!isValidAbsoluteThumbnailUrl(cur.thumbnail) && isValidAbsoluteThumbnailUrl(normCandidateNative)) {
+      if (
+        (!isValidAbsoluteThumbnailUrl(cur.thumbnail) || isTinyOrBlurryLowResThumbnail(cur.thumbnail)) &&
+        isValidAbsoluteThumbnailUrl(normCandidateNative) &&
+        !isTinyOrBlurryLowResThumbnail(normCandidateNative)
+      ) {
+        cur.thumbnail = normCandidateNative;
+      } else if (
+        !isValidAbsoluteThumbnailUrl(cur.thumbnail) &&
+        !isValidDataImageThumbnailUrl(cur.thumbnail) &&
+        (isValidAbsoluteThumbnailUrl(normCandidateNative) || isValidDataImageThumbnailUrl(normCandidateNative))
+      ) {
         cur.thumbnail = normCandidateNative;
       }
-      if (!isValidAbsoluteThumbnailUrl(cur.imageUrl) && isValidAbsoluteThumbnailUrl(rawItem.imageUrl)) {
+      if (
+        (!isValidAbsoluteThumbnailUrl(cur.imageUrl) || isTinyOrBlurryLowResThumbnail(cur.imageUrl)) &&
+        isValidAbsoluteThumbnailUrl(rawItem.imageUrl) &&
+        !isTinyOrBlurryLowResThumbnail(rawItem.imageUrl)
+      ) {
         cur.imageUrl = rawItem.imageUrl;
       }
-      if (!isValidAbsoluteThumbnailUrl(cur.previewImageUrl) && isValidAbsoluteThumbnailUrl(rawItem.previewImageUrl)) {
+      if (
+        (!isValidAbsoluteThumbnailUrl(cur.previewImageUrl) || isTinyOrBlurryLowResThumbnail(cur.previewImageUrl)) &&
+        isValidAbsoluteThumbnailUrl(rawItem.previewImageUrl) &&
+        !isTinyOrBlurryLowResThumbnail(rawItem.previewImageUrl)
+      ) {
         cur.previewImageUrl = rawItem.previewImageUrl;
       }
       if (!cur.proxyImageUrl && rawItem.proxyImageUrl) {
@@ -692,11 +1277,25 @@ export function rankAndFilterResults<T extends EnrichableSearchResult>(
   const queryTokens = tokenizeSearchQuery(rawQuery);
   const rawPhraseLower = String(rawQuery || '')
     .toLowerCase()
-    .replace(/[^\w\s]+/g, ' ')
+    .replace(/[^a-z0-9\s]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   const tokenPhraseLower = queryTokens.join(' ');
-  const minCoverageThreshold = strictMatch ? 0.5 : 0.4;
+
+  // Strict Relevance keyword coverage gate:
+  // - For 2-word queries (e.g. a person or character name), require BOTH words (coverage === 1.0) in title + snippet + url
+  //   so single-word matches like "Tweedle Dee" or "DEE VEE DEE" are strictly filtered out.
+  // - For 3+ word queries, require >= 0.65 coverage (or >= 0.40 when strictMatch === false).
+  const minCoverageThreshold =
+    queryTokens.length === 2
+      ? strictMatch
+        ? 1.0
+        : 0.5
+      : queryTokens.length >= 3
+        ? strictMatch
+          ? 0.65
+          : 0.4
+        : 1.0;
 
   const isUnfiltered = resolvedCategory === 'unfiltered';
   const queryExplicitlyMentionsYoutube = /\b(youtube|youtu\.be|yt)\b/i.test(rawQuery);
@@ -720,9 +1319,9 @@ export function rankAndFilterResults<T extends EnrichableSearchResult>(
     const snippetLower = String(item.snippet ?? item.content ?? '').toLowerCase();
     const urlLower = urlStr.toLowerCase();
 
-    const normTitle = titleLower.replace(/[^\w\s]+/g, ' ').replace(/\s+/g, ' ').trim();
-    const normSnippet = snippetLower.replace(/[^\w\s]+/g, ' ').replace(/\s+/g, ' ').trim();
-    const normCombined = `${normTitle} ${normSnippet} ${urlLower.replace(/[^\w\s]+/g, ' ')}`;
+    const normTitle = titleLower.replace(/[^a-z0-9\s]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const normSnippet = snippetLower.replace(/[^a-z0-9\s]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const normCombined = `${normTitle} ${normSnippet} ${urlLower.replace(/[^a-z0-9\s]+/g, ' ')}`;
     const wordSet = new Set(normCombined.split(/\s+/).filter(Boolean));
     const titleWords = normTitle.split(/\s+/).filter(Boolean);
     const titleWordSet = new Set(titleWords);
@@ -767,8 +1366,8 @@ export function rankAndFilterResults<T extends EnrichableSearchResult>(
       }
     }
 
-    // Filter out off-topic / 1-word junk when query has 2+ keywords
-    if (queryTokens.length >= 2 && keywordCoverage < minCoverageThreshold) {
+    // Filter out off-topic / partial 1-word junk when query has 2+ keywords
+    if (queryTokens.length >= 2 && keywordCoverage + 1e-6 < minCoverageThreshold) {
       continue;
     }
     if (queryTokens.length === 1 && keywordCoverage === 0) {
@@ -814,17 +1413,25 @@ export function rankAndFilterResults<T extends EnrichableSearchResult>(
     const isYtUrl = isYoutubeDomainUrl(urlStr);
     const isSocialProfileOnly = isProfileOnlySocialLink(urlStr);
     const isDirectVideoPage = isDirectVideoPageUrl(urlStr, item);
+    const isGenericDirectoryPage = isGenericDirectoryOrCategoryPage(urlStr, item.title);
+    const isIndividualVideoPage = isIndividualVideoPageResult(urlStr, item);
     const isUserCustomBoosted = urlMatchesDomainList(urlStr, userCustomBoostDomains);
     const isProfileBoosted =
       !isSocialProfileOnly && urlMatchesDomainList(urlStr, profileBoostDomains);
     const isBoostedDomain = isUserCustomBoosted || isProfileBoosted;
+    const isUnfilteredSportsOrNewsCollision =
+      isUnfiltered &&
+      !isUserCustomBoosted &&
+      urlMatchesDomainList(urlStr, UNFILTERED_PENALIZED_SPORTS_AND_NEWS_DOMAINS);
     let isPenalizedDomain =
-      !isBoostedDomain && urlMatchesDomainList(urlStr, effectivePenalizedDomains);
+      isUnfilteredSportsOrNewsCollision ||
+      (!isBoostedDomain && urlMatchesDomainList(urlStr, effectivePenalizedDomains));
 
     // 2. Smoothly Calibrated Score (0–99, or 100 on exact multi-engine consensus):
     //    - Base keyword & phrase match: max 70
     //    - Multi-engine consensus: up to 15
     //    - Direct video/media page with valid thumbnail: up to 10
+    //    - Real Video Page (+18) vs Generic Directory/Category/Hub Page (-15)
     //    - Intent / domain match: +5 (plus user customBoostDomains bonus), minus demotions
     const titleFocusRatio =
       titleWords.length > 0
@@ -849,14 +1456,30 @@ export function rankAndFilterResults<T extends EnrichableSearchResult>(
 
     let videoAndThumbScore = 0;
     let intentAndDomainScore = 0;
+    let videoVsDirectoryAdjustment = 0;
+
+    // Demote generic category/hub/tag/directory pages (-15 points) and boost actual individual video pages (+18 points)
+    if (isGenericDirectoryPage) {
+      rawScore -= 15;
+      videoVsDirectoryAdjustment -= 15;
+    }
+    if (isIndividualVideoPage && !isGenericDirectoryPage) {
+      rawScore += 18;
+      videoVsDirectoryAdjustment += 18;
+    }
 
     if (isUnfiltered) {
       // UNFILTERED (18+) RANKING:
       // - Do NOT apply the default youtube.com video-platform bonus
+      // - Demote unrelated sports/mainstream-news collision domains (espn.com, nfl.com, nba.com, utsports.com, ncaa.com, cbssports.com, britannica.com) by -40 points
       // - Demote mainstream SFW interview/biography YouTube links (-25 points) unless explicitly searched
       // - Demote profile-only social links (x.com, instagram.com) (-25 points) unless explicitly searched
       // - Boost direct video-page URLs and user-defined customBoostDomains
-      if (isYtUrl && !queryExplicitlyMentionsYoutube) {
+      if (isUnfilteredSportsOrNewsCollision) {
+        rawScore -= 40;
+        intentAndDomainScore -= 40;
+        isPenalizedDomain = true;
+      } else if (isYtUrl && !queryExplicitlyMentionsYoutube) {
         rawScore -= 25;
         intentAndDomainScore -= 25;
         isPenalizedDomain = true;
@@ -867,7 +1490,7 @@ export function rankAndFilterResults<T extends EnrichableSearchResult>(
       } else {
         if (isDirectVideoPage) {
           videoAndThumbScore += 5;
-          rawScore += 18;
+          rawScore += 12;
         } else if (item.isVideo && !isSocialProfileOnly) {
           videoAndThumbScore += 2;
           rawScore += 6;
@@ -888,7 +1511,13 @@ export function rankAndFilterResults<T extends EnrichableSearchResult>(
       } else if (isProfileBoosted) {
         rawScore += 25;
         intentAndDomainScore += 5;
-      } else if (isPenalizedDomain && urlMatchesDomainList(urlStr, effectivePenalizedDomains)) {
+      } else if (
+        !isUnfilteredSportsOrNewsCollision &&
+        !isYtUrl &&
+        !isSocialProfileOnly &&
+        isPenalizedDomain &&
+        urlMatchesDomainList(urlStr, effectivePenalizedDomains)
+      ) {
         rawScore -= 30;
         intentAndDomainScore -= 30;
       }
@@ -941,6 +1570,7 @@ export function rankAndFilterResults<T extends EnrichableSearchResult>(
       baseKeywordAndPhraseScore +
       consensusScore +
       videoAndThumbScore +
+      videoVsDirectoryAdjustment +
       intentAndDomainScore;
 
     const hasExactMultiEngineConsensus =
@@ -951,13 +1581,21 @@ export function rankAndFilterResults<T extends EnrichableSearchResult>(
       Math.min(maxAllowedScore, Math.round(calibratedTotal))
     );
 
+    const registrableRootDomain = extractRegistrableDomain(urlStr, item.domain);
     const exactPlatform = resolveExactPlatformNameFromHost(
-      item.domain || urlStr,
+      urlStr || registrableRootDomain,
       item.platform
     );
 
+    // Only award the green Matched Intent badge when a result actually matches the active category's boosted intent
+    // (never mark youtube.com, instagram.com, or x.com as Matched Intent when category === 'unfiltered')
+    const matchedActiveIntent = Boolean(isBoostedDomain && !isPenalizedDomain);
+
     const enrichedItem: T = {
       ...item,
+      url: urlStr,
+      ...(item.link ? { link: urlStr } : {}),
+      ...(registrableRootDomain ? { domain: registrableRootDomain } : {}),
       platform: exactPlatform,
       normalizedUrl: normalizeUrlForEnricher(urlStr),
       engines: mergedEngines,
@@ -967,8 +1605,9 @@ export function rankAndFilterResults<T extends EnrichableSearchResult>(
         : {}),
       keywordCoverage: Number(keywordCoverage.toFixed(3)),
       relevanceScore,
-      ...(isBoostedDomain ? { domainBoosted: true } : {}),
-      ...(isPenalizedDomain ? { domainPenalized: true } : {}),
+      intentMatched: matchedActiveIntent,
+      domainBoosted: matchedActiveIntent,
+      domainPenalized: Boolean(isPenalizedDomain),
     };
 
     scoredEntries.push({
@@ -981,7 +1620,10 @@ export function rankAndFilterResults<T extends EnrichableSearchResult>(
     });
   }
 
-  scoredEntries.sort((a, b) => {
+  const sortScoredEntries = (
+    a: (typeof scoredEntries)[number],
+    b: (typeof scoredEntries)[number]
+  ) => {
     if (b.relevanceScore !== a.relevanceScore) {
       return b.relevanceScore - a.relevanceScore;
     }
@@ -995,9 +1637,50 @@ export function rankAndFilterResults<T extends EnrichableSearchResult>(
       return b.hasDuration ? 1 : -1;
     }
     return a.firstIdx - b.firstIdx;
-  });
+  };
 
-  return scoredEntries.map((entry, idx) => ({
+  scoredEntries.sort(sortScoredEntries);
+
+  // Domain Diversity Soft Cap:
+  // After the first 4 results from the same hostname, apply a -12 diversity penalty
+  // to extra results from that same domain so one website doesn't monopolize the entire top 20.
+  const hostnameCounts = new Map<string, number>();
+  let anyDiversityPenaltyApplied = false;
+
+  for (const entry of scoredEntries) {
+    const rawHostUrl = String(
+      entry.item.url || entry.item.link || entry.item.domain || ''
+    );
+    const hostKey =
+      extractNormalizedHostname(rawHostUrl) ||
+      String(entry.item.domain || '').toLowerCase().replace(/^www\./, '');
+    if (!hostKey) continue;
+
+    const nextCount = (hostnameCounts.get(hostKey) || 0) + 1;
+    hostnameCounts.set(hostKey, nextCount);
+
+    if (nextCount > 4) {
+      entry.rawScore -= 12;
+      entry.relevanceScore = Math.max(1, entry.relevanceScore - 12);
+      entry.item.relevanceScore = entry.relevanceScore;
+      anyDiversityPenaltyApplied = true;
+    }
+  }
+
+  if (anyDiversityPenaltyApplied) {
+    scoredEntries.sort(sortScoredEntries);
+  }
+
+  const effectiveLimit =
+    typeof maxResultsOption === 'number' && maxResultsOption > 0
+      ? maxResultsOption
+      : searchDepthOption === 'deep'
+        ? 55
+        : searchDepthOption === 'standard'
+          ? 25
+          : scoredEntries.length;
+
+  return scoredEntries.slice(0, effectiveLimit).map((entry, idx) => ({
     ...entry.item,
     position: idx + 1,
   }));
@@ -1122,13 +1805,22 @@ function resolveRelativeImageAgainstOrigin(
 
 function assignEnrichedThumbnail<T extends EnrichableSearchResult>(
   item: T,
-  thumbUrl: string
+  thumbUrl: string,
+  forceOverwrite = false
 ): void {
   item.thumbnail = thumbUrl;
-  if (!isValidAbsoluteThumbnailUrl(item.imageUrl)) {
+  if (
+    forceOverwrite ||
+    !isValidAbsoluteThumbnailUrl(item.imageUrl) ||
+    isTinyOrBlurryLowResThumbnail(item.imageUrl)
+  ) {
     item.imageUrl = thumbUrl;
   }
-  if (!isValidAbsoluteThumbnailUrl(item.previewImageUrl)) {
+  if (
+    forceOverwrite ||
+    !isValidAbsoluteThumbnailUrl(item.previewImageUrl) ||
+    isTinyOrBlurryLowResThumbnail(item.previewImageUrl)
+  ) {
     item.previewImageUrl = thumbUrl;
   }
 }
@@ -1137,21 +1829,30 @@ function assignEnrichedThumbnail<T extends EnrichableSearchResult>(
  * Fast Thumbnail Enricher:
  * 1. SearXNG Native Priority (0ms): Always prioritizes SearXNG's native `thumbnail` / `img_src` field first
  *    (rejecting any known placeholder/login-wall images).
- * 2. Instant Pattern Derivation (0ms): If a result has no valid native thumbnail,
+ *    If a native thumbnail is a tiny/blurry micro-thumbnail (e.g. base64 `data:image/` under 12 KB,
+ *    or tiny `encrypted-tbn` / small thumbnail URL), keeps it as a fallback while scheduling an upgrade
+ *    via instant pattern derivation or `<meta property="og:image">` / `<meta name="twitter:image">`.
+ * 2. Instant Pattern Derivation (0ms): If a result has no high-res native thumbnail,
  *    derives `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` for YouTube URLs and
  *    `https://www.dailymotion.com/thumbnail/video/${id}` for Dailymotion URLs.
- * 3. Parallel OpenGraph Fetch: For up to the top `limit` (default 16) results still missing a thumbnail,
- *    runs `Promise.allSettled` with a 2500ms timeout per URL to fetch the HTML and extract
- *    `<meta property="og:image">` or `<meta name="twitter:image">` (rejecting placeholder/login-wall banners).
+ * 3. Parallel OpenGraph Fetch: For up to the top `limit` (default 36) results missing a thumbnail
+ *    or holding a tiny/blurry low-res thumbnail, runs `Promise.allSettled` with a 2500ms timeout per URL
+ *    to fetch the HTML and extract `<meta property="og:image">` or `<meta name="twitter:image">`
+ *    (falling back to the original low-res thumbnail only if `og:image` is unavailable or a placeholder).
  */
 export async function enrichMissingThumbnails<T extends EnrichableSearchResult>(
   results: T[],
-  limit = 16,
+  limit = 40,
   options: ThumbnailEnricherOptions = {}
 ): Promise<T[]> {
   if (!Array.isArray(results) || results.length === 0) {
     return [];
   }
+
+  const effectiveLimit =
+    limit === 16 || limit === 24 || limit === 36
+      ? 40
+      : Math.max(0, typeof limit === 'number' && Number.isFinite(limit) ? limit : 40);
 
   const timeoutMs =
     typeof options.timeoutMs === 'number' && options.timeoutMs > 0
@@ -1161,11 +1862,21 @@ export async function enrichMissingThumbnails<T extends EnrichableSearchResult>(
 
   // Step 1: Prioritize SearXNG native thumbnail / img_src first, then 0ms pattern derivation
   const missingOpenGraphIndices: number[] = [];
+  const lowResFallbackByIndex = new Map<number, string>();
 
   for (let i = 0; i < results.length; i++) {
     const item = results[i];
     if (!item) continue;
-    const pageUrl = String(item.url || item.link || '').trim();
+    const rawPageUrl = String(item.url || item.link || '').trim();
+    const pageUrl = unwrapSearchRedirectUrl(rawPageUrl);
+    if (pageUrl && pageUrl !== rawPageUrl) {
+      item.url = pageUrl;
+      if (item.link) item.link = pageUrl;
+    }
+    const cleanRootDomain = extractRegistrableDomain(pageUrl, item.domain);
+    if (cleanRootDomain) {
+      item.domain = cleanRootDomain;
+    }
 
     // Check SearXNG native thumbnail / img_src first
     const nativeCandidates = [
@@ -1174,11 +1885,25 @@ export async function enrichMissingThumbnails<T extends EnrichableSearchResult>(
       item.imageUrl,
       item.previewImageUrl,
     ];
-    let preservedNativeThumb: string | undefined;
+    let highResNativeThumb: string | undefined;
+    let lowResFallbackThumb: string | undefined;
 
     for (const rawCandidate of nativeCandidates) {
       const trimmed = String(rawCandidate || '').trim();
-      if (!trimmed || trimmed.startsWith('data:')) continue;
+      if (!trimmed) continue;
+
+      if (trimmed.toLowerCase().startsWith('data:image/')) {
+        if (isValidDataImageThumbnailUrl(trimmed)) {
+          if (!isTinyOrBlurryLowResThumbnail(trimmed)) {
+            highResNativeThumb = trimmed;
+            break;
+          } else if (!lowResFallbackThumb) {
+            lowResFallbackThumb = trimmed;
+          }
+        }
+        continue;
+      }
+
       const resolved =
         trimmed.startsWith('//')
           ? `https:${trimmed}`
@@ -1188,36 +1913,59 @@ export async function enrichMissingThumbnails<T extends EnrichableSearchResult>(
               ? resolveRelativeImageAgainstOrigin(trimmed, pageUrl)
               : undefined;
       if (resolved && isValidAbsoluteThumbnailUrl(resolved)) {
-        preservedNativeThumb = resolved;
-        break;
+        if (!isTinyOrBlurryLowResThumbnail(resolved)) {
+          highResNativeThumb = resolved;
+          break;
+        } else if (!lowResFallbackThumb) {
+          lowResFallbackThumb = resolved;
+        }
       }
     }
 
-    if (preservedNativeThumb) {
-      assignEnrichedThumbnail(item, preservedNativeThumb);
+    if (highResNativeThumb) {
+      assignEnrichedThumbnail(item, highResNativeThumb);
       continue;
-    }
-
-    // Clear any invalid or placeholder thumbnail fields so cards don't display fake placeholders
-    if (item.thumbnail && !isValidAbsoluteThumbnailUrl(item.thumbnail)) {
-      item.thumbnail = undefined;
-    }
-    if (item.imageUrl && !isValidAbsoluteThumbnailUrl(item.imageUrl)) {
-      item.imageUrl = undefined;
-    }
-    if (item.previewImageUrl && !isValidAbsoluteThumbnailUrl(item.previewImageUrl)) {
-      item.previewImageUrl = undefined;
     }
 
     // Step 2: Instant pattern derivation for YouTube & Dailymotion URLs (0ms)
+    // Upgrades missing or tiny/blurry thumbnails for YouTube & Dailymotion without any network call
     const derived = deriveInstantVideoThumbnail(pageUrl);
     if (derived && isValidAbsoluteThumbnailUrl(derived)) {
-      assignEnrichedThumbnail(item, derived);
+      assignEnrichedThumbnail(item, derived, true);
       continue;
     }
 
-    // Step 3: Otherwise mark this result for parallel OpenGraph fetch (up to `limit`)
-    if (pageUrl.startsWith('http') && missingOpenGraphIndices.length < Math.max(0, limit)) {
+    if (lowResFallbackThumb) {
+      // Keep the low-res / base64 micro-thumbnail as fallback in case og:image fetch fails or is blocked
+      lowResFallbackByIndex.set(i, lowResFallbackThumb);
+      assignEnrichedThumbnail(item, lowResFallbackThumb, true);
+    } else {
+      // Clear any invalid or placeholder thumbnail fields so cards don't display fake placeholders
+      if (
+        item.thumbnail &&
+        !isValidAbsoluteThumbnailUrl(item.thumbnail) &&
+        !isValidDataImageThumbnailUrl(item.thumbnail)
+      ) {
+        item.thumbnail = undefined;
+      }
+      if (
+        item.imageUrl &&
+        !isValidAbsoluteThumbnailUrl(item.imageUrl) &&
+        !isValidDataImageThumbnailUrl(item.imageUrl)
+      ) {
+        item.imageUrl = undefined;
+      }
+      if (
+        item.previewImageUrl &&
+        !isValidAbsoluteThumbnailUrl(item.previewImageUrl) &&
+        !isValidDataImageThumbnailUrl(item.previewImageUrl)
+      ) {
+        item.previewImageUrl = undefined;
+      }
+    }
+
+    // Step 3: Schedule parallel OpenGraph fetch (up to `effectiveLimit`, default 40) to fill missing or upgrade low-res thumbnails
+    if (pageUrl.startsWith('http') && missingOpenGraphIndices.length < effectiveLimit) {
       missingOpenGraphIndices.push(i);
     }
   }
@@ -1226,19 +1974,22 @@ export async function enrichMissingThumbnails<T extends EnrichableSearchResult>(
     return results;
   }
 
-  // Parallel OpenGraph Fetch with Promise.allSettled & 2500ms timeout
+  // Parallel OpenGraph Fetch with Promise.allSettled, realistic browser User-Agent + Accept: text/html, and redirect: 'follow'
   await Promise.allSettled(
     missingOpenGraphIndices.map(async (resultIdx) => {
       const item = results[resultIdx];
-      const pageUrl = String(item?.url || item?.link || '').trim();
+      const pageUrl = unwrapSearchRedirectUrl(String(item?.url || item?.link || '').trim());
       if (!pageUrl) return;
 
       const resp = await fetchFn(pageUrl, {
         method: 'GET',
+        redirect: 'follow',
         headers: {
-          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          Accept:
+            'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9',
           'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36 FrameTrace/1.0',
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
         },
         signal: AbortSignal.timeout(timeoutMs),
       });
@@ -1250,9 +2001,14 @@ export async function enrichMissingThumbnails<T extends EnrichableSearchResult>(
       }
 
       const html = await resp.text();
-      const metaImage = extractMetaImageFromHtml(html, pageUrl);
+      const finalResolvedPageUrl = resp.url && resp.url.startsWith('http') ? resp.url : pageUrl;
+      const metaImage = extractMetaImageFromHtml(html, finalResolvedPageUrl);
       if (metaImage && isValidAbsoluteThumbnailUrl(metaImage)) {
-        assignEnrichedThumbnail(item, metaImage);
+        // Only overwrite a low-res fallback if the extracted metaImage isn't itself a tiny/blurry thumbnail
+        const hasFallback = lowResFallbackByIndex.has(resultIdx);
+        if (!hasFallback || !isTinyOrBlurryLowResThumbnail(metaImage)) {
+          assignEnrichedThumbnail(item, metaImage, true);
+        }
       }
     })
   );
