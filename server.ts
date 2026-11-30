@@ -24,6 +24,7 @@ import {
 } from './src/types/frametrace';
 import { registerAudioServerRoutes } from './src/audio/audioServerRoutes';
 import { registerHybridSearchPipelineRoutes } from './server/search/pipeline';
+import { resolvePreviewTarget } from './server/search/previewResolver';
 import {
   buildAntiWikipediaVideoFocusPromptRules,
   deprioritizeWikipediaLinks,
@@ -343,6 +344,26 @@ app.get('/api/codebase/telemetry', (_req: Request, res: Response) => {
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Failed to read codebase telemetry';
     res.status(500).json({ error: message });
+  }
+});
+
+/**
+ * GET /api/preview-resolve
+ * On-demand server stream/embed resolver for unknown video pages.
+ * Accepts ?url=... (validates http/https, blocks private/localhost IPs for SSRF,
+ * 4000ms timeout, realistic browser User-Agent). Returns { kind, streamUrl|embedUrl }.
+ */
+app.get('/api/preview-resolve', async (req: Request, res: Response) => {
+  const rawUrl = req.query.url;
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+    res.status(400).json({ error: 'Missing ?url query parameter' });
+    return;
+  }
+  try {
+    const result = await resolvePreviewTarget(rawUrl.trim(), 4000);
+    res.json(result);
+  } catch {
+    res.status(200).json({ kind: 'unsupported' });
   }
 });
 

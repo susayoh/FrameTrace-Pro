@@ -40,6 +40,11 @@ import {
   computeSearchProgressStepInfo,
   computeVideoContentAutoTags,
 } from '../utils/frameMath';
+import {
+  SearchVideoPreviewModal,
+  resolveVideoPreviewTarget,
+  type SearchVideoPreviewResultItem,
+} from './SearchVideoPreviewModal';
 
 export type DescriptionSearchEngineMode = 'google_videos' | 'google' | 'yandex' | 'all';
 export type DescriptionProviderOption = 'auto' | 'searxng' | 'serper' | 'serpapi';
@@ -1310,6 +1315,40 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
     subtitle: string;
     primaryUrl: string;
   } | null>(null);
+  const [previewIndex, setPreviewIndex] = useState<number | null>(null);
+const [previewItems, setPreviewItems] = useState<SearchVideoPreviewResultItem[] | null>(null);
+const openPreviewAt = (
+  list: Array<{
+    id: string;
+    title: string;
+    url: string;
+    thumbnail?: string;
+    imageUrl?: string;
+    previewImageUrl?: string;
+    duration?: string;
+    domain?: string;
+    snippet?: string;
+    isVideo?: boolean;
+  }>,
+  idx: number
+) => {
+  setPreviewItems(
+    list.map((entry) => {
+      const cleanUrl = unwrapClientSearchRedirectUrl(entry.url) || entry.url;
+      return {
+        id: entry.id,
+        title: entry.title,
+        url: cleanUrl,
+        thumbnail: entry.imageUrl || entry.previewImageUrl || entry.thumbnail,
+        duration: entry.duration,
+        domain: computeDisplayDomain(cleanUrl, entry.domain),
+        snippet: entry.snippet,
+        isVideo: entry.isVideo,
+      };
+    })
+  );
+  setPreviewIndex(idx);
+};
 
   // Sync initial SearXNG / Serper.dev / SerpApi configuration & SafeSearch state
   useEffect(() => {
@@ -3364,6 +3403,8 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                     Math.min(100, Math.round(item.relevanceScore ?? Math.max(68, 96 - idx * 3)))
                   );
                   const embedVideoUrl = resolveEmbeddableHdVideoUrl(cleanItemUrl, bestRawImage);
+                  const previewTarget = resolveVideoPreviewTarget(cleanItemUrl);
+                  const showPlayerBadge = previewTarget.kind !== 'unsupported';
                   const isPlayingInline =
                     activeInlineVideoCardId === cardKey && Boolean(embedVideoUrl);
                   const imgDims = resolvedThumb ? loadedImageDims[resolvedThumb] : undefined;
@@ -3435,7 +3476,10 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                               target="_blank"
                               rel="noopener noreferrer"
                               onClick={(e) => {
-                                if (embedVideoUrl) {
+                                if (previewTarget.kind !== 'unsupported') {
+                                  e.preventDefault();
+                                  openPreviewAt(effectiveSerpResults, idx);
+                                } else if (embedVideoUrl) {
                                   e.preventDefault();
                                   setActiveInlineVideoCardId(cardKey);
                                 }
@@ -3588,8 +3632,12 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                                 (item.isVideo || Boolean(embedVideoUrl)) && (
                                   <div
                                     data-testid={`describe-result-play-overlay-${idx}`}
-                                    className="absolute inset-0 z-20 flex items-center justify-center pointer-events-none"
-                                  >
+                                    className="absolute inset-0 z-20 flex items-center justify-center"
+                                    onClick={(e) => {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      openPreviewAt(effectiveSerpResults, idx);
+                                    }} >
                                     <div className="w-11 h-11 rounded-full bg-[#161513]/85 border border-[#D97757]/80 flex items-center justify-center shadow-lg group-hover:scale-110 group-hover:bg-[#D97757] transition-all">
                                       <Play className="w-4 h-4 text-[#ECEAE4] group-hover:text-[#1A1917] fill-current ml-0.5" />
                                     </div>
@@ -3669,6 +3717,14 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                               {isHdPreviewEligible && (
                                 <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-[#6B9E78]/90 text-[#121110]">
                                   HD
+                                </span>
+                              )}
+                              {showPlayerBadge && (
+                                <span
+                                  data-testid={`describe-result-inapp-player-badge-${idx}`}
+                                  className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-[#14151A] text-[#D4A853] border border-[#D4A853]/50"
+                                >
+                                  In-App Player
                                 </span>
                               )}
                               {showMatchedIntentBadge && (
@@ -3767,6 +3823,20 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
                           <span>{item.isVideo ? 'Watch Video' : 'Open Source'}</span>
                           <ExternalLink className="w-3 h-3 shrink-0" />
                         </a>
+                        
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              openPreviewAt(effectiveSerpResults, idx);
+                            }}
+                            data-testid={`describe-result-preview-btn-${idx}`}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-mono font-semibold border border-[#D4A853]/50 text-[#D4A853] bg-[#14151A] hover:bg-[#D4A853]/10 transition-colors cursor-pointer shrink-0"
+                          >
+                            Preview
+                          </button>
+                        
                         <span className="text-[10px] font-mono text-[#6E6B64] truncate max-w-[140px]">
                           #{idx + 1}
                         </span>
@@ -4523,6 +4593,19 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
           </div>
         </div>
       )}
+
+      {/* In-App Video Preview Modal */}
+      {previewIndex !== null && previewItems && (
+  <SearchVideoPreviewModal
+    results={previewItems}
+    currentIndex={previewIndex}
+    onChangeIndex={setPreviewIndex}
+    onClose={() => {
+      setPreviewIndex(null);
+      setPreviewItems(null);
+    }}
+  />
+)}
     </section>
   );
 };
