@@ -359,6 +359,26 @@ export const FileToolsTab: React.FC<FileToolsTabProps> = ({
     async (rawFiles: File[]) => {
       if (!rawFiles || rawFiles.length === 0) return;
 
+      const desktopApi = typeof window !== 'undefined' ? window.frametraceDesktop : undefined;
+      if (desktopApi?.isDesktop && typeof desktopApi.getPathForFile === 'function') {
+        for (const f of rawFiles) {
+          const annotated = f as File & { frametraceFullPath?: string };
+          if (!annotated.frametraceFullPath) {
+            const osPath = desktopApi.getPathForFile(f);
+            if (osPath) {
+              try {
+                Object.defineProperty(f, 'frametraceFullPath', {
+                  value: osPath,
+                  configurable: true,
+                });
+              } catch {
+                // ignore if read-only
+              }
+            }
+          }
+        }
+      }
+
       const imgFiles = rawFiles.filter(
         (f) => f.type.startsWith('image/') || IMAGE_EXTENSIONS.test(f.name)
       );
@@ -474,6 +494,96 @@ export const FileToolsTab: React.FC<FileToolsTabProps> = ({
     },
     [ingestFiles]
   );
+
+  const handleSelectFolderClick = useCallback(async () => {
+    const desktopApi = typeof window !== 'undefined' ? window.frametraceDesktop : undefined;
+    if (desktopApi?.isDesktop && typeof desktopApi.pickMediaFolder === 'function') {
+      setIsAnalyzing(true);
+      setScanProgress({ done: 0, total: 0, currentName: 'Selecting folder...' });
+      try {
+        const picked = await desktopApi.pickMediaFolder();
+        if (!picked || picked.canceled || !Array.isArray(picked.files) || picked.files.length === 0) {
+          setIsAnalyzing(false);
+          setScanProgress({ done: 0, total: 0, currentName: '' });
+          return;
+        }
+
+        const convertedFiles: File[] = [];
+        for (const entry of picked.files) {
+          let bytes: Uint8Array | null = null;
+          if (entry.data instanceof Uint8Array) {
+            bytes = entry.data;
+          } else if (entry.data && ArrayBuffer.isView(entry.data)) {
+            const view = entry.data as ArrayBufferView;
+            bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+          } else if (typeof entry.bufferBase64 === 'string' && entry.bufferBase64.length > 0) {
+            const binary = atob(entry.bufferBase64);
+            bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i++) {
+              bytes[i] = binary.charCodeAt(i);
+            }
+          }
+          if (!bytes) continue;
+
+          const file = new File([bytes as unknown as BlobPart], entry.name, {
+            type: entry.mimeType || 'application/octet-stream',
+          });
+          if (entry.relativePath) {
+            try {
+              Object.defineProperty(file, 'webkitRelativePath', {
+                value: entry.relativePath,
+                configurable: true,
+              });
+            } catch {
+              // ignore read-only property environments
+            }
+          }
+          if (entry.fullPath) {
+            try {
+              Object.defineProperty(file, 'frametraceFullPath', {
+                value: entry.fullPath,
+                configurable: true,
+              });
+            } catch {
+              // ignore read-only property environments
+            }
+          }
+          convertedFiles.push(file);
+        }
+
+        if (convertedFiles.length > 0) {
+          await ingestFiles(convertedFiles);
+        } else {
+          setIsAnalyzing(false);
+          setScanProgress({ done: 0, total: 0, currentName: '' });
+        }
+      } catch {
+        setIsAnalyzing(false);
+        setScanProgress({ done: 0, total: 0, currentName: '' });
+      }
+      return;
+    }
+
+    folderInputRef.current?.click();
+  }, [ingestFiles]);
+
+  const handleRemoveTrashedImages = useCallback((trashedIds: string[]) => {
+    if (!trashedIds || trashedIds.length === 0) return;
+    const idSet = new Set(trashedIds);
+    setImageItems((prev) => {
+      const remaining: AnalyzedImageItem[] = [];
+      for (const it of prev) {
+        if (idSet.has(it.id)) {
+          if (!it.isRestoredSnapshot && it.previewUrl.startsWith('blob:')) {
+            URL.revokeObjectURL(it.previewUrl);
+          }
+        } else {
+          remaining.push(it);
+        }
+      }
+      return remaining;
+    });
+  }, []);
 
   const handleClearImages = useCallback(() => {
     setImageItems((prev) => {
@@ -763,7 +873,9 @@ export const FileToolsTab: React.FC<FileToolsTabProps> = ({
                 <button
                   type="button"
                   data-testid="filetools-select-folder-btn"
-                  onClick={() => folderInputRef.current?.click()}
+                  onClick={() => {
+                    void handleSelectFolderClick();
+                  }}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#161920] hover:bg-[#1E222B] border border-[#D4A853]/45 text-[#ECEAE4] text-xs font-mono transition-colors cursor-pointer"
                 >
                   <FolderOpen className="w-3.5 h-3.5 text-[#D4A853]" />
@@ -799,6 +911,7 @@ export const FileToolsTab: React.FC<FileToolsTabProps> = ({
           items={imageItems}
           isAnalyzing={isAnalyzing || isHydratingHdSnapshot}
           onClearAll={handleClearImages}
+          onRemoveTrashedItems={handleRemoveTrashedImages}
           restoredClusters={activeRestoredSnapshot?.clusterSnapshots}
           isRestoredSnapshotView={Boolean(activeRestoredSnapshot)}
         />

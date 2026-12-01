@@ -3,7 +3,6 @@ import express, { Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI, Type } from '@google/genai';
 import {
   buildDeterministicDescriptionSearchResult,
@@ -120,6 +119,14 @@ function parseDataUrl(dataUrl: string): { mimeType: string; base64Data: string }
     base64Data: match[2],
   };
 }
+
+/**
+ * GET /api/health
+ * Lightweight readiness endpoint for Electron desktop host & deployment healthchecks
+ */
+app.get('/api/health', (_req: Request, res: Response) => {
+  res.json({ ok: true });
+});
 
 /**
  * GET /api/config/status
@@ -1657,7 +1664,40 @@ Identify the specific video clip, movie/show scene, episode, upload, or subject,
   }
 });
 
+function resolveProductionDistDir(): string {
+  const candidates = [
+    process.env.FRAMETRACE_DIST_DIR,
+    path.resolve(__dirname, '../dist'),
+    path.resolve(__dirname, 'dist'),
+  ].filter((p): p is string => Boolean(p && p.trim()));
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(path.join(candidate, 'index.html'))) {
+      return candidate;
+    }
+  }
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return path.resolve(__dirname, 'dist');
+}
+
 async function ensureBundledTrailerVideo() {
+  if (process.env.NODE_ENV === 'production') {
+    const prodDistMp4 = path.join(
+      resolveProductionDistDir(),
+      'sample',
+      'marvel_doomsday_trailer.mp4'
+    );
+    if (fs.existsSync(prodDistMp4) && fs.statSync(prodDistMp4).size > 10_000_000) {
+      return;
+    }
+    if (process.env.FRAMETRACE_DIST_DIR) {
+      return;
+    }
+  }
   const sampleDir = path.join(__dirname, 'public', 'sample');
   const mp4Path = path.join(sampleDir, 'marvel_doomsday_trailer.mp4');
   try {
@@ -1680,7 +1720,7 @@ async function ensureBundledTrailerVideo() {
 async function startServer() {
   void ensureBundledTrailerVideo();
   if (process.env.NODE_ENV === 'production') {
-    const distPath = path.resolve(__dirname, 'dist');
+    const distPath = resolveProductionDistDir();
     app.use(express.static(distPath));
     app.get('*', (req: Request, res: Response, next) => {
       if (req.path.startsWith('/api')) {
@@ -1690,6 +1730,7 @@ async function startServer() {
       res.sendFile(path.resolve(distPath, 'index.html'));
     });
   } else {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
@@ -1701,8 +1742,11 @@ async function startServer() {
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`FrameTrace server running on http://localhost:${PORT}`);
+  const host = process.env.HOST || '0.0.0.0';
+  app.listen(PORT, host, () => {
+    console.log(
+      `FrameTrace server running on http://${host === '0.0.0.0' ? 'localhost' : host}:${PORT}`
+    );
   });
 }
 

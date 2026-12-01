@@ -22,10 +22,66 @@ import {
 } from '../../utils/fileToolsMath';
 import { FileImageLightboxModal } from './FileImageLightboxModal';
 
+export interface DesktopPickedMediaFile {
+  name: string;
+  relativePath: string;
+  fullPath: string;
+  sizeBytes: number;
+  mimeType: string;
+  data?: Uint8Array;
+  bufferBase64?: string;
+}
+
+export interface DesktopPickMediaFolderResult {
+  canceled: boolean;
+  folderPath: string;
+  folderName: string;
+  files: DesktopPickedMediaFile[];
+}
+
+export interface DesktopTrashFilesResult {
+  ok: boolean;
+  trashed: string[];
+  failed: Array<{ path: string; error: string }>;
+}
+
+export interface FrametraceDesktopBridge {
+  isDesktop: boolean;
+  pickMediaFolder: () => Promise<DesktopPickMediaFolderResult>;
+  trashFiles: (paths: string[]) => Promise<DesktopTrashFilesResult>;
+  getPathForFile?: (file: File) => string;
+}
+
+declare global {
+  interface Window {
+    frametraceDesktop?: FrametraceDesktopBridge;
+  }
+}
+
+type DesktopAnnotatedFile = File & {
+  frametraceFullPath?: string;
+  path?: string;
+};
+
+function resolveDesktopFullPath(item: AnalyzedImageItem): string {
+  const file = item.file as DesktopAnnotatedFile | undefined;
+  if (!file) return '';
+  if (typeof file.frametraceFullPath === 'string' && file.frametraceFullPath.trim()) {
+    return file.frametraceFullPath;
+  }
+  if (typeof file.path === 'string' && file.path.trim()) {
+    return file.path;
+  }
+  const resolved =
+    typeof window !== 'undefined' ? window.frametraceDesktop?.getPathForFile?.(file) : '';
+  return typeof resolved === 'string' ? resolved : '';
+}
+
 interface DuplicateImagesPanelProps {
   items: AnalyzedImageItem[];
   isAnalyzing: boolean;
   onClearAll: () => void;
+  onRemoveTrashedItems?: (trashedIds: string[]) => void;
   restoredClusters?: FileToolsClusterSnapshot[];
   isRestoredSnapshotView?: boolean;
 }
@@ -34,12 +90,22 @@ export const DuplicateImagesPanel: React.FC<DuplicateImagesPanelProps> = ({
   items,
   isAnalyzing,
   onClearAll,
+  onRemoveTrashedItems,
   restoredClusters,
   isRestoredSnapshotView = false,
 }) => {
+  const isDesktop = Boolean(
+    typeof window !== 'undefined' && window.frametraceDesktop?.isDesktop
+  );
   const [similarityThreshold, setSimilarityThreshold] = useState<number>(90);
   const [manualKeepOverrides, setManualKeepOverrides] = useState<Record<string, boolean>>({});
   const [isPackagingZip, setIsPackagingZip] = useState<boolean>(false);
+  const [confirmTrashOpen, setConfirmTrashOpen] = useState<boolean>(false);
+  const [isTrashing, setIsTrashing] = useState<boolean>(false);
+  const [trashFeedback, setTrashFeedback] = useState<{
+    kind: 'success' | 'error';
+    message: string;
+  } | null>(null);
   const [lightboxState, setLightboxState] = useState<{
     groupItems: AnalyzedImageItem[];
     index: number;
@@ -195,7 +261,29 @@ export const DuplicateImagesPanel: React.FC<DuplicateImagesPanelProps> = ({
     };
   }, [groups, items.length]);
 
+  const discardedWithPaths = useMemo(() => {
+    if (!isDesktop) return [];
+    const list: Array<{ id: string; name: string; fullPath: string; sizeBytes: number }> = [];
+    for (const g of groups) {
+      for (const it of g.items) {
+        if (!it.keep) {
+          const fullPath = resolveDesktopFullPath(it);
+          if (fullPath) {
+            list.push({
+              id: it.id,
+              name: it.name,
+              fullPath,
+              sizeBytes: it.sizeBytes,
+            });
+          }
+        }
+      }
+    }
+    return list;
+  }, [groups, isDesktop]);
+
   const toggleKeepItem = (id: string, currentKeep: boolean) => {
+    setTrashFeedback(null);
     setManualKeepOverrides((prev) => ({
       ...prev,
       [id]: !currentKeep,
@@ -204,6 +292,67 @@ export const DuplicateImagesPanel: React.FC<DuplicateImagesPanelProps> = ({
 
   const handleResetRecommendations = () => {
     setManualKeepOverrides({});
+  };
+
+  const handleConfirmMoveToRecycleBin = async () => {
+    const desktopApi = typeof window !== 'undefined' ? window.frametraceDesktop : undefined;
+    if (!desktopApi?.isDesktop || typeof desktopApi.trashFiles !== 'function') return;
+    if (discardedWithPaths.length === 0 || isTrashing) return;
+
+    setIsTrashing(true);
+    setTrashFeedback(null);
+    try {
+      const targetPaths = discardedWithPaths.map((d) => d.fullPath);
+      const result = await desktopApi.trashFiles(targetPaths);
+      const trashedSet = new Set(
+        (result?.trashed || []).map((p) => p.toLowerCase())
+      );
+      const trashedIds = discardedWithPaths
+        .filter((d) => trashedSet.has(d.fullPath.toLowerCase()))
+        .map((d) => d.id);
+
+      if (trashedIds.length > 0) {
+        setManualKeepOverrides((prev) => {
+          const next = { ...prev };
+          for (const id of trashedIds) {
+            delete next[id];
+          }
+          return next;
+        });
+        onRemoveTrashedItems?.(trashedIds);
+      }
+
+      const failedCount = result?.failed?.length || 0;
+      if (failedCount > 0) {
+        const firstErr = result.failed[0]?.error || 'Unknown error';
+        setTrashFeedback({
+          kind: 'error',
+          message:
+            trashedIds.length > 0
+              ? `Moved ${trashedIds.length} files to Recycle Bin; ${failedCount} failed (${firstErr}).`
+              : `Could not move files to Recycle Bin (${firstErr}).`,
+        });
+      } else {
+        setTrashFeedback({
+          kind: 'success',
+          message: `Moved ${trashedIds.length} discarded ${
+            trashedIds.length === 1 ? 'file' : 'files'
+          } to the Windows Recycle Bin.`,
+        });
+      }
+      setConfirmTrashOpen(false);
+    } catch (err: unknown) {
+      setTrashFeedback({
+        kind: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Failed to move discarded files to Windows Recycle Bin.',
+      });
+      setConfirmTrashOpen(false);
+    } finally {
+      setIsTrashing(false);
+    }
   };
 
   const handleDownloadKeptZip = async () => {
@@ -330,48 +479,163 @@ export const DuplicateImagesPanel: React.FC<DuplicateImagesPanelProps> = ({
 
       {/* Action Buttons Row */}
       {(items.length > 0 || groups.length > 0) && (
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              data-testid="download-kept-images-zip-btn"
-              disabled={isPackagingZip || !hasLiveFiles}
-              onClick={handleDownloadKeptZip}
-              title={
-                !hasLiveFiles
-                  ? 'Drop the folder again to export full-resolution Kept files as a ZIP'
-                  : 'Download Kept unique images as a ZIP archive'
-              }
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E0B765] disabled:opacity-45 text-[#0B0C0E] text-xs font-semibold transition-colors cursor-pointer shadow"
-            >
-              <FileArchive className="w-3.5 h-3.5" />
-              <span>
-                {isPackagingZip
-                  ? 'Packaging ZIP...'
-                  : `Download Kept Only (.zip) (${stats.uniqueCount})`}
-              </span>
-            </button>
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="download-kept-images-zip-btn"
+                disabled={isPackagingZip || !hasLiveFiles}
+                onClick={handleDownloadKeptZip}
+                title={
+                  !hasLiveFiles
+                    ? 'Drop the folder again to export full-resolution Kept files as a ZIP'
+                    : 'Download Kept unique images as a ZIP archive'
+                }
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E0B765] disabled:opacity-45 text-[#0B0C0E] text-xs font-semibold transition-colors cursor-pointer shadow"
+              >
+                <FileArchive className="w-3.5 h-3.5" />
+                <span>
+                  {isPackagingZip
+                    ? 'Packaging ZIP...'
+                    : `Download Kept Only (.zip) (${stats.uniqueCount})`}
+                </span>
+              </button>
+
+              {isDesktop && (
+                <button
+                  type="button"
+                  data-testid="move-discarded-recycle-bin-btn"
+                  disabled={discardedWithPaths.length === 0 || isTrashing || isAnalyzing}
+                  onClick={() => {
+                    setTrashFeedback(null);
+                    setConfirmTrashOpen(true);
+                  }}
+                  title={
+                    discardedWithPaths.length === 0
+                      ? stats.duplicateCount > 0
+                        ? 'Scan the folder via Scan Entire Folder to enable native Windows Recycle Bin cleanup'
+                        : 'No discarded duplicates selected'
+                      : `Move ${discardedWithPaths.length} discarded duplicates safely to the Windows Recycle Bin`
+                  }
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-gradient-to-r from-rose-950/90 via-rose-900/75 to-[#D4A853]/25 hover:from-rose-900 hover:via-rose-800/85 hover:to-[#D4A853]/40 disabled:opacity-45 border border-[#D4A853]/60 hover:border-rose-400/80 text-[#ECEAE4] text-xs font-semibold transition-all cursor-pointer shadow-[0_0_16px_rgba(244,63,94,0.18)]"
+                >
+                  <span>
+                    🗑️{' '}
+                    {isTrashing
+                      ? 'Moving to Recycle Bin...'
+                      : `Move ${
+                          discardedWithPaths.length > 0
+                            ? discardedWithPaths.length
+                            : stats.duplicateCount
+                        } Discarded to Recycle Bin`}
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                data-testid="download-delete-script-txt-btn"
+                disabled={stats.duplicateCount === 0}
+                onClick={handleDownloadDeleteListTxt}
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#14161A] hover:bg-[#1C1F26] disabled:opacity-45 border border-[#D4A853]/40 text-[#ECEAE4] text-xs font-mono transition-colors cursor-pointer"
+              >
+                <FileText className="w-3.5 h-3.5 text-[#D4A853]" />
+                <span>Download Clean Script / Delete List (.txt)</span>
+              </button>
+            </div>
 
             <button
               type="button"
-              data-testid="download-delete-script-txt-btn"
-              disabled={stats.duplicateCount === 0}
-              onClick={handleDownloadDeleteListTxt}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#14161A] hover:bg-[#1C1F26] disabled:opacity-45 border border-[#D4A853]/40 text-[#ECEAE4] text-xs font-mono transition-colors cursor-pointer"
+              onClick={() => {
+                setConfirmTrashOpen(false);
+                setTrashFeedback(null);
+                onClearAll();
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#14161A] hover:bg-rose-950/50 border border-[#262830] hover:border-rose-500/40 text-xs font-mono text-[#A6A29A] hover:text-rose-300 transition-colors cursor-pointer"
             >
-              <FileText className="w-3.5 h-3.5 text-[#D4A853]" />
-              <span>Download Clean Script / Delete List (.txt)</span>
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Clear Images ({items.length})</span>
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={onClearAll}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#14161A] hover:bg-rose-950/50 border border-[#262830] hover:border-rose-500/40 text-xs font-mono text-[#A6A29A] hover:text-rose-300 transition-colors cursor-pointer"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span>Clear Images ({items.length})</span>
-          </button>
+          {/* Desktop Recycle Bin Confirmation Prompt */}
+          {isDesktop && confirmTrashOpen && discardedWithPaths.length > 0 && (
+            <div
+              role="alertdialog"
+              aria-label="Confirm move discarded duplicates to Recycle Bin"
+              data-testid="recycle-bin-confirm-dialog"
+              className="p-4 rounded-xl bg-gradient-to-r from-rose-950/60 via-[#141115] to-[#1A1610] border border-[#D4A853]/55 flex flex-wrap items-center justify-between gap-4 shadow-lg"
+            >
+              <div className="space-y-1 max-w-2xl">
+                <p className="text-xs sm:text-sm font-semibold text-[#ECEAE4]">
+                  Move {discardedWithPaths.length} discarded duplicate{' '}
+                  {discardedWithPaths.length === 1 ? 'file' : 'files'} (
+                  {formatBytes(
+                    discardedWithPaths.reduce((acc, d) => acc + d.sizeBytes, 0)
+                  )}
+                  ) to the Windows Recycle Bin?
+                </p>
+                <p className="text-[11px] font-mono text-[#A6A29A] truncate">
+                  Safe reversible action (no permanent delete):{' '}
+                  {discardedWithPaths
+                    .slice(0, 3)
+                    .map((d) => d.name)
+                    .join(', ')}
+                  {discardedWithPaths.length > 3
+                    ? ` +${discardedWithPaths.length - 3} more`
+                    : ''}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={isTrashing}
+                  onClick={() => setConfirmTrashOpen(false)}
+                  className="px-3 py-1.5 rounded-lg bg-[#16181E] hover:bg-[#22252E] border border-[#2C2F3A] text-xs font-mono text-[#A6A29A] hover:text-[#ECEAE4] transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  data-testid="confirm-recycle-bin-btn"
+                  disabled={isTrashing}
+                  onClick={() => {
+                    void handleConfirmMoveToRecycleBin();
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-rose-600 to-[#D4A853] hover:from-rose-500 hover:to-[#E0B765] disabled:opacity-50 text-[#0B0C0E] text-xs font-bold transition-all cursor-pointer shadow"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>
+                    {isTrashing
+                      ? 'Moving...'
+                      : `Confirm Move (${discardedWithPaths.length})`}
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Desktop Recycle Bin Status Feedback */}
+          {isDesktop && trashFeedback && (
+            <div
+              data-testid="recycle-bin-feedback"
+              className={`px-3.5 py-2 rounded-lg border text-xs font-mono flex items-center justify-between gap-2 ${
+                trashFeedback.kind === 'success'
+                  ? 'bg-emerald-950/40 border-emerald-500/45 text-emerald-300'
+                  : 'bg-rose-950/45 border-rose-500/45 text-rose-300'
+              }`}
+            >
+              <span>{trashFeedback.message}</span>
+              <button
+                type="button"
+                onClick={() => setTrashFeedback(null)}
+                className="text-[11px] opacity-75 hover:opacity-100 cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
         </div>
       )}
 
