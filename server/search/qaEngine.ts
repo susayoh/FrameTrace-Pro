@@ -1,0 +1,993 @@
+/**
+ * server/search/qaEngine.ts
+ * Unified 4-Stage Quality Assurance (QA) Fusion Engine + Zero-Key DuckDuckGo Fallback
+ * Shared across FrameTrace's Search Engine (descriptionSearch.ts) and Google Quick Tab (quickSearch.ts).
+ */
+
+import {
+  extractCleanUrlHostname,
+  extractRegistrableDomain,
+  isUntrustedMediaOrMalwareResult,
+  isUntrustedUrl,
+  UNTRUSTED_MEDIA_DOMAINS,
+  unwrapSearchRedirectUrl,
+  upgradeMediaThumbnailResolution,
+} from './searchUtils';
+import {
+  CustomBoostDomainsMap,
+  detectSearchIntentHeuristics,
+  getSearchProfile,
+  isDirectVideoPageUrl,
+  isValidSearchCategory,
+  normalizeDomainList,
+  ResolvedSearchCategory,
+  resolveCustomBoostDomainsForCategory,
+  SearchCategory,
+  urlMatchesDomainList,
+} from './intentRouter';
+
+export interface QaFusionItemInput {
+  title?: string;
+  url?: string;
+  link?: string;
+  snippet?: string;
+  content?: string;
+  thumbnail?: string;
+  imageUrl?: string;
+  previewImageUrl?: string;
+  imgSrc?: string;
+  duration?: string;
+  publishedDate?: string;
+  engine?: string;
+  engines?: string[];
+  matchedEngines?: string[];
+  enginesMatched?: string[];
+  displayDomain?: string;
+  domain?: string;
+  isVideo?: boolean;
+  relevanceScore?: number;
+  keywordCoverage?: number;
+  qaScore?: number;
+  qaVerified?: boolean;
+  consensusCount?: number;
+  [key: string]: any;
+}
+
+export interface QaFusionOptions {
+  query: string;
+  category?: SearchCategory | ResolvedSearchCategory | string;
+  tab?: 'all' | 'images' | 'videos' | 'news' | string;
+  isVideoSearch?: boolean;
+  customBlockedDomains?: string[] | string;
+  customBoostDomains?: CustomBoostDomainsMap | string[] | string;
+}
+
+export interface QaTelemetrySummary {
+  rawCount: number;
+  blockedCount: number;
+  deduplicatedCount: number;
+  verifiedCount: number;
+}
+
+export type QaEnrichedItem<T> = T & {
+  qaScore: number;
+  qaVerified: boolean;
+  consensusCount: number;
+  enginesMatched: string[];
+};
+
+export interface QaFusionOutcome<T> {
+  items: Array<QaEnrichedItem<T>>;
+  qaTelemetry: QaTelemetrySummary;
+}
+
+const SUSPICIOUS_SPAM_TLD_RE = /\.(?:tk|buzz|click|top|cf|ga|gq|ml|icu|xyz|loan|work|men|date|faith|racing|download|stream)(?:$|[/?#:])/i;
+
+const RAW_CLICK_REDIRECTOR_HOST_RE =
+  /^(?:adf\.ly|bit\.ly|tinyurl\.com|t\.co|ow\.ly|is\.gd|buff\.ly|rebrand\.ly|shorte\.st|bc\.vc|ouo\.io|ouo\.press|linkvertise\.com|exe\.io|fc\.lc|za\.gl|clk\.sh|cutwin\.com|shrinkme\.io)$/i;
+
+const UNRESOLVED_SEARCH_REDIRECT_RE =
+  /(?:^|\.)(?:bing\.com\/(?:ck\/a|aclick)|google\.[a-z.]+\/(?:url|imgres)\?|duckduckgo\.com\/l\/\?uddg=|r\.search\.yahoo\.com\/)/i;
+
+const PLACEHOLDER_THUMB_RE =
+  /(?:placeholder|no-image|no_image|default[-_]?thumb|blank\.gif|spacer\.gif|1x1\.|avatar[-_]?default|banned|login[-_]?wall)/i;
+
+const NATIVE_IN_APP_VIDEO_EMBED_HOST_RE =
+  /(?:^|\.)(?:youtube\.com|youtu\.be|youtube-nocookie\.com|vimeo\.com|dailymotion\.com|dai\.ly|tiktok\.com|twitch\.tv|streamable\.com|bilibili\.com|reddit\.com|redd\.it|archive\.org|rumble\.com|odysee\.com)$/i;
+
+const DIRECT_VIDEO_FILE_EXT_RE = /\.(?:mp4|webm|m4v|mov|m3u8)(?:$|[?#])/i;
+
+const EXPLICIT_ADULT_QUERY_KEYWORD_RE =
+  /\b(?:porn|porno|pornhub|xxx|nsfw|hentai|rule34|r34|nude|nudes|naked|sex|erotic|onlyfans|fansly|manyvids|chaturbate|stripchat|camgirl|xhamster|xvideos|xnxx|spankbang|eporner|redtube|youporn|tube8|tnaflix|motherless|maturetube|fuq|beeg|jav|uncensored|boobs|tits|milf|bdsm|fetish|adult\s+actress|adult\s+performer|adult\s+film|adult\s+video|pornstar|vixen|brazzers|bangbros|naughtyamerica|realitykings|blacked|tushy|iafd|freeones|boobpedia|babepedia|redgifs)\b/i;
+
+const EXPLICIT_NSFW_ADULT_DOMAINS = [
+  'pornhub.com',
+  'xvideos.com',
+  'xhamster.com',
+  'xnxx.com',
+  'spankbang.com',
+  'eporner.com',
+  'redtube.com',
+  'youporn.com',
+  'tube8.com',
+  'tnaflix.com',
+  'motherless.com',
+  'maturetube.com',
+  'beeg.com',
+  'fuq.com',
+  'txxx.com',
+  'upornia.com',
+  'hclips.com',
+  'alphaporno.com',
+  'drtuber.com',
+  'sunporno.com',
+  'nuvid.com',
+  'thumbzilla.com',
+  'yespornplease.com',
+  'daftsex.com',
+  'sxyprn.com',
+  'hqporner.com',
+  'porntrex.com',
+  'pornone.com',
+  'vjav.com',
+  'javhd.com',
+  'javmost.com',
+  'nhentai.net',
+  'hanime.tv',
+  'rule34.xxx',
+  'rule34.paheal.net',
+  'gelbooru.com',
+  'danbooru.donmai.us',
+  'e-hentai.org',
+  'exhentai.org',
+  'chaturbate.com',
+  'stripchat.com',
+  'livejasmin.com',
+  'bongacams.com',
+  'cam4.com',
+  'myfreecams.com',
+  'camsoda.com',
+  'onlyfans.com',
+  'fansly.com',
+  'manyvids.com',
+  'fapello.com',
+  'coomer.su',
+  'kemono.su',
+  'erome.com',
+  'bunkr.si',
+  'simpcity.su',
+  'thothub.to',
+  'iafd.com',
+  'freeones.com',
+  'babepedia.com',
+  'boobpedia.com',
+  'indexxx.com',
+  'thenude.com',
+  'sex.com',
+  'redgifs.com',
+  'brazzers.com',
+  'naughtyamerica.com',
+  'realitykings.com',
+  'bangbros.com',
+  'vixen.com',
+  'blacked.com',
+  'tushy.com',
+  'deeper.com',
+  'slayed.com',
+];
+
+const EXPLICIT_NSFW_HOST_SUBSTRING_RE =
+  /(?:porn|xxx|xvideos|xhamster|xnxx|hentai|maturetube|spankbang|eporner|redtube|youporn|sexvid|camgirl|chaturbate|stripchat|fapello|erome|rule34|nhentai|boobpedia)/i;
+
+const EXPLICIT_NSFW_TITLE_OR_URL_SPAM_RE =
+  /\b(?:porn|porno|pornhub|xxx|nsfw|hentai|xhamster|xvideos|xnxx|maturetube|spankbang|eporner|redtube|youporn|tube8|tnaflix|motherless|chaturbate|stripchat|camgirl|onlyfans|fansly|rule34|nhentai|fapello|erome|brazzers|bangbros|naughtyamerica|realitykings|nude\s+girls?|naked\s+girls?|sex\s+tape|sex\s+videos?|sex\s+scenes?|blowjob|handjob|cumshot|creampie|gangbang|milf\s+porn|teen\s+porn|lesbian\s+porn|anal\s+porn|hardcore\s+porn|erotic\s+video|uncensored\s+hentai|boobs|tits|pussy|cock|fuck|fucking|bdsm)\b/i;
+
+const PINTEREST_IDEA_BOARD_TITLE_RE =
+  /\b(?:ideas?|hairstyles?|haircuts?|cuts?|boards?|looks?|styles?|inspo|inspiration|pin\s+on|best\s+\d+|\d+\s+best)\b/i;
+
+export function queryHasExplicitAdultIntent(query: string): boolean {
+  const clean = String(query || '').trim();
+  if (!clean) return false;
+  if (EXPLICIT_ADULT_QUERY_KEYWORD_RE.test(clean)) return true;
+  return detectSearchIntentHeuristics(clean, 'auto').resolvedCategory === 'unfiltered';
+}
+
+export function isExplicitNsfwResultOnSfwSearch(
+  item: QaFusionItemInput,
+  unwrappedUrl: string,
+  cleanDomain: string
+): boolean {
+  const host = extractCleanUrlHostname(unwrappedUrl).toLowerCase();
+  const dom = String(cleanDomain || '').toLowerCase();
+
+  if (
+    EXPLICIT_NSFW_HOST_SUBSTRING_RE.test(host) ||
+    EXPLICIT_NSFW_HOST_SUBSTRING_RE.test(dom) ||
+    urlMatchesDomainList(unwrappedUrl, EXPLICIT_NSFW_ADULT_DOMAINS) ||
+    (dom && urlMatchesDomainList(dom, EXPLICIT_NSFW_ADULT_DOMAINS))
+  ) {
+    return true;
+  }
+
+  const titleStr = String(item.title || '');
+  const snippetStr = String(item.snippet || item.content || '');
+  const combinedText = `${titleStr} ${unwrappedUrl} ${snippetStr}`;
+  if (EXPLICIT_NSFW_TITLE_OR_URL_SPAM_RE.test(combinedText)) {
+    return true;
+  }
+
+  return false;
+}
+
+const STOP_WORDS = new Set([
+  'the',
+  'a',
+  'an',
+  'and',
+  'or',
+  'but',
+  'in',
+  'on',
+  'at',
+  'to',
+  'for',
+  'of',
+  'with',
+  'by',
+  'from',
+  'as',
+  'is',
+  'was',
+  'are',
+  'were',
+  'be',
+  'been',
+  'that',
+  'this',
+  'it',
+  'its',
+  'video',
+  'videos',
+  'clip',
+  'clips',
+  'scene',
+  'scenes',
+  'watch',
+  'find',
+  'looking',
+  'searching',
+]);
+
+/**
+ * Checks whether a URL or result item should be blocked by Stage 1 Threat & Spam Shield.
+ */
+export function isBlockedByQaThreatShield(
+  item: {
+    url?: string;
+    link?: string;
+    thumbnail?: string;
+    imageUrl?: string;
+    previewImageUrl?: string;
+    imgSrc?: string;
+    displayDomain?: string;
+    domain?: string;
+  },
+  customBlockedList: string[] = []
+): boolean {
+  const rawUrl = String(item.url || item.link || '').trim();
+  if (!rawUrl) return true;
+
+  const unwrapped = unwrapSearchRedirectUrl(rawUrl) || rawUrl;
+  const thumb = item.imageUrl || item.previewImageUrl || item.thumbnail;
+  const imgSrc = item.imgSrc;
+
+  // 1. Check UNTRUSTED_MEDIA_DOMAINS and suspicious ad networks
+  if (
+    isUntrustedMediaOrMalwareResult(unwrapped, imgSrc, thumb) ||
+    isUntrustedUrl(rawUrl)
+  ) {
+    return true;
+  }
+
+  const host = extractCleanUrlHostname(unwrapped);
+  const regDomain =
+    extractRegistrableDomain(unwrapped, item.displayDomain || item.domain) || host;
+
+  if (!host) return true;
+
+  for (const bad of UNTRUSTED_MEDIA_DOMAINS) {
+    if (host === bad || host.endsWith(`.${bad}`) || regDomain === bad) {
+      return true;
+    }
+  }
+
+  // 2. Check customBlockedDomains
+  if (customBlockedList.length > 0) {
+    if (
+      urlMatchesDomainList(unwrapped, customBlockedList) ||
+      (regDomain && urlMatchesDomainList(regDomain, customBlockedList)) ||
+      (imgSrc && urlMatchesDomainList(imgSrc, customBlockedList)) ||
+      (thumb && urlMatchesDomainList(thumb, customBlockedList))
+    ) {
+      return true;
+    }
+  }
+
+  // 3. Check suspicious spam/ad-cloak TLDs (.tk, .buzz, .click, .top, etc.)
+  if (SUSPICIOUS_SPAM_TLD_RE.test(host) || SUSPICIOUS_SPAM_TLD_RE.test(regDomain)) {
+    return true;
+  }
+
+  // 4. Check raw click-redirectors or unresolved search redirect wrappers
+  if (
+    RAW_CLICK_REDIRECTOR_HOST_RE.test(host) ||
+    RAW_CLICK_REDIRECTOR_HOST_RE.test(regDomain) ||
+    UNRESOLVED_SEARCH_REDIRECT_RE.test(unwrapped)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Normalizes a URL into a canonical deduplication key after unwrapping redirects and stripping tracking params.
+ */
+export function buildCanonicalUrlKey(rawUrl: string): string {
+  const unwrapped = unwrapSearchRedirectUrl(rawUrl) || rawUrl;
+  const trimmed = unwrapped.trim();
+  if (!trimmed) return '';
+
+  try {
+    const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const parsed = new URL(withProto);
+    const host = parsed.hostname.toLowerCase().replace(/^(?:www\d*|m|mobile|amp)\./, '');
+
+    // Normalize YouTube watch / embed / shorts / youtu.be links to canonical video ID
+    if (
+      host === 'youtube.com' ||
+      host.endsWith('.youtube.com') ||
+      host === 'youtu.be' ||
+      host === 'youtube-nocookie.com'
+    ) {
+      const ytId =
+        parsed.searchParams.get('v') ||
+        parsed.pathname.match(/\/(?:embed|shorts|v)\/([A-Za-z0-9_-]{11})/)?.[1] ||
+        (host === 'youtu.be' ? parsed.pathname.replace(/^\/+/, '').split('/')[0] : '');
+      if (ytId && ytId.length === 11) {
+        return `youtube.com/watch?v=${ytId}`;
+      }
+    }
+
+    const stripParams = [
+      'utm_source',
+      'utm_medium',
+      'utm_campaign',
+      'utm_term',
+      'utm_content',
+      'fbclid',
+      'gclid',
+      'si',
+      'feature',
+      'pp',
+      'ref',
+      'spm',
+    ];
+    for (const p of stripParams) {
+      parsed.searchParams.delete(p);
+    }
+
+    const cleanPath = parsed.pathname.replace(/\/+$/, '') || '/';
+    const sortedSearch = parsed.searchParams.toString();
+    return `${host}${cleanPath}${sortedSearch ? `?${sortedSearch}` : ''}`.toLowerCase();
+  } catch {
+    return trimmed
+      .toLowerCase()
+      .replace(/^https?:\/\//, '')
+      .replace(/^(?:www\d*|m|mobile)\./, '')
+      .replace(/\/+$/, '');
+  }
+}
+
+/**
+ * Normalizes a title into a canonical slug for cross-engine consensus matching.
+ */
+export function buildNormalizedTitleSlug(rawTitle?: string, domain?: string): string {
+  const title = String(rawTitle || '').trim().toLowerCase();
+  if (!title) return '';
+  const cleaned = title
+    .replace(/\s*(?:[-|—–•·:]\s*)(?:youtube|vimeo|tiktok|dailymotion|twitch|reddit|pornhub|xvideos|xhamster|spankbang|eporner|freeones|iafd|imdb|wikipedia)\b.*$/i, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  if (cleaned.length < 12) return '';
+  const domKey = (domain || '').toLowerCase().replace(/^(?:www\d*|m)\./, '');
+  return domKey ? `${domKey}::${cleaned}` : cleaned;
+}
+
+function extractEnginesFromItem(item: QaFusionItemInput): string[] {
+  const collected: string[] = [];
+  if (Array.isArray(item.enginesMatched)) {
+    collected.push(...item.enginesMatched.map((e) => String(e || '').trim()));
+  }
+  if (Array.isArray(item.matchedEngines)) {
+    collected.push(...item.matchedEngines.map((e) => String(e || '').trim()));
+  }
+  if (Array.isArray(item.engines)) {
+    collected.push(...item.engines.map((e) => String(e || '').trim()));
+  }
+  if (typeof item.engine === 'string' && item.engine.trim()) {
+    collected.push(...item.engine.split(/[,+]/).map((e) => e.trim()));
+  }
+  if (typeof item.source === 'string' && item.source.trim()) {
+    collected.push(...item.source.split(/[,+]/).map((e) => e.trim()));
+  }
+  const unique = new Set<string>();
+  for (const raw of collected) {
+    const clean = raw.toLowerCase().trim();
+    if (clean) unique.add(clean);
+  }
+  if (unique.size === 0) unique.add('searxng');
+  return Array.from(unique);
+}
+
+function hasVerifiedNonPlaceholderHdThumbnail(item: QaFusionItemInput): boolean {
+  const candidate = String(
+    item.imageUrl || item.previewImageUrl || item.imgSrc || item.thumbnail || ''
+  ).trim();
+  if (!candidate) return false;
+  if (PLACEHOLDER_THUMB_RE.test(candidate)) return false;
+  if (candidate.startsWith('data:image/') && candidate.length < 1600) return false;
+  if (!/^https?:\/\//i.test(candidate) && !candidate.startsWith('/')) return false;
+  if (/\/image_proxy\b/i.test(candidate)) return false;
+  return true;
+}
+
+export function isNativeInAppVideoEmbedUrl(rawUrl?: string): boolean {
+  const clean = unwrapSearchRedirectUrl(rawUrl);
+  if (!clean) return false;
+  if (DIRECT_VIDEO_FILE_EXT_RE.test(clean)) return true;
+  const host = extractCleanUrlHostname(clean);
+  if (!host) return false;
+  if (!NATIVE_IN_APP_VIDEO_EMBED_HOST_RE.test(host)) return false;
+  return isDirectVideoPageUrl(clean) || host === 'youtu.be' || host.includes('vimeo.com') || host.includes('streamable.com');
+}
+
+function tokenizeQuery(query: string): string[] {
+  return Array.from(
+    new Set(
+      String(query || '')
+        .toLowerCase()
+        .replace(/[^a-z0-9\s'-]+/g, ' ')
+        .split(/\s+/)
+        .map((w) => w.replace(/^['-]+|['-]+$/g, ''))
+        .filter((w) => (w.length >= 2 || /^\d+$/.test(w)) && !STOP_WORDS.has(w))
+    )
+  );
+}
+
+/**
+ * Resolves a clean displayDomain via extractRegistrableDomain(url) so cards never show
+ * generic "Web" when a real hostname exists.
+ */
+function resolveCleanDisplayDomain(
+  rawUrl?: string,
+  existingDisplayDomain?: string,
+  existingDomain?: string
+): string {
+  const unwrapped = unwrapSearchRedirectUrl(rawUrl) || String(rawUrl || '').trim();
+  const byRegistrable = extractRegistrableDomain(unwrapped);
+  if (byRegistrable && byRegistrable.toLowerCase() !== 'web') {
+    return byRegistrable;
+  }
+  const cleanHost = extractCleanUrlHostname(unwrapped).replace(
+    /^(?:(?:www\d*|m|mobile|amp|go)\.)+/i,
+    ''
+  );
+  if (cleanHost && cleanHost.includes('.') && cleanHost.toLowerCase() !== 'web') {
+    return cleanHost;
+  }
+  const fallbackReg = extractRegistrableDomain(existingDisplayDomain, existingDomain);
+  if (fallbackReg && fallbackReg.toLowerCase() !== 'web') {
+    return fallbackReg;
+  }
+  const fallbackHost = extractCleanUrlHostname(existingDisplayDomain || existingDomain).replace(
+    /^(?:(?:www\d*|m|mobile|amp|go)\.)+/i,
+    ''
+  );
+  if (fallbackHost && fallbackHost.includes('.') && fallbackHost.toLowerCase() !== 'web') {
+    return fallbackHost;
+  }
+  return 'web';
+}
+
+/**
+ * Unified 4-Stage QA Fusion Pipeline:
+ * - Stage 1: Threat & Spam Shield (+ Automatic NSFW Leakage Shield on SFW searches)
+ * - Stage 2: Cross-Engine Consensus & Canonical Dedup (True multi-hit merge tracking)
+ * - Stage 3: Quality, Playability & Intent Scoring (qaScore 1-99, +18 thumbnail bonus, -25 Pinterest non-video idea board penalty)
+ * - Stage 4: Domain Diversity Soft Cap (-12 penalty after 3 results from same displayDomain in Web/Video modes)
+ */
+export function runQaFusionPipeline<T extends QaFusionItemInput>(
+  items: T[],
+  opts: QaFusionOptions
+): QaFusionOutcome<T> {
+  const rawCount = Array.isArray(items) ? items.length : 0;
+  if (rawCount === 0) {
+    return {
+      items: [],
+      qaTelemetry: {
+        rawCount: 0,
+        blockedCount: 0,
+        deduplicatedCount: 0,
+        verifiedCount: 0,
+      },
+    };
+  }
+
+  const cleanQuery = String(opts.query || '').trim();
+  const tab = String(opts.tab || 'all').toLowerCase();
+  const isImageTab = tab === 'images';
+  const isVideoMode = Boolean(opts.isVideoSearch || tab === 'videos');
+
+  const requestedCat: SearchCategory = isValidSearchCategory(opts.category)
+    ? opts.category
+    : 'auto';
+  const resolvedCategory: ResolvedSearchCategory =
+    requestedCat === 'auto'
+      ? detectSearchIntentHeuristics(cleanQuery, 'auto').resolvedCategory
+      : requestedCat;
+  const profile = getSearchProfile(resolvedCategory);
+
+  const isUnfilteredOrExplicitAdultQuery =
+    opts.category === 'unfiltered' ||
+    resolvedCategory === 'unfiltered' ||
+    queryHasExplicitAdultIntent(cleanQuery);
+
+  const customBlockedList = normalizeDomainList(opts.customBlockedDomains);
+  const customBoostList = resolveCustomBoostDomainsForCategory(
+    resolvedCategory,
+    opts.customBoostDomains
+  );
+
+  // ── STAGE 1: Threat, Spam & Unrequested NSFW Shield ────────────────────────
+  let blockedCount = 0;
+  const stage1Passed: T[] = [];
+
+  for (const item of items) {
+    if (!item || typeof item !== 'object') {
+      blockedCount++;
+      continue;
+    }
+    if (isBlockedByQaThreatShield(item, customBlockedList)) {
+      blockedCount++;
+      continue;
+    }
+    const rawUrl = String(item.url || item.link || '').trim();
+    const unwrappedUrl = unwrapSearchRedirectUrl(rawUrl) || rawUrl;
+    const cleanDomain = resolveCleanDisplayDomain(
+      unwrappedUrl,
+      item.displayDomain,
+      item.domain
+    );
+
+    // Stop NSFW Leakage on SFW Searches: when category !== 'unfiltered' and query is SFW,
+    // automatically filter out explicit adult domains and obvious NSFW/XXX spam titles
+    if (
+      !isUnfilteredOrExplicitAdultQuery &&
+      isExplicitNsfwResultOnSfwSearch(item, unwrappedUrl, cleanDomain)
+    ) {
+      blockedCount++;
+      continue;
+    }
+
+    const upgradedThumb = upgradeMediaThumbnailResolution(item.thumbnail, {
+      preferPinterest736: true,
+    });
+    const upgradedImgSrc = upgradeMediaThumbnailResolution(item.imgSrc || item.imageUrl, {
+      preferPinterest736: true,
+    });
+
+    const shouldFixPlatform =
+      typeof item.platform === 'string' &&
+      (!item.platform.trim() || item.platform.trim().toLowerCase() === 'web') &&
+      cleanDomain !== 'web';
+
+    const cloned = {
+      ...item,
+      url: unwrappedUrl,
+      displayDomain: cleanDomain,
+      ...(item.domain !== undefined ? { domain: cleanDomain } : {}),
+      ...(shouldFixPlatform ? { platform: cleanDomain } : {}),
+      ...(upgradedThumb ? { thumbnail: upgradedThumb } : {}),
+      ...(upgradedImgSrc && item.imgSrc !== undefined ? { imgSrc: upgradedImgSrc } : {}),
+      ...(upgradedImgSrc && item.imageUrl !== undefined ? { imageUrl: upgradedImgSrc } : {}),
+    } as T;
+
+    stage1Passed.push(cloned);
+  }
+
+  // ── STAGE 2: Cross-Engine Consensus & Canonical Dedup ──────────────────────
+  const canonicalUrlIndex = new Map<string, number>();
+  const titleSlugIndex = new Map<string, number>();
+  const mergedEntries: Array<{
+    item: T;
+    enginesSet: Set<string>;
+    mergedHitCount: number;
+    originalIndex: number;
+  }> = [];
+
+  let deduplicatedCount = 0;
+
+  for (let i = 0; i < stage1Passed.length; i++) {
+    const candidate = stage1Passed[i];
+    const urlStr = String(candidate.url || candidate.link || '').trim();
+    const mediaKey = isImageTab
+      ? String(candidate.imgSrc || candidate.imageUrl || candidate.thumbnail || urlStr).trim()
+      : '';
+    const canonicalKey = isImageTab
+      ? buildCanonicalUrlKey(mediaKey || urlStr)
+      : buildCanonicalUrlKey(urlStr);
+
+    const dom = String(candidate.displayDomain || candidate.domain || '').trim();
+    const titleSlug = !isImageTab ? buildNormalizedTitleSlug(candidate.title, dom) : '';
+
+    let existingIdx: number | undefined;
+    if (canonicalKey && canonicalUrlIndex.has(canonicalKey)) {
+      existingIdx = canonicalUrlIndex.get(canonicalKey);
+    } else if (titleSlug && titleSlugIndex.has(titleSlug)) {
+      existingIdx = titleSlugIndex.get(titleSlug);
+    }
+
+    const candidateEngines = extractEnginesFromItem(candidate);
+    const incomingHitCount = Math.max(1, Number(candidate.consensusCount) || 1);
+
+    if (existingIdx !== undefined) {
+      deduplicatedCount++;
+      const existing = mergedEntries[existingIdx];
+      existing.mergedHitCount += incomingHitCount;
+      for (const eng of candidateEngines) {
+        existing.enginesSet.add(eng);
+      }
+      // Upgrade missing thumbnail, snippet, or duration from duplicate
+      if (
+        !hasVerifiedNonPlaceholderHdThumbnail(existing.item) &&
+        hasVerifiedNonPlaceholderHdThumbnail(candidate)
+      ) {
+        existing.item = {
+          ...existing.item,
+          thumbnail: candidate.thumbnail || existing.item.thumbnail,
+          imageUrl: candidate.imageUrl || existing.item.imageUrl,
+          previewImageUrl: candidate.previewImageUrl || existing.item.previewImageUrl,
+          imgSrc: candidate.imgSrc || existing.item.imgSrc,
+        };
+      }
+      if (!existing.item.duration && candidate.duration) {
+        existing.item = { ...existing.item, duration: candidate.duration };
+      }
+      if (
+        String(candidate.snippet || '').length > String(existing.item.snippet || '').length
+      ) {
+        existing.item = { ...existing.item, snippet: candidate.snippet };
+      }
+      continue;
+    }
+
+    const newIdx = mergedEntries.length;
+    mergedEntries.push({
+      item: candidate,
+      enginesSet: new Set(candidateEngines),
+      mergedHitCount: incomingHitCount,
+      originalIndex: i,
+    });
+
+    if (canonicalKey) {
+      canonicalUrlIndex.set(canonicalKey, newIdx);
+    }
+    if (titleSlug) {
+      titleSlugIndex.set(titleSlug, newIdx);
+    }
+  }
+
+  // ── STAGE 3: Quality, Playability & Intent Scoring (qaScore 1–99) ──────────
+  const queryTokens = tokenizeQuery(cleanQuery);
+  const cleanPhraseLower = cleanQuery.toLowerCase();
+
+  const scoredEntries = mergedEntries.map((entry) => {
+    const { item, enginesSet, mergedHitCount, originalIndex } = entry;
+    const enginesMatched = Array.from(enginesSet);
+    // Only set qaVerified = true when a URL was deduplicated/merged from 2+ separate hits across the fan-out
+    const consensusCount = Math.max(1, mergedHitCount);
+    const qaVerified = consensusCount >= 2;
+
+    const titleLower = String(item.title || '').toLowerCase();
+    const snippetLower = String(item.snippet || item.content || '').toLowerCase();
+    const urlLower = String(item.url || '').toLowerCase();
+    const haystack = `${titleLower} ${snippetLower} ${urlLower}`;
+
+    // 1. Keyword coverage & exact phrase relevance (0–45 pts)
+    let keywordPoints = 0;
+    let coverageRatio = 1;
+    if (queryTokens.length > 0) {
+      let matchedTokens = 0;
+      let titleMatches = 0;
+      for (const tok of queryTokens) {
+        if (haystack.includes(tok)) {
+          matchedTokens++;
+          if (titleLower.includes(tok)) {
+            titleMatches++;
+          }
+        }
+      }
+      coverageRatio = matchedTokens / queryTokens.length;
+      const titleRatio = titleMatches / queryTokens.length;
+      keywordPoints = Math.round(coverageRatio * 28 + titleRatio * 10);
+
+      if (cleanPhraseLower.length >= 3 && titleLower.includes(cleanPhraseLower)) {
+        keywordPoints += 7;
+      } else if (cleanPhraseLower.length >= 3 && haystack.includes(cleanPhraseLower)) {
+        keywordPoints += 4;
+      }
+      keywordPoints = Math.min(45, Math.max(0, keywordPoints));
+    } else {
+      keywordPoints = 30;
+    }
+
+    let score = 20 + keywordPoints;
+
+    // 2. Cross-Engine Consensus Bonus: +20 pts when deduplicated/merged from 2+ hits across the fan-out
+    if (qaVerified) {
+      score += 20 + Math.min(6, (consensusCount - 2) * 3);
+    }
+
+    // 3. Media Health Bonus: +18 pts for verified non-placeholder thumbnail so crisp visual cards float above blank icon cards,
+    //    plus +10 pts in video mode if URL resolves to a native in-app embed/player
+    if (hasVerifiedNonPlaceholderHdThumbnail(item)) {
+      score += 18;
+    }
+    if (isVideoMode && (isNativeInAppVideoEmbedUrl(item.url) || Boolean(item.duration))) {
+      score += 10;
+    }
+
+    const displayDom = resolveCleanDisplayDomain(
+      item.url,
+      item.displayDomain,
+      item.domain
+    );
+
+    // 4. Demote generic Pinterest list/idea-board pages without a real video (-25 pts)
+    const isPinterestHost =
+      displayDom === 'pinterest.com' ||
+      displayDom.endsWith('.pinterest.com') ||
+      /(?:^|\.)pinterest\.[a-z.]+$/i.test(displayDom) ||
+      urlLower.includes('pinterest.');
+    if (isPinterestHost) {
+      const hasRealPinterestVideoStream =
+        DIRECT_VIDEO_FILE_EXT_RE.test(urlLower) ||
+        Boolean(item.duration) ||
+        /\/videos?\//i.test(urlLower);
+      if (
+        !hasRealPinterestVideoStream &&
+        (PINTEREST_IDEA_BOARD_TITLE_RE.test(titleLower) ||
+          PINTEREST_IDEA_BOARD_TITLE_RE.test(urlLower) ||
+          /\/(?:ideas|search|explore)\//i.test(urlLower))
+      ) {
+        score -= 25;
+      }
+    }
+
+    // 5. IntentRouter category domain boosts/demotions and customBoostDomains
+    const checkUrl = String(item.url || displayDom || '');
+    if (customBoostList.length > 0 && urlMatchesDomainList(checkUrl, customBoostList)) {
+      score += 18;
+    } else if (
+      profile.boostedDomains.length > 0 &&
+      urlMatchesDomainList(checkUrl, profile.boostedDomains)
+    ) {
+      score += 14;
+    } else if (
+      profile.penalizedDomains.length > 0 &&
+      urlMatchesDomainList(checkUrl, profile.penalizedDomains)
+    ) {
+      score -= 15;
+    }
+
+    return {
+      item,
+      enginesMatched,
+      consensusCount,
+      qaVerified,
+      rawQaScore: score,
+      coverageRatio,
+      displayDom,
+      originalIndex,
+    };
+  });
+
+  // Sort by rawQaScore descending before applying Stage 4 Domain Diversity Soft Cap
+  scoredEntries.sort((a, b) =>
+    b.rawQaScore !== a.rawQaScore ? b.rawQaScore - a.rawQaScore : a.originalIndex - b.originalIndex
+  );
+
+  // ── STAGE 4: Domain Diversity Soft Cap ─────────────────────────────────────
+  // In Web/Video modes, after 3 results from the same displayDomain, apply a -12 diversity penalty
+  const domainCounts = new Map<string, number>();
+  let verifiedCount = 0;
+
+  const finalSeated = scoredEntries.map((entry) => {
+    const countSoFar = domainCounts.get(entry.displayDom) || 0;
+    domainCounts.set(entry.displayDom, countSoFar + 1);
+
+    let adjustedScore = entry.rawQaScore;
+    if (!isImageTab && countSoFar >= 3) {
+      const overflowSteps = countSoFar - 2; // 1st overflow (4th item) = -12, 5th item = -18, etc.
+      adjustedScore -= 12 + Math.min(12, (overflowSteps - 1) * 6);
+    }
+
+    const clampedQaScore = Math.max(1, Math.min(99, Math.round(adjustedScore)));
+    if (entry.qaVerified) {
+      verifiedCount++;
+    }
+
+    return {
+      ...entry,
+      finalScore: clampedQaScore,
+    };
+  });
+
+  // Final sort after diversity penalty
+  finalSeated.sort((a, b) =>
+    b.finalScore !== a.finalScore ? b.finalScore - a.finalScore : a.originalIndex - b.originalIndex
+  );
+
+  const enrichedItems: Array<QaEnrichedItem<T>> = finalSeated.map((entry) => {
+    const existingRel =
+      typeof entry.item.relevanceScore === 'number'
+        ? Math.max(entry.finalScore, Math.min(99, Math.round(entry.item.relevanceScore)))
+        : entry.finalScore;
+
+    return {
+      ...entry.item,
+      displayDomain: entry.displayDom,
+      ...(entry.item.domain !== undefined ? { domain: entry.displayDom } : {}),
+      qaScore: entry.finalScore,
+      qaVerified: entry.qaVerified,
+      consensusCount: entry.consensusCount,
+      enginesMatched: entry.enginesMatched,
+      ...(entry.item.engines !== undefined ? { engines: entry.enginesMatched } : {}),
+      ...(entry.item.matchedEngines !== undefined ? { matchedEngines: entry.enginesMatched } : {}),
+      ...(entry.item.relevanceScore !== undefined ? { relevanceScore: existingRel } : {}),
+      ...(entry.item.keywordCoverage === undefined ? { keywordCoverage: entry.coverageRatio } : {}),
+    };
+  });
+
+  return {
+    items: enrichedItems,
+    qaTelemetry: {
+      rawCount,
+      blockedCount,
+      deduplicatedCount,
+      verifiedCount,
+    },
+  };
+}
+
+/**
+ * Zero-Key DuckDuckGo HTML/Lite Web & Video Fallback Scraper.
+ * Used when no API keys are configured AND the remote SearXNG instance is sleeping or unreachable,
+ * ensuring 100% out-of-the-box zero-key operation for any guest.
+ */
+export async function fetchZeroKeyDuckDuckGoFallback(params: {
+  query: string;
+  isVideo?: boolean;
+  safeSearchOff?: boolean;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}): Promise<
+  Array<{
+    title: string;
+    url: string;
+    snippet: string;
+    displayDomain: string;
+    engine: string;
+    engines: string[];
+    isVideo: boolean;
+    thumbnail?: string;
+  }>
+> {
+  const cleanQuery = String(params.query || '').trim();
+  if (!cleanQuery) return [];
+  const fetchFn = params.fetchImpl || fetch;
+  const timeoutMs = params.timeoutMs || 8000;
+
+  const effectiveQuery = params.isVideo
+    ? /\b(video|clip|scene|youtube|watch)\b/i.test(cleanQuery)
+      ? cleanQuery
+      : `${cleanQuery} video clip`
+    : cleanQuery;
+
+  const ddgUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(effectiveQuery)}&kp=${
+    params.safeSearchOff ? '-2' : '1'
+  }`;
+
+  try {
+    const resp = await fetchFn(ddgUrl, {
+      method: 'GET',
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+        Accept: 'text/html,application/xhtml+xml',
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    if (!resp.ok) return [];
+    const html = await resp.text();
+    if (!html) return [];
+
+    const results: Array<{
+      title: string;
+      url: string;
+      snippet: string;
+      displayDomain: string;
+      engine: string;
+      engines: string[];
+      isVideo: boolean;
+      thumbnail?: string;
+    }> = [];
+
+    const decodeEntities = (str: string) =>
+      str
+        .replace(/&amp;/g, '&')
+        .replace(/&quot;/g, '"')
+        .replace(/&#x27;|&#39;/g, "'")
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/<[^>]+>/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    const blockRegex =
+      /<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?(?:<a[^>]+class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/a>|<div[^>]+class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/div>)?/gi;
+
+    let match: RegExpExecArray | null;
+    while ((match = blockRegex.exec(html)) !== null && results.length < 24) {
+      const rawHref = decodeEntities(match[1] || '');
+      const withProto = rawHref.startsWith('//') ? `https:${rawHref}` : rawHref;
+      const cleanUrl = unwrapSearchRedirectUrl(withProto) || withProto;
+      if (!/^https?:\/\//i.test(cleanUrl) || cleanUrl.includes('duckduckgo.com')) continue;
+
+      const title = decodeEntities(match[2] || '');
+      const snippet = decodeEntities(match[3] || match[4] || '');
+      const displayDomain =
+        extractRegistrableDomain(cleanUrl) || extractCleanUrlHostname(cleanUrl) || 'web';
+
+      const ytMatch = cleanUrl.match(
+        /(?:v=|\/embed\/|\/shorts\/|youtu\.be\/)([a-zA-Z0-9_-]{11})/
+      );
+      const thumbnail = ytMatch?.[1]
+        ? `https://i.ytimg.com/vi/${ytMatch[1]}/hqdefault.jpg`
+        : undefined;
+
+      const isVid =
+        Boolean(params.isVideo) ||
+        Boolean(ytMatch) ||
+        isDirectVideoPageUrl(cleanUrl) ||
+        NATIVE_IN_APP_VIDEO_EMBED_HOST_RE.test(displayDomain);
+
+      results.push({
+        title: title || displayDomain,
+        url: cleanUrl,
+        snippet: snippet || `Result on ${displayDomain}`,
+        displayDomain,
+        engine: 'duckduckgo',
+        engines: ['duckduckgo'],
+        isVideo: isVid,
+        thumbnail,
+      });
+    }
+
+    return results;
+  } catch {
+    return [];
+  }
+}

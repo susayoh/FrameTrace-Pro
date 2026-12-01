@@ -40,9 +40,16 @@ import {
   SearxngCategory,
 } from './searxngProvider';
 import {
-  enrichMissingThumbnails,
   extractCleanUrlHostname,
   extractRegistrableDomain,
+  isUntrustedMediaOrMalwareResult,
+  isWikimediaImageSpam,
+  UNTRUSTED_MEDIA_DOMAINS,
+  unwrapSearchRedirectUrl,
+  upgradeMediaThumbnailResolution,
+} from './searchUtils';
+import {
+  enrichMissingThumbnails,
   isGenericDirectoryOrCategoryPage,
   isGenericPlaceholderOrLoginWallThumbnail,
   isNoisySepiaOrPeerTubeResult,
@@ -51,7 +58,6 @@ import {
   normalizeUrlForEnricher,
   rankAndFilterResults,
   resolveExactPlatformNameFromHost,
-  unwrapSearchRedirectUrl,
 } from './resultEnricher';
 import {
   applySmartQueryBoost,
@@ -72,6 +78,11 @@ import {
   EXHAUSTED_FRESH_RESULTS_MESSAGE,
   executeDeepFanoutSearxngSearch,
 } from './deepFanout';
+import {
+  fetchZeroKeyDuckDuckGoFallback,
+  QaTelemetrySummary,
+  runQaFusionPipeline,
+} from './qaEngine';
 
 function normalizeUrlForDedup(rawUrl: string): string {
   return normalizeUrlForEnricher(rawUrl);
@@ -240,6 +251,7 @@ export interface DescriptionSerpApiStatusTelemetry {
   yandexSkippedInSearxngOnlyMode?: boolean;
   yandexSkipNote?: string;
   fallbackUsed?: boolean;
+  qaTelemetry?: QaTelemetrySummary;
   error?: string;
 }
 
@@ -256,6 +268,10 @@ export interface DescriptionSerpSearchResultItem {
   source?: string;
   engines?: string[];
   matchedEngines?: string[];
+  enginesMatched?: string[];
+  qaScore?: number;
+  qaVerified?: boolean;
+  consensusCount?: number;
   isVideo: boolean;
   thumbnail?: string;
   imageUrl?: string;
@@ -1328,6 +1344,7 @@ export function mergeAndDeduplicateDescriptionResults(
         normalizedUrl: normUrl,
         engines: initialEngines,
         matchedEngines: initialEngines,
+        consensusCount: Math.max(1, Number(sanitizedItem.consensusCount) || 1),
       });
       if (normTitle.length >= 4) {
         titleToKey.set(normTitle, dedupKey);
@@ -1347,6 +1364,8 @@ export function mergeAndDeduplicateDescriptionResults(
       );
       existing.engines = mergedEngines;
       existing.matchedEngines = mergedEngines;
+      existing.consensusCount =
+        (existing.consensusCount || 1) + Math.max(1, Number(sanitizedItem.consensusCount) || 1);
 
       // Compare image quality scores and keep whichever entry has the highest-resolution >=1080p/2048px image
       const existingBestImg = existing.imageUrl || existing.previewImageUrl || existing.thumbnail;
@@ -3011,6 +3030,57 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
     }
   }
 
+  // 100% Zero-Key Guest Mode: If no paid API keys caused results to be empty and SearXNG was unreachable or skipped,
+  // run zero-key DuckDuckGo HTML fallback so any guest can use FrameTrace out-of-the-box with zero keys.
+  if (rawCollected.length === 0 && !cleanSerpKey && !cleanSerperKey) {
+    const primaryFallbackQuery = queryPlan.queries[0] || params.description.trim();
+    const ddgFallbackItems = await fetchZeroKeyDuckDuckGoFallback({
+      query: primaryFallbackQuery,
+      isVideo: engineMode === 'google_videos' || engineMode === 'all',
+      safeSearchOff,
+      fetchImpl: params.fetchImpl,
+    });
+    if (ddgFallbackItems.length > 0) {
+      totalCallsMade += 1;
+      providersUsedSet.add('searxng');
+      matchedEnginesSet.add('duckduckgo');
+      if (!executedQueries.includes(primaryFallbackQuery)) {
+        executedQueries.push(primaryFallbackQuery);
+      }
+      for (let i = 0; i < ddgFallbackItems.length; i++) {
+        const ddg = ddgFallbackItems[i];
+        const cleanUrl = unwrapSearchRedirectUrl(ddg.url) || ddg.url;
+        const domain = computeResultDisplayDomain(cleanUrl, ddg.displayDomain);
+        const platform = resolveFriendlyPlatformName(cleanUrl);
+        const mappedEngine: 'google_videos' | 'google' = ddg.isVideo ? 'google_videos' : 'google';
+        if (mappedEngine === 'google_videos') googleVideosCount += 1;
+        else googleWebCount += 1;
+        rawCollected.push({
+          id: `ddg_zero_${i + 1}_${normalizeUrlForDedup(cleanUrl).slice(0, 32)}`,
+          position: i + 1,
+          title: ddg.title || domain,
+          url: cleanUrl,
+          normalizedUrl: normalizeUrlForDedup(cleanUrl),
+          domain,
+          platform,
+          engine: mappedEngine,
+          provider: 'searxng',
+          source: 'duckduckgo',
+          engines: ddg.engines,
+          matchedEngines: ddg.engines,
+          enginesMatched: ddg.engines,
+          isVideo: ddg.isVideo,
+          thumbnail: ddg.thumbnail,
+          imageUrl: ddg.thumbnail,
+          previewImageUrl: ddg.thumbnail,
+          snippet: ddg.snippet,
+          queryExecuted: primaryFallbackQuery,
+          searchRound,
+        });
+      }
+    }
+  }
+
   // Hard-filter any customBlockedDomains before scoring
   const blockedDomainList = normalizeDomainList(customBlockedDomains);
   const unblockedRawCollected =
@@ -3095,16 +3165,51 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
   }
 
   const preFilteredCount = rawCollected.length;
-  const mergedResults =
+  const preQaResults =
     rankedByEnricher.length > 0 ? rankedByEnricher : scoredOutcome.results;
+
+  // Run final results through Unified 4-Stage QA Fusion Pipeline (qaEngine.ts)
+  const qaFusionOutcome = runQaFusionPipeline(preQaResults, {
+    query: rawRankQuery || params.description,
+    category: resolvedCategory,
+    tab: enricherMode === 'video' ? 'videos' : 'all',
+    isVideoSearch: enricherMode === 'video',
+    customBlockedDomains: blockedDomainList,
+    customBoostDomains,
+  });
+  const mergedResults = qaFusionOutcome.items.map((item, idx) => ({
+    ...item,
+    position: idx + 1,
+  }));
+
   const totalIrrelevantFiltered = Math.max(
     scoredOutcome.irrelevantFilteredCount,
     preFilteredCount - mergedResults.length
   );
 
-  // Always run enrichMissingThumbnails (0ms YouTube/Dailymotion derivation + parallel OpenGraph fetch for up to 36 results)
+  // Always run upgradeMediaThumbnailResolution and enrichMissingThumbnails (limit 48) after QA filtering/sorting
+  // so the top 48 surviving results actually get high-res og:image / twitter:image thumbnails
   if (mergedResults.length > 0) {
-    await enrichMissingThumbnails(mergedResults, 36, {
+    for (const item of mergedResults) {
+      const preThumb = item.thumbnail || item.imageUrl || item.previewImageUrl;
+      if (preThumb) {
+        const preUpgraded =
+          upgradeMediaThumbnailResolution(preThumb, { preferPinterest736: true }) || preThumb;
+        item.thumbnail = preUpgraded;
+        if (item.imageUrl) {
+          item.imageUrl =
+            upgradeMediaThumbnailResolution(item.imageUrl, { preferPinterest736: true }) ||
+            item.imageUrl;
+        }
+        if (item.previewImageUrl) {
+          item.previewImageUrl =
+            upgradeMediaThumbnailResolution(item.previewImageUrl, { preferPinterest736: true }) ||
+            item.previewImageUrl;
+        }
+      }
+    }
+
+    await enrichMissingThumbnails(mergedResults, 48, {
       fetchImpl: params.fetchImpl,
       timeoutMs: 2500,
     });
@@ -3112,34 +3217,35 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
     for (const item of mergedResults) {
       const currentThumb = item.thumbnail || item.imageUrl || item.previewImageUrl;
       if (currentThumb) {
+        const mediaUpgraded =
+          upgradeMediaThumbnailResolution(currentThumb, { preferPinterest736: true }) ||
+          currentThumb;
         const scaled =
           upgradeResultImageToHighRes({
             link: item.url,
-            primaryImage: currentThumb,
+            primaryImage: mediaUpgraded,
             targetWidth: 2048,
             quality: 'high',
-          }) || currentThumb;
+          }) || mediaUpgraded;
         item.thumbnail = scaled;
-        if (!item.imageUrl) item.imageUrl = scaled;
-        if (!item.previewImageUrl) item.previewImageUrl = scaled;
-        item.proxyImageUrl =
-          item.proxyImageUrl ||
-          buildHighResProxyImageUrl({
-            imageUrl: scaled,
-            sourceUrl: item.url,
-            width: 2048,
-            quality: 'high',
-          });
+        item.imageUrl = scaled;
+        item.previewImageUrl = scaled;
+        item.proxyImageUrl = buildHighResProxyImageUrl({
+          imageUrl: scaled,
+          sourceUrl: item.url,
+          width: 2048,
+          quality: 'high',
+        });
         item.thumbnailQuality = classifyThumbnailQualityTier(scaled);
       }
     }
   }
 
-  // Enrich top 36 results whose SERP thumbnail is a tiny 116x65 encrypted-tbn / data: thumbnail
+  // Enrich top 48 results whose SERP thumbnail is a tiny 116x65 encrypted-tbn / data: thumbnail
   // with full-resolution >=1080p og:image / twitter:image / oEmbed HD preview images
   if (!params.fetchImpl && mergedResults.length > 0) {
     await Promise.all(
-      mergedResults.slice(0, 36).map(async (item) => {
+      mergedResults.slice(0, 48).map(async (item) => {
         const currentBest = item.imageUrl || item.previewImageUrl || item.thumbnail;
         if (isLowResSerpThumbnail(currentBest)) {
           const hdImg = await resolveHighResPreviewImageFromSourcePage(
@@ -3147,22 +3253,25 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
             currentBest
           );
           if (hdImg) {
-            const scaledHd = upgradeResultImageToHighRes({
-              link: item.url,
-              primaryImage: hdImg,
-              targetWidth: 2048,
-              quality: 'high',
-            });
-            item.thumbnail = scaledHd || hdImg;
-            item.imageUrl = scaledHd || hdImg;
-            item.previewImageUrl = scaledHd || hdImg;
+            const mediaUpgraded =
+              upgradeMediaThumbnailResolution(hdImg, { preferPinterest736: true }) || hdImg;
+            const scaledHd =
+              upgradeResultImageToHighRes({
+                link: item.url,
+                primaryImage: mediaUpgraded,
+                targetWidth: 2048,
+                quality: 'high',
+              }) || mediaUpgraded;
+            item.thumbnail = scaledHd;
+            item.imageUrl = scaledHd;
+            item.previewImageUrl = scaledHd;
             item.proxyImageUrl = buildHighResProxyImageUrl({
-              imageUrl: scaledHd || hdImg,
+              imageUrl: scaledHd,
               sourceUrl: item.url,
               width: 2048,
               quality: 'high',
             });
-            item.thumbnailQuality = classifyThumbnailQualityTier(scaledHd || hdImg);
+            item.thumbnailQuality = classifyThumbnailQualityTier(scaledHd);
           }
         }
       })
@@ -3176,7 +3285,7 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
         ? 'serper'
         : providerMode === 'serpapi'
           ? 'serpapi'
-          : cleanSearxngUrl
+          : cleanSearxngUrl || (!cleanSerperKey && !cleanSerpKey)
             ? 'searxng'
             : cleanSerperKey
               ? 'serper'
@@ -3198,18 +3307,19 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
     !providersUsedSet.has('serpapi');
 
   const freshResultsCount = exhaustedFreshResults ? 0 : mergedResults.length;
+  const zeroKeyGuestActive = !cleanSerpKey && !cleanSerperKey;
 
   const serpapiStatus: DescriptionSerpApiStatusTelemetry = {
-    configured: Boolean(cleanSearxngUrl || cleanSerpKey || cleanSerperKey),
+    configured: Boolean(cleanSearxngUrl || cleanSerpKey || cleanSerperKey || zeroKeyGuestActive),
     serperConfigured: Boolean(cleanSerperKey),
-    searxngConfigured: Boolean(cleanSearxngUrl),
+    searxngConfigured: Boolean(cleanSearxngUrl || zeroKeyGuestActive),
     ...(cleanSearxngUrl ? { searxngUrl: cleanSearxngUrl } : {}),
     called: totalCallsMade > 0,
     providerMode,
     providerUsed,
     matchedEngines: Array.from(matchedEnginesSet),
     zeroCreditUsed,
-    ...(searxngErrors.length > 0 ? { searxngError: searxngErrors[0] } : {}),
+    ...(searxngErrors.length > 0 && mergedResults.length === 0 ? { searxngError: searxngErrors[0] } : {}),
     engine: engineMode,
     enginesExecuted: enginesToRun,
     callsMade: totalCallsMade,
@@ -3246,7 +3356,8 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
     ...(yandexSkippedInSearxngOnlyMode ? { yandexSkippedInSearxngOnlyMode: true } : {}),
     ...(yandexSkipNote ? { yandexSkipNote } : {}),
     ...(anyFallbackUsed ? { fallbackUsed: true } : {}),
-    ...(errors.length > 0 ? { error: errors[0] } : {}),
+    qaTelemetry: qaFusionOutcome.qaTelemetry,
+    ...(errors.length > 0 && mergedResults.length === 0 ? { error: errors[0] } : {}),
   };
 
   // Build compatibility candidateEntities, report, and matches directly from the real search results (never overwriting with Wikipedia bios)

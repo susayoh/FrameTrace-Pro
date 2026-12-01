@@ -1,5 +1,16 @@
 import { extractDomain } from '../../src/utils/frameMath';
 import {
+  extractCleanUrlHostname,
+  extractRegistrableDomain,
+  isUntrustedMediaOrMalwareResult,
+  isUntrustedUrl,
+  isWikimediaAudioOrTextNoise,
+  isWikimediaImageSpam,
+  UNTRUSTED_MEDIA_DOMAINS,
+  unwrapSearchRedirectUrl,
+  upgradeMediaThumbnailResolution,
+} from './searchUtils';
+import {
   CustomBoostDomainsMap,
   detectSearchIntentHeuristics,
   extractNormalizedHostname,
@@ -16,6 +27,18 @@ import {
   UNFILTERED_PENALIZED_SPORTS_AND_NEWS_DOMAINS,
   urlMatchesDomainList,
 } from './intentRouter';
+
+export {
+  extractCleanUrlHostname,
+  extractRegistrableDomain,
+  isUntrustedMediaOrMalwareResult,
+  isUntrustedUrl,
+  isWikimediaAudioOrTextNoise,
+  isWikimediaImageSpam,
+  UNTRUSTED_MEDIA_DOMAINS,
+  unwrapSearchRedirectUrl,
+  upgradeMediaThumbnailResolution,
+};
 
 export type ResultEnricherSearchMode =
   | 'video'
@@ -253,211 +276,6 @@ export function extractDailymotionIdFromUrl(rawUrl?: string | null): string | nu
   return match[1].split('_')[0] || null;
 }
 
-const SECOND_LEVEL_CCTLD_SUFFIXES = new Set([
-  'co.uk',
-  'org.uk',
-  'ac.uk',
-  'gov.uk',
-  'co.jp',
-  'or.jp',
-  'ne.jp',
-  'ac.jp',
-  'com.au',
-  'net.au',
-  'org.au',
-  'edu.au',
-  'com.br',
-  'co.kr',
-  'co.nz',
-  'co.za',
-  'co.in',
-  'com.mx',
-  'com.tw',
-  'com.hk',
-  'com.sg',
-  'com.tr',
-  'com.ar',
-  'co.il',
-  'com.pl',
-  'com.ua',
-  'com.my',
-  'com.ph',
-  'co.id',
-  'co.th',
-]);
-
-function unwrapSingleSearchRedirectHop(trimmed: string): string {
-  if (!trimmed) return '';
-
-  try {
-    const parsed = new URL(trimmed.startsWith('http') ? trimmed : `https://${trimmed}`);
-    const host = parsed.hostname.toLowerCase().replace(/^(www\d*|m|mobile)\./, '');
-    const pathLower = parsed.pathname.toLowerCase().replace(/\/+$/, '') || '/';
-
-    // 1. Bing click-tracking redirect: bing.com/ck/a?...&u=a1aHR0cHM6Ly9... or bing.com/aclick?...&u=...
-    if (
-      (host === 'bing.com' || host.endsWith('.bing.com')) &&
-      (pathLower.startsWith('/ck/a') ||
-        pathLower.startsWith('/aclick') ||
-        parsed.searchParams.has('u'))
-    ) {
-      const rawU = (parsed.searchParams.get('u') || '').trim();
-      if (rawU) {
-        const maybeDecodedU = /^https?%3A%2F%2F/i.test(rawU)
-          ? decodeURIComponent(rawU).trim()
-          : rawU;
-        if (/^https?:\/\//i.test(maybeDecodedU)) {
-          return maybeDecodedU;
-        }
-        const strippedPrefix = maybeDecodedU.startsWith('a1')
-          ? maybeDecodedU.slice(2)
-          : /^a[0-9a-z](?=aHR0c)/i.test(maybeDecodedU)
-            ? maybeDecodedU.slice(2)
-            : maybeDecodedU;
-        const stdBase64 = strippedPrefix.replace(/-/g, '+').replace(/_/g, '/');
-        const padded = stdBase64.padEnd(
-          stdBase64.length + ((4 - (stdBase64.length % 4)) % 4),
-          '='
-        );
-        const decoded = Buffer.from(padded, 'base64').toString('utf8').trim();
-        const finalDecoded = /^https?%3A%2F%2F/i.test(decoded)
-          ? decodeURIComponent(decoded).trim()
-          : decoded;
-        if (/^https?:\/\//i.test(finalDecoded)) {
-          return finalDecoded;
-        }
-      }
-    }
-
-    // 2. Google search redirect: google.com/url?q=... or &url=... (including country-code Google domains)
-    const isGoogleHost =
-      host === 'google.com' ||
-      host.endsWith('.google.com') ||
-      /^(?:[a-z0-9-]+\.)?google\.[a-z]{2,3}(?:\.[a-z]{2})?$/i.test(host);
-    if (
-      isGoogleHost &&
-      (pathLower === '/url' || pathLower === '/imgres' || pathLower === '/goto')
-    ) {
-      const rawTarget = (
-        parsed.searchParams.get('q') ||
-        parsed.searchParams.get('url') ||
-        parsed.searchParams.get('imgrefurl') ||
-        ''
-      ).trim();
-      const decodedTarget = /^https?%3A%2F%2F/i.test(rawTarget)
-        ? decodeURIComponent(rawTarget).trim()
-        : rawTarget;
-      if (/^https?:\/\//i.test(decodedTarget)) {
-        return decodedTarget;
-      }
-    }
-
-    // 3. DuckDuckGo redirect: duckduckgo.com/l/?uddg=...
-    if (
-      (host === 'duckduckgo.com' || host.endsWith('.duckduckgo.com')) &&
-      parsed.searchParams.has('uddg')
-    ) {
-      const rawUddg = (parsed.searchParams.get('uddg') || '').trim();
-      const target = /^https?%3A%2F%2F/i.test(rawUddg)
-        ? decodeURIComponent(rawUddg).trim()
-        : rawUddg;
-      if (/^https?:\/\//i.test(target)) {
-        return target;
-      }
-    }
-
-    // 4. Yahoo redirect: r.search.yahoo.com/.../RU=https%3A%2F%2F.../RK=...
-    if (host.endsWith('.yahoo.com') && /\/RU=([^/]+)\//i.test(parsed.pathname)) {
-      const ruMatch = parsed.pathname.match(/\/RU=([^/]+)\//i);
-      if (ruMatch?.[1]) {
-        const decodedRu = decodeURIComponent(ruMatch[1]).trim();
-        if (/^https?:\/\//i.test(decodedRu)) {
-          return decodedRu;
-        }
-      }
-    }
-  } catch {
-    if (/bing\.com\/(?:ck\/a|aclick)/i.test(trimmed)) {
-      const uMatch = trimmed.match(/[?&]u=([^&#\s]+)/i);
-      if (uMatch?.[1]) {
-        try {
-          const rawParam = decodeURIComponent(uMatch[1]).trim();
-          if (/^https?:\/\//i.test(rawParam)) return rawParam;
-          const stripped = rawParam.startsWith('a1')
-            ? rawParam.slice(2)
-            : /^a[0-9a-z](?=aHR0c)/i.test(rawParam)
-              ? rawParam.slice(2)
-              : rawParam;
-          const stdBase64 = stripped.replace(/-/g, '+').replace(/_/g, '/');
-          const padded = stdBase64.padEnd(
-            stdBase64.length + ((4 - (stdBase64.length % 4)) % 4),
-            '='
-          );
-          const decoded = Buffer.from(padded, 'base64').toString('utf8').trim();
-          if (/^https?:\/\//i.test(decoded)) return decoded;
-        } catch {
-          // ignore
-        }
-      }
-    }
-    if (/google\.[a-z.]+\/url\?/i.test(trimmed)) {
-      const qMatch = trimmed.match(/[?&](?:q|url)=([^&#\s]+)/i);
-      if (qMatch?.[1]) {
-        try {
-          const decoded = decodeURIComponent(qMatch[1]).trim();
-          if (/^https?:\/\//i.test(decoded)) return decoded;
-        } catch {
-          // ignore
-        }
-      }
-    }
-  }
-
-  return trimmed;
-}
-
-/**
- * Unwraps Bing click-tracking redirect URLs (`bing.com/ck/a?...&u=...` or `bing.com/aclick?...&u=...`)
- * AND Google redirect links (`google.com/url?q=...` or `&url=...`), plus DuckDuckGo / Yahoo redirects,
- * into the true destination URL before storing `result.url`.
- */
-export function unwrapSearchRedirectUrl(rawUrl?: string | null): string {
-  let current = String(rawUrl || '').trim();
-  if (!current) return '';
-
-  for (let hop = 0; hop < 3; hop++) {
-    const next = unwrapSingleSearchRedirectHop(current);
-    if (!next || next === current) break;
-    current = next;
-  }
-
-  return current;
-}
-
-/**
- * Extracts a clean hostname from a URL string using `new URL(url).hostname.replace(/^www\./, '')`.
- */
-export function extractCleanUrlHostname(urlOrDomain?: string | null): string {
-  const unwrapped = unwrapSearchRedirectUrl(urlOrDomain);
-  if (!unwrapped) return '';
-  try {
-    const withProto = /^[a-z][a-z0-9+.-]*:\/\//i.test(unwrapped)
-      ? unwrapped
-      : `https://${unwrapped}`;
-    return new URL(withProto).hostname
-      .toLowerCase()
-      .replace(/^\.+|\.+$/g, '')
-      .replace(/^www\./, '');
-  } catch {
-    return unwrapped
-      .replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
-      .split(/[/?#:]/)[0]
-      .toLowerCase()
-      .replace(/^\.+|\.+$/g, '')
-      .replace(/^www\./, '');
-  }
-}
-
 /**
  * Strictly checks whether a URL or hostname belongs to YouTube
  * (`hostname === 'youtube.com' || hostname.endsWith('.youtube.com') || hostname === 'youtu.be'`).
@@ -471,86 +289,6 @@ export function isStrictYouTubeUrl(urlOrDomain?: string | null): boolean {
     hostname.endsWith('.youtube.com') ||
     hostname === 'youtu.be'
   );
-}
-
-const INVALID_BARE_DOMAIN_OR_REDIRECT_ROOTS = new Set([
-  'go',
-  'www',
-  'www1',
-  'www2',
-  'www3',
-  'm',
-  'mobile',
-  'amp',
-  'http',
-  'https',
-  'com',
-  'org',
-  'net',
-  'web',
-]);
-
-/**
- * Extracts the registrable root domain (`displayDomain`) from a URL or hostname
- * (e.g., `eporner.com`, `spankbang.com`, `tiktok.com`, `themoviedb.org`, `go.spankbang.com` -> `spankbang.com`,
- * `www.dmm.co.jp` -> `dmm.co.jp`), and NEVER returns `"go"` or a tracking redirect wrapper.
- */
-export function extractRegistrableDomain(
-  urlOrDomain?: string | null,
-  fallbackUrlOrDomain?: string | null
-): string {
-  const tryExtractFromSingle = (candidate?: string | null): string => {
-    const raw = unwrapSearchRedirectUrl(candidate);
-    if (!raw || /\s/.test(raw)) return '';
-
-    let host = extractCleanUrlHostname(raw);
-    if (!host) return '';
-    if (host === 'localhost' || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
-      return host;
-    }
-
-    // Strip leading tracking/redirect subdomain prefixes like `go.`, `www2.`, `m.`, `mobile.`, `amp.`
-    host = host.replace(/^(?:(?:www\d*|m|mobile|amp|go)\.)+/i, '');
-
-    const parts = host.split('.').filter(Boolean);
-    if (parts.length < 2) {
-      return '';
-    }
-
-    if (parts.length === 2) {
-      if (INVALID_BARE_DOMAIN_OR_REDIRECT_ROOTS.has(parts[0])) {
-        return '';
-      }
-      return `${parts[0]}.${parts[1]}`;
-    }
-
-    const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
-    if (SECOND_LEVEL_CCTLD_SUFFIXES.has(lastTwo) && parts.length >= 3) {
-      const rootLabel = parts[parts.length - 3];
-      if (INVALID_BARE_DOMAIN_OR_REDIRECT_ROOTS.has(rootLabel)) {
-        return '';
-      }
-      return `${rootLabel}.${lastTwo}`;
-    }
-
-    if (INVALID_BARE_DOMAIN_OR_REDIRECT_ROOTS.has(parts[parts.length - 2])) {
-      return '';
-    }
-
-    return lastTwo;
-  };
-
-  const primary = tryExtractFromSingle(urlOrDomain);
-  const fallback = tryExtractFromSingle(fallbackUrlOrDomain);
-
-  const isRedirectWrapperDomain = (d: string) =>
-    d === 'bing.com' || d === 'google.com' || d === 'duckduckgo.com';
-
-  if (isRedirectWrapperDomain(primary) && fallback && !isRedirectWrapperDomain(fallback)) {
-    return fallback;
-  }
-
-  return primary || fallback || '';
 }
 
 /**

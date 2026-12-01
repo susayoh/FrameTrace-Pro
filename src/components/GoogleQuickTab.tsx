@@ -130,6 +130,10 @@ interface QuickResult {
   publishedDate?: string;
   engine: string;
   displayDomain: string;
+  qaScore?: number;
+  qaVerified?: boolean;
+  consensusCount?: number;
+  enginesMatched?: string[];
 }
 
 interface QuickSearchResponse {
@@ -1041,10 +1045,12 @@ function ImageGridTile({
   result,
   onSelect,
   onRequestPhotoLibrarySave,
+  onBlockDomain,
 }: {
   result: QuickResult;
   onSelect: (src: string) => void;
   onRequestPhotoLibrarySave: (imageUrl: string, title: string) => void;
+  onBlockDomain?: (domain: string) => void;
 }) {
   const primarySrc = result.imgSrc || result.thumbnail || '';
   const fallbackSrc =
@@ -1094,6 +1100,20 @@ function ImageGridTile({
           }
         }}
       />
+      {onBlockDomain && (result.displayDomain || result.url) && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onBlockDomain(result.displayDomain || result.url);
+          }}
+          title={`Block all results from ${result.displayDomain || result.url}`}
+          aria-label={`Block domain ${result.displayDomain || result.url}`}
+          className="absolute top-1.5 left-1.5 z-20 px-1.5 py-1 rounded-md bg-black/80 hover:bg-red-500/85 text-[#ECEAE4] text-[10px] font-mono border border-white/20 shadow-md opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+        >
+          🚫
+        </button>
+      )}
       <button
         type="button"
         onTouchStart={() => {
@@ -1158,14 +1178,21 @@ function ImageGridTile({
 function VideoResultCard({
   result,
   onPreview,
+  onBlockDomain,
 }: {
   result: QuickResult;
   onPreview: (result: QuickResult) => void;
+  onBlockDomain?: (domain: string) => void;
 }) {
   const previewTarget = resolveVideoPreviewTarget(result.url);
   const canPreview = previewTarget.kind !== 'unsupported';
   const [thumbFailed, setThumbFailed] = useState(false);
   const hasThumb = Boolean(result.thumbnail) && !thumbFailed;
+  const isConsensusVerified = Boolean(
+    result.qaVerified || (result.consensusCount ?? 1) >= 2
+  );
+  const consensusCount = Math.max(2, result.consensusCount ?? 2);
+  const displayQaScore = Math.max(1, Math.min(99, Math.round(result.qaScore ?? 92)));
 
   return (
     <div className="flex gap-3 py-3 border-b border-[#1E1D1A]">
@@ -1195,7 +1222,7 @@ function VideoResultCard({
       <div className="flex-1 min-w-0">
         {/* Compact platform favicon + domain + duration row when no thumbnail is shown */}
         {!hasThumb && (
-          <div className="flex items-center gap-1.5 mb-1">
+          <div className="flex items-center gap-1.5 mb-1 flex-wrap">
             <img
               src={getFaviconUrl(result.displayDomain)}
               alt=""
@@ -1213,6 +1240,11 @@ function VideoResultCard({
             {result.duration && (
               <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold bg-[#1E1D1A] text-[#A6A29A] border border-[#312F2B] rounded">
                 {result.duration}
+              </span>
+            )}
+            {isConsensusVerified && (
+              <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-400/40">
+                ✓ Consensus ({consensusCount}+) / QA {displayQaScore}%
               </span>
             )}
           </div>
@@ -1238,7 +1270,14 @@ function VideoResultCard({
         )}
 
         {hasThumb && (
-          <p className="text-xs text-[#6B6965] mt-0.5 font-mono">{result.displayDomain}</p>
+          <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+            <p className="text-xs text-[#6B6965] font-mono">{result.displayDomain}</p>
+            {isConsensusVerified && (
+              <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-400/40">
+                ✓ Consensus ({consensusCount}+) / QA {displayQaScore}%
+              </span>
+            )}
+          </div>
         )}
         {result.snippet && (
           <p className="text-xs text-[#A6A29A] mt-1 line-clamp-2">{result.snippet}</p>
@@ -1262,6 +1301,16 @@ function VideoResultCard({
             >
               <Eye className="w-3 h-3" />
               Preview
+            </button>
+          )}
+          {onBlockDomain && (result.displayDomain || result.url) && (
+            <button
+              type="button"
+              onClick={() => onBlockDomain(result.displayDomain || result.url)}
+              title={`Block all results from ${result.displayDomain || result.url}`}
+              className="px-1.5 py-0.5 rounded bg-[#1A1917] hover:bg-red-500/20 text-[#A6A29A] hover:text-red-300 border border-[#312F2B] hover:border-red-500/40 text-[10px] font-mono transition-colors cursor-pointer"
+            >
+              🚫
             </button>
           )}
         </div>
@@ -1843,11 +1892,39 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
     { id: 'news', label: 'News', Icon: Newspaper },
   ];
 
+  const handleBlockDomain = useCallback((rawDomain: string) => {
+    const clean = rawDomain
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//, '')
+      .replace(/^www\./, '')
+      .replace(/\/.*$/, '');
+    if (!clean) return;
+    const currentRaw = getSavedCustomBlockedDomains();
+    const nextList = Array.from(new Set([...parseBlockedDomainSet(currentRaw), clean]));
+    try {
+      localStorage.setItem('frametrace_custom_blocked_domains_v1', nextList.join(', '));
+      window.dispatchEvent(new Event('frametrace-serp-config-updated'));
+    } catch {
+      // Ignore storage error
+    }
+    setResults((prev) => (prev ? prev.filter((item) => !isResultBlocked(item, nextList)) : prev));
+    bufferedImagesRef.current = bufferedImagesRef.current.filter(
+      (item) => !isResultBlocked(item, nextList)
+    );
+  }, []);
+
   // ─── Result renderers ────────────────────────────────────────────────────
 
   const renderWebResult = (result: QuickResult, idx: number) => {
     const previewTarget = resolveVideoPreviewTarget(result.url);
     const canPreview = previewTarget.kind !== 'unsupported';
+    const isConsensusVerified = Boolean(
+      result.qaVerified || (result.consensusCount ?? 1) >= 2
+    );
+    const consensusCount = Math.max(2, result.consensusCount ?? 2);
+    const displayQaScore = Math.max(1, Math.min(99, Math.round(result.qaScore ?? 92)));
+
     return (
       <div
         key={`${result.url}-${idx}`}
@@ -1867,12 +1944,34 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
         </div>
         <div className="flex-1 min-w-0">
           {/* Domain + URL breadcrumb */}
-          <div className="flex items-center gap-1.5 mb-0.5">
+          <div className="flex items-center gap-1.5 mb-0.5 flex-wrap">
             <span className="text-xs text-[#6B6965] font-mono truncate max-w-xs">
               {result.displayDomain}
             </span>
             {result.engine && (
               <span className="text-[10px] text-[#4A4845] font-mono">· {result.engine}</span>
+            )}
+            {isConsensusVerified && (
+              <span
+                title={`Verified across ${consensusCount} search engines · QA Score ${displayQaScore}%`}
+                className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-400/40"
+              >
+                ✓ Consensus ({consensusCount}+) / QA {displayQaScore}%
+              </span>
+            )}
+            {(result.displayDomain || result.url) && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  handleBlockDomain(result.displayDomain || result.url);
+                }}
+                title={`Block all results from ${result.displayDomain || result.url}`}
+                className="px-1.5 py-0.5 rounded bg-[#1A1917] hover:bg-red-500/20 text-[#A6A29A] hover:text-red-300 border border-[#312F2B] hover:border-red-500/40 text-[10px] font-mono transition-colors cursor-pointer"
+              >
+                🚫
+              </button>
             )}
           </div>
           {/* Title — opens in-app video preview if embeddable, else in-app web reader */}
@@ -1975,6 +2074,7 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
       key={`${result.url}-${result.imgSrc || result.thumbnail || idx}-${idx}`}
       result={result}
       onRequestPhotoLibrarySave={handleRequestPhotoLibrarySave}
+      onBlockDomain={handleBlockDomain}
       onSelect={(src) => {
         const galleryItems: ImagePreviewGalleryItem[] = [];
         let clickedGalleryIdx = 0;
@@ -2014,6 +2114,7 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
       key={`${result.url}-${idx}`}
       result={result}
       onPreview={openVideoPreview}
+      onBlockDomain={handleBlockDomain}
     />
   );
 

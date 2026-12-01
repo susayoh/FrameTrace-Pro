@@ -4,8 +4,19 @@
  * No Gemini AI synthesis — purely SearXNG JSON, ~1-2s, 0 credits.
  */
 
-import { unwrapSearchRedirectUrl, extractRegistrableDomain } from './resultEnricher';
 import {
+  extractCleanUrlHostname,
+  extractRegistrableDomain,
+  isUntrustedMediaOrMalwareResult,
+  isUntrustedUrl,
+  isWikimediaAudioOrTextNoise,
+  isWikimediaImageSpam,
+  UNTRUSTED_MEDIA_DOMAINS,
+  unwrapSearchRedirectUrl,
+  upgradeMediaThumbnailResolution,
+} from './searchUtils';
+import {
+  CustomBoostDomainsMap,
   detectSearchIntent,
   getSearchProfile,
   isValidSearchCategory,
@@ -14,6 +25,24 @@ import {
   SearchProfile,
   urlMatchesDomainList,
 } from './intentRouter';
+import {
+  fetchZeroKeyDuckDuckGoFallback,
+  isBlockedByQaThreatShield,
+  QaTelemetrySummary,
+  runQaFusionPipeline,
+} from './qaEngine';
+
+export {
+  extractCleanUrlHostname,
+  extractRegistrableDomain,
+  isUntrustedMediaOrMalwareResult,
+  isUntrustedUrl,
+  isWikimediaAudioOrTextNoise,
+  isWikimediaImageSpam,
+  UNTRUSTED_MEDIA_DOMAINS,
+  unwrapSearchRedirectUrl,
+  upgradeMediaThumbnailResolution,
+};
 
 // ─── Public types ────────────────────────────────────────────────────────────
 
@@ -32,6 +61,8 @@ export interface QuickSearchOptions {
   category?: string;
   /** Comma/newline-separated or array of blocked domains from user settings */
   customBlockedDomains?: string[] | string;
+  /** Custom boosted domains per category or flat list */
+  customBoostDomains?: CustomBoostDomainsMap | string[] | string;
 }
 
 export interface QuickSearchResultItem {
@@ -45,6 +76,11 @@ export interface QuickSearchResultItem {
   duration?: string;
   publishedDate?: string;
   engine: string;
+  engines?: string[];
+  enginesMatched?: string[];
+  qaScore?: number;
+  qaVerified?: boolean;
+  consensusCount?: number;
   /** clean display domain, e.g. "bbc.com" */
   displayDomain: string;
 }
@@ -56,6 +92,7 @@ export interface QuickSearchOutcome {
   pageno: number;
   unresponsiveEngines: string[];
   nextCursor?: string;
+  qaTelemetry?: QaTelemetrySummary;
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -112,82 +149,6 @@ function deriveVideoThumbnail(url: string, currentThumbnail?: string): string | 
   return currentThumbnail;
 }
 
-export function upgradeMediaThumbnailResolution(
-  url?: string,
-  options: { preferPinterest736?: boolean } = {}
-): string | undefined {
-  if (!url) return undefined;
-  let u = url;
-  // 1. Pinterest direct CDN: upgrade to /originals/ master (or /736x/ fallback)
-  if (u.includes('pinimg.com')) {
-    const targetSegment = options.preferPinterest736 ? '/736x/' : '/originals/';
-    u = u.replace(/\/(?:236x|736x|150x150|150x|170x|60x60|75x75_RS)\//g, targetSegment);
-  }
-  // 2. Bing Video & Image Thumbnail CDN: strip downscaling w= and h= query clamps
-  if (u.includes('bing.net') || u.includes('bing.com')) {
-    try {
-      const parsed = new URL(u);
-      parsed.searchParams.delete('w');
-      parsed.searchParams.delete('h');
-      u = parsed.toString();
-    } catch {
-      u = u.replace(/([?&])(?:w|h)=\d+&?/g, '$1').replace(/[?&]$/, '');
-    }
-  }
-  // 3. Google Encrypted / User Content thumbnails: upgrade to unconstrained master (=s0)
-  if (u.includes('googleusercontent.com') || u.includes('gstatic.com') || u.includes('ggpht.com')) {
-    u = u
-      .replace(/=w\d+-h\d+(?:-[a-z0-9-]+)*/gi, '=s0')
-      .replace(/=s\d+(?:-[a-z0-9-]+)*/gi, '=s0');
-    try {
-      const parsed = new URL(u);
-      parsed.searchParams.delete('w');
-      parsed.searchParams.delete('h');
-      parsed.searchParams.delete('s');
-      u = parsed.toString();
-    } catch {
-      // keep string replacement result
-    }
-  }
-  // 4. Twitter / X: upgrade to uncompressed master (name=orig)
-  if (u.includes('twimg.com') && u.includes('name=')) {
-    u = u.replace(/name=[a-z0-9_]+/i, 'name=orig');
-  }
-  return u;
-}
-
-const UNTRUSTED_MEDIA_DOMAINS = new Set([
-  'perfektdamen.co',
-  'static.perfektdamen.co',
-]);
-
-const SUSPICIOUS_AD_NETWORK_RE =
-  /\b(?:perfektdamen\.co|popads\.net|popcash\.net|propellerads|exoclick|juicyads|trafficjunky|clickadu|hilltopads|adsterra|adnxs\.com|taboola\.com|outbrain\.com|mgid\.com|revcontent\.com|doubleclick\.net|googlesyndication\.com|adservice\.google)\b/i;
-
-function isUntrustedUrl(rawUrl?: string): boolean {
-  if (!rawUrl) return false;
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return false;
-  if (SUSPICIOUS_AD_NETWORK_RE.test(trimmed)) return true;
-  try {
-    const host = new URL(trimmed).hostname.toLowerCase().replace(/^www\./, '');
-    for (const bad of UNTRUSTED_MEDIA_DOMAINS) {
-      if (host === bad || host.endsWith(`.${bad}`)) return true;
-    }
-  } catch {
-    // ignore unparseable URL
-  }
-  return false;
-}
-
-function isUntrustedMediaOrMalwareResult(
-  url?: string,
-  imgSrc?: string,
-  thumbnail?: string
-): boolean {
-  return isUntrustedUrl(url) || isUntrustedUrl(imgSrc) || isUntrustedUrl(thumbnail);
-}
-
 function normalizeResult(raw: Record<string, unknown>): QuickSearchResultItem | null {
   const rawUrl = String(raw.url || raw.link || '');
   const url = unwrapSearchRedirectUrl(rawUrl) || rawUrl;
@@ -209,13 +170,14 @@ function normalizeResult(raw: Record<string, unknown>): QuickSearchResultItem | 
     preferPinterest736: true,
   });
 
-  // Engine: use first item of engines array, or engine string
-  const engine =
-    Array.isArray(raw.engines) && raw.engines.length > 0
-      ? String(raw.engines[0])
-      : typeof raw.engine === 'string'
-      ? raw.engine
-      : 'searxng';
+  // Preserve full engines list from SearXNG for multi-engine consensus tracking
+  const enginesList = Array.isArray(raw.engines)
+    ? raw.engines.map((e) => String(e || '').trim()).filter(Boolean)
+    : typeof raw.engine === 'string' && raw.engine.trim()
+    ? [raw.engine.trim()]
+    : ['searxng'];
+
+  const engine = enginesList[0] || 'searxng';
 
   const snippet =
     typeof raw.content === 'string'
@@ -241,42 +203,10 @@ function normalizeResult(raw: Record<string, unknown>): QuickSearchResultItem | 
         ? raw.publishedDate
         : undefined,
     engine,
+    engines: enginesList,
+    enginesMatched: enginesList,
     displayDomain,
   };
-}
-
-const PLAYABLE_VIDEO_EXT_RE = /\.(?:mp4|webm|mov|m4v|ogv)(?:$|\?|#)/i;
-const WIKIMEDIA_HOST_RE = /(?:^|\.)(?:wikimedia|wikipedia)\.org$/i;
-
-function isWikimediaAudioOrTextNoise(item: QuickSearchResultItem): boolean {
-  let host = item.displayDomain;
-  try {
-    host = new URL(item.url).hostname;
-  } catch {
-    // fallback to displayDomain
-  }
-  if (!WIKIMEDIA_HOST_RE.test(host) && !WIKIMEDIA_HOST_RE.test(item.displayDomain)) {
-    return false;
-  }
-  return !PLAYABLE_VIDEO_EXT_RE.test(item.url);
-}
-
-function isWikimediaImageSpam(item: QuickSearchResultItem, query: string): boolean {
-  if (/\bwiki/i.test(query)) return false;
-  const candidates = [item.displayDomain, item.url, item.imgSrc, item.thumbnail];
-  for (const candidate of candidates) {
-    if (!candidate) continue;
-    let host = candidate;
-    if (/^https?:\/\//i.test(candidate)) {
-      try {
-        host = new URL(candidate).hostname;
-      } catch {
-        host = candidate;
-      }
-    }
-    if (WIKIMEDIA_HOST_RE.test(host)) return true;
-  }
-  return false;
 }
 
 const GENERIC_IMAGE_SLUGS = new Set([
@@ -787,14 +717,22 @@ export async function runQuickSearch(
     // Execute 1 clean SearXNG query per call (at SearXNG pageno=1 so `brave.images` and `pinterest`
     // both run without triggering Brave's concurrent-request rate limiter).
     const activeVariant = buildImageQueryVariant(query, intent.resolvedCategory, pageno);
-    let searxng = await querySearxngCategory({
-      query: activeVariant,
-      baseQueryForMatch: query,
-      tab: 'images',
-      pageno: 1,
-      safeSearchOff: effectiveSafeSearchOff,
-      searxngUrl: opts.searxngUrl,
-    });
+    let searxng: { results: QuickSearchResultItem[]; unresponsiveEngines: string[] } = {
+      results: [],
+      unresponsiveEngines: [],
+    };
+    try {
+      searxng = await querySearxngCategory({
+        query: activeVariant,
+        baseQueryForMatch: query,
+        tab: 'images',
+        pageno: 1,
+        safeSearchOff: effectiveSafeSearchOff,
+        searxngUrl: opts.searxngUrl,
+      });
+    } catch {
+      // Fall through to backup variant
+    }
 
     let combinedResults = [...searxng.results];
 
@@ -818,8 +756,33 @@ export async function runQuickSearch(
       }
     }
 
-    const merged = deduplicateResults(combinedResults, true);
-    const ranked = applyIntentProfileAndBlocklist(merged, profile, blockedDomains);
+    // Apply Stage 1 Threat Shield + customBlockedDomains filtering to images
+    const rawImageCount = combinedResults.length;
+    const shieldFiltered = combinedResults.filter(
+      (item) => !isBlockedByQaThreatShield(item, blockedDomains)
+    );
+    const blockedCount = rawImageCount - shieldFiltered.length;
+    const merged = deduplicateResults(shieldFiltered, true);
+    const deduplicatedCount = shieldFiltered.length - merged.length;
+    const ranked = applyIntentProfileAndBlocklist(merged, profile, blockedDomains).map(
+      (item) => {
+        const enginesMatched =
+          Array.isArray(item.enginesMatched) && item.enginesMatched.length > 0
+            ? item.enginesMatched
+            : Array.isArray(item.engines) && item.engines.length > 0
+            ? item.engines
+            : [item.engine || 'searxng'];
+        const consensusCount = Math.max(1, enginesMatched.length);
+        const qaVerified = consensusCount >= 2;
+        return {
+          ...item,
+          enginesMatched,
+          consensusCount,
+          qaVerified,
+          qaScore: Math.max(1, Math.min(99, 60 + scoreImageResolution(item) + (qaVerified ? 15 : 0))),
+        };
+      }
+    );
 
     return {
       results: ranked,
@@ -827,22 +790,66 @@ export async function runQuickSearch(
       tab,
       pageno,
       unresponsiveEngines: searxng.unresponsiveEngines,
+      qaTelemetry: {
+        rawCount: rawImageCount,
+        blockedCount,
+        deduplicatedCount,
+        verifiedCount: ranked.filter((r) => r.qaVerified).length,
+      },
     };
   }
 
-  const searxng = await querySearxngCategory({
+  let rawSearxngResults: QuickSearchResultItem[] = [];
+  let unresponsiveEngines: string[] = [];
+
+  try {
+    const searxng = await querySearxngCategory({
+      query,
+      tab,
+      pageno,
+      safeSearchOff: effectiveSafeSearchOff,
+      searxngUrl: opts.searxngUrl,
+    });
+    rawSearxngResults = searxng.results;
+    unresponsiveEngines = searxng.unresponsiveEngines;
+  } catch {
+    // SearXNG failed or timed out — fall back to Zero-Key DuckDuckGo
+  }
+
+  // Zero-key DuckDuckGo fallback if SearXNG returned 0 results
+  if (rawSearxngResults.length === 0) {
+    const ddgFallback = await fetchZeroKeyDuckDuckGoFallback({
+      query,
+      isVideo: tab === 'videos',
+      safeSearchOff: effectiveSafeSearchOff,
+    });
+    rawSearxngResults = ddgFallback.map((d) => ({
+      title: d.title,
+      url: d.url,
+      snippet: d.snippet,
+      thumbnail: d.thumbnail,
+      engine: d.engine,
+      engines: d.engines,
+      enginesMatched: d.engines,
+      displayDomain: d.displayDomain,
+    }));
+  }
+
+  const qaOutcome = runQaFusionPipeline(rawSearxngResults, {
     query,
+    category: intent.resolvedCategory,
     tab,
-    pageno,
-    safeSearchOff: effectiveSafeSearchOff,
-    searxngUrl: opts.searxngUrl,
+    isVideoSearch: tab === 'videos',
+    customBlockedDomains: opts.customBlockedDomains,
+    customBoostDomains: opts.customBoostDomains,
   });
 
   return {
-    results: applyIntentProfileAndBlocklist(searxng.results, profile, blockedDomains),
+    results: qaOutcome.items,
     query,
     tab,
     pageno,
-    unresponsiveEngines: searxng.unresponsiveEngines,
+    unresponsiveEngines,
+    qaTelemetry: qaOutcome.qaTelemetry,
   };
 }
