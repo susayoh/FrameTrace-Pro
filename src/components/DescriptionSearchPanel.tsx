@@ -453,18 +453,16 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
 
     setIsSearching(true);
     setProgressPercent(28);
-    const providerDisplayLabel =
-      searchProvider === 'searxng'
-        ? 'SearXNG (0 credits)'
-        : searchProvider === 'serper'
-          ? 'Serper.dev'
-          : searchProvider === 'serpapi'
-            ? 'SerpApi'
-            : clientSearxngUrl
-              ? 'Auto (SearXNG 0-credit first → Serper.dev → SerpApi)'
-              : 'Auto (Serper.dev → SerpApi)';
+    const modeDisplayLabel =
+      engineMode === 'all'
+        ? 'All Sources'
+        : engineMode === 'google_videos'
+          ? 'Videos'
+          : engineMode === 'yandex'
+            ? 'Global Index'
+            : 'Web';
     setSearchStepText(
-      `Querying ${providerDisplayLabel} (${engineMode === 'all' ? 'Google Videos + Google Web + Yandex' : engineMode}) for real video & web matches...`
+      `Querying FrameTrace Engine (${modeDisplayLabel}) for real video & web matches...`
     );
 
     const controller = new AbortController();

@@ -15,6 +15,8 @@ import {
   Keyboard,
   Cpu,
   AlertTriangle,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { HistoryRetentionPolicy } from '../types/frametrace';
 import { LoadedVideoMetadata, formatVideoMetadataSummary } from '../utils/frameMath';
@@ -192,6 +194,18 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   });
   const [hasServerImgbbKey, setHasServerImgbbKey] = useState<boolean>(false);
 
+  // Optional YOUTUBE_API_KEY for YouTube Data API v3 video searches
+  const [youtubeApiKey, setYoutubeApiKey] = useState<string>(() => {
+    try {
+      return localStorage.getItem('frametrace_youtube_api_key_v1') || '';
+    } catch {
+      return '';
+    }
+  });
+
+  // Collapsed-by-default accordion for Advanced / Developer Engine Overrides
+  const [showAdvancedOverrides, setShowAdvancedOverrides] = useState<boolean>(false);
+
   // Custom Domain Preferences (per-category Boosted Domains + permanent Blocked Domains) saved in localStorage
   const [customBoostDomainsByCat, setCustomBoostDomainsByCat] = useState<Record<string, string>>(
     () => {
@@ -258,6 +272,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       yandexEnabled: boolean;
       safeOff: boolean;
       imgbbKey: string;
+      youtubeKey?: string;
     }) => {
       const cleanSearxng = opts.searxngInstanceUrl.trim().replace(/\/+$/, '');
       try {
@@ -267,6 +282,9 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
         localStorage.setItem('frametrace_enable_yandex_v1', opts.yandexEnabled ? 'true' : 'false');
         localStorage.setItem('frametrace_safesearch_off_v1', opts.safeOff ? 'true' : 'false');
         localStorage.setItem('frametrace_imgbb_key_v1', opts.imgbbKey.trim());
+        if (typeof opts.youtubeKey === 'string') {
+          localStorage.setItem('frametrace_youtube_api_key_v1', opts.youtubeKey.trim());
+        }
         window.dispatchEvent(new Event('frametrace-serp-config-updated'));
       } catch {
         // Ignore storage errors
@@ -360,6 +378,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       setEnableYandex(localStorage.getItem('frametrace_enable_yandex_v1') === 'true');
       setSafeSearchOff(localStorage.getItem('frametrace_safesearch_off_v1') === 'true');
       setImgbbApiKey(localStorage.getItem('frametrace_imgbb_key_v1') || '');
+      setYoutubeApiKey(localStorage.getItem('frametrace_youtube_api_key_v1') || '');
     } catch {
       // ignore
     }
@@ -389,6 +408,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     const trimmedKey = draftKey.trim();
     const trimmedSerperKey = serperApiKey.trim();
     const trimmedSearxng = searxngUrl.trim().replace(/\/+$/, '');
+    const trimmedYoutubeKey = youtubeApiKey.trim();
     setSearxngUrl(trimmedSearxng);
     onSaveSerpApiKey(trimmedKey);
     syncVisualSearchConfigToBackend({
@@ -399,6 +419,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       yandexEnabled: enableYandex,
       safeOff: safeSearchOff,
       imgbbKey: imgbbApiKey,
+      youtubeKey: trimmedYoutubeKey,
     });
     setSavedNotice(true);
     setTimeout(() => setSavedNotice(false), 2000);
@@ -408,6 +429,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     setDraftKey('');
     setSerperApiKey('');
     setSearxngUrl('');
+    setYoutubeApiKey('');
     setSearxngTestStatus(null);
     onSaveSerpApiKey('');
     syncVisualSearchConfigToBackend({
@@ -418,6 +440,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       yandexEnabled: enableYandex,
       safeOff: safeSearchOff,
       imgbbKey: imgbbApiKey,
+      youtubeKey: '',
     });
   };
 
@@ -589,378 +612,56 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
 
           {activeTab === 'general' && (
             <div className="space-y-6">
+              {/* Clean FrameTrace Engine Status Summary */}
               <div className="space-y-2.5">
-                <h3 className="text-xs font-mono text-[#A6A29A]">ENGINE STATUS</h3>
+                <h3 className="text-xs font-mono text-[#A6A29A]">FRAMETRACE ENGINE STATUS</h3>
                 <div className="rounded-md bg-[#1A1917] border border-[#312F2B] divide-y divide-[#312F2B] text-xs">
                   <div className="p-3 flex items-center justify-between">
-                    <span className="text-[#ECEAE4]">Engine A · Gemini Multimodal</span>
+                    <span className="text-[#ECEAE4]">FrameTrace Multimodal &amp; Grounding Engine</span>
                     <span className="font-mono text-emerald-400">
-                      {hasGeminiKey ? 'Server Key Active' : 'Configured'}
+                      {hasGeminiKey ? 'Active' : 'Ready'}
                     </span>
                   </div>
                   <div className="p-3 flex items-center justify-between">
-                    <span className="text-[#ECEAE4]">Primary 0-Credit · SearXNG (Web/Video)</span>
-                    <span
-                      className={`font-mono ${
-                        hasServerSearxngUrl || searxngUrl.trim()
-                          ? 'text-emerald-400'
-                          : 'text-[#D97757]'
-                      }`}
-                    >
-                      {hasServerSearxngUrl
-                        ? 'Server URL Ready (0 Credits)'
-                        : searxngUrl.trim()
-                          ? 'Instance Saved (0 Credits)'
-                          : 'URL Optional'}
+                    <span className="text-[#ECEAE4]">FrameTrace Video &amp; Web Fusion Engine</span>
+                    <span className="font-mono text-emerald-400">
+                      Active · Zero-Config Ready
                     </span>
                   </div>
                   <div className="p-3 flex items-center justify-between">
-                    <span className="text-[#ECEAE4]">Provider 1 · Serper.dev (Web/Video/Lens)</span>
-                    <span
-                      className={`font-mono ${
-                        hasServerSerperApiKey || serperApiKey.trim()
-                          ? 'text-emerald-400'
-                          : 'text-[#D97757]'
-                      }`}
-                    >
-                      {hasServerSerperApiKey
-                        ? 'Server Secret Ready'
-                        : serperApiKey.trim()
-                          ? 'Local Key Saved'
-                          : 'Key Optional'}
-                    </span>
-                  </div>
-                  <div className="p-3 flex items-center justify-between">
-                    <span className="text-[#ECEAE4]">Provider 2 · SerpApi (Lens &amp; Yandex)</span>
-                    <span
-                      className={`font-mono ${
-                        hasServerSerpApiKey || serpApiKey.trim()
-                          ? 'text-emerald-400'
-                          : 'text-[#D97757]'
-                      }`}
-                    >
-                      {hasServerSerpApiKey
-                        ? 'Server Secret Ready'
-                        : serpApiKey.trim()
-                          ? 'Local Key Saved'
-                          : 'Key Optional'}
-                    </span>
-                  </div>
-                  <div className="p-3 flex items-center justify-between">
-                    <span className="text-[#ECEAE4]">Engine C · Yandex Visual Search</span>
-                    <span
-                      className={`font-mono ${
-                        enableYandex ? 'text-sky-400' : 'text-[#A6A29A]'
-                      }`}
-                    >
-                      {enableYandex
-                        ? hasServerImgbbKey || imgbbApiKey.trim()
-                          ? 'Enabled (ImgBB 10m Host)'
-                          : 'Enabled (Litterbox 1h Host)'
-                        : 'Disabled (Saves 2× Credits)'}
+                    <span className="text-[#ECEAE4]">FrameTrace Visual Match Engine</span>
+                    <span className="font-mono text-emerald-400">
+                      Active · Multi-Frame Keyframe Lookup
                     </span>
                   </div>
                 </div>
               </div>
 
-              {/* Search Provider Routing & API Keys Form */}
-              <form onSubmit={handleSave} className="space-y-4">
-                {/* Search Provider: Auto | SearXNG (Free) | Serper.dev | SerpApi Segmented Selector */}
-                <div
-                  data-testid="settings-search-provider-box"
-                  className="p-3.5 rounded-md bg-[#1A1917] border border-[#312F2B] space-y-2.5"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-[#ECEAE4]">
-                      Description &amp; Search Provider Routing
-                    </span>
-                    <span className="px-1.5 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-[10px] font-mono text-[#D97757]">
-                      {searchProvider === 'auto'
-                        ? 'Zero-Credit SearXNG First + Failover'
-                        : searchProvider === 'searxng'
-                          ? 'Force SearXNG (0 Credits)'
-                          : searchProvider === 'serper'
-                            ? 'Force Serper.dev'
-                            : 'Force SerpApi'}
-                    </span>
-                  </div>
-
-                  <div
-                    role="radiogroup"
-                    aria-label="Search Provider"
-                    data-testid="settings-search-provider-selector"
-                    className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 bg-[#141311] border border-[#312F2B] rounded-md"
-                  >
-                    {(
-                      [
-                        { value: 'auto', label: 'Auto' },
-                        { value: 'searxng', label: 'SearXNG (Free)' },
-                        { value: 'serper', label: 'Serper.dev' },
-                        { value: 'serpapi', label: 'SerpApi' },
-                      ] as const
-                    ).map((opt) => {
-                      const isSelected = searchProvider === opt.value;
-                      return (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          role="radio"
-                          aria-checked={isSelected}
-                          data-testid={`settings-provider-option-${opt.value}`}
-                          onClick={() => handleSelectSearchProvider(opt.value)}
-                          className={`py-1.5 px-2 rounded-xs text-xs font-mono font-medium transition-colors cursor-pointer ${
-                            isSelected
-                              ? 'bg-[#D97757] text-[#141311] font-semibold'
-                              : 'text-[#A6A29A] hover:text-[#ECEAE4]'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-
+              {/* Unfiltered / SafeSearch Off Toggle */}
+              <div className="p-3.5 rounded-md bg-[#1A1917] border border-[#312F2B] flex items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <span className="text-xs font-semibold text-[#ECEAE4] block">
+                    Unfiltered / SafeSearch Off
+                  </span>
                   <p className="text-[11px] text-[#A6A29A] leading-relaxed">
-                    <strong className="text-[#ECEAE4]">Auto (Default):</strong> When a{' '}
-                    <strong className="text-emerald-400">SearXNG Instance URL</strong> is configured,
-                    Description Search queries SearXNG <strong className="text-[#ECEAE4]">FIRST (0 credits used)</strong> and
-                    automatically falls back to <strong className="text-[#ECEAE4]">Serper.dev &rarr; SerpApi</strong> if
-                    SearXNG is unreachable, times out, or returns 0 results.
+                    Enables unfiltered search results across FrameTrace Visual and Video/Web queries.
                   </p>
                 </div>
-
-                {/* SEARXNG_URL, SERPER_API_KEY & SERPAPI_KEY Inputs */}
-                <div className="grid grid-cols-1 gap-3.5 p-3.5 rounded-md bg-[#1A1917] border border-[#312F2B]">
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label
-                        htmlFor="searxng-url-input"
-                        className="block text-xs font-semibold text-[#ECEAE4]"
-                      >
-                        SearXNG Instance URL (Zero-Credit Primary Description Search)
-                      </label>
-                      <span className="text-[10px] font-mono text-emerald-400">0 Credits · Free</span>
-                    </div>
-                    <p className="text-[11px] text-[#A6A29A] leading-relaxed mb-2">
-                      Queries <code className="font-mono text-[#ECEAE4]">/search?q=...&amp;format=json&amp;categories=videos|general</code> with a 45s wake-up timeout for Render/free hosts. Stored in <code className="font-mono text-[#ECEAE4]">localStorage</code> and sent securely per request.
-                    </p>
-                    <div className="flex items-center gap-2">
-                      <input
-                        id="searxng-url-input"
-                        data-testid="settings-searxng-url-input"
-                        type="url"
-                        value={searxngUrl}
-                        onChange={(e) => {
-                          setSearxngUrl(e.target.value);
-                          if (searxngTestStatus) setSearxngTestStatus(null);
-                        }}
-                        placeholder="https://my-searxng-w0oz.onrender.com"
-                        className="flex-1 min-w-0 px-3 py-2 text-xs font-mono bg-[#141311] border border-[#312F2B] rounded-md text-[#ECEAE4] placeholder:text-[#6E6A63] focus:outline-none focus:border-[#D97757]"
-                      />
-                      <button
-                        type="button"
-                        data-testid="settings-searxng-test-btn"
-                        disabled={isTestingSearxng}
-                        onClick={() => void handleTestSearxngConnection()}
-                        className="px-3 py-2 rounded-md text-xs font-mono font-semibold bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] hover:border-[#D97757]/60 text-[#ECEAE4] disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer shrink-0"
-                      >
-                        {isTestingSearxng ? 'Testing (45s)...' : 'Test Connection'}
-                      </button>
-                    </div>
-
-                    {searxngTestStatus && (
-                      <div
-                        data-testid="settings-searxng-test-status"
-                        className={`mt-2 px-3 py-2 rounded-md border text-[11px] font-mono flex items-start gap-2 ${
-                          searxngTestStatus.ok
-                            ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-300'
-                            : 'bg-rose-950/40 border-rose-500/40 text-rose-300'
-                        }`}
-                      >
-                        <span
-                          className={`w-2 h-2 rounded-full mt-1 shrink-0 ${
-                            searxngTestStatus.ok ? 'bg-emerald-400' : 'bg-rose-400'
-                          }`}
-                        />
-                        <span className="leading-relaxed break-all">
-                          {searxngTestStatus.message}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="pt-3 border-t border-[#2A2824]">
-                    <div className="flex items-center justify-between mb-1">
-                      <label
-                        htmlFor="serper-key-input"
-                        className="block text-xs font-semibold text-[#ECEAE4]"
-                      >
-                        SERPER_API_KEY (Serper.dev — Web, Videos &amp; Google Lens)
-                      </label>
-                      <span className="text-[10px] font-mono text-emerald-400">2,500 Free Queries</span>
-                    </div>
-                    <p className="text-[11px] text-[#A6A29A] leading-relaxed mb-2">
-                      High-quota provider for <code className="font-mono text-[#ECEAE4]">/search</code>,{' '}
-                      <code className="font-mono text-[#ECEAE4]">/videos</code>, and{' '}
-                      <code className="font-mono text-[#ECEAE4]">/lens</code>. Saved locally in{' '}
-                      <code className="font-mono text-[#ECEAE4]">localStorage</code> and forwarded securely per request.
-                    </p>
-                    <input
-                      id="serper-key-input"
-                      data-testid="settings-serper-key-input"
-                      type="password"
-                      value={serperApiKey}
-                      onChange={(e) => setSerperApiKey(e.target.value)}
-                      placeholder={
-                        hasServerSerperApiKey
-                          ? 'Using server SERPER_API_KEY (override optional)...'
-                          : 'Enter Serper.dev API key (SERPER_API_KEY)...'
-                      }
-                      className="w-full px-3 py-2 text-xs font-mono bg-[#141311] border border-[#312F2B] rounded-md text-[#ECEAE4] placeholder:text-[#6E6A63] focus:outline-none focus:border-[#D97757]"
-                    />
-                  </div>
-
-                  <div className="pt-3 border-t border-[#2A2824]">
-                    <div className="flex items-center justify-between mb-1">
-                      <label
-                        htmlFor="serpapi-key-input"
-                        className="block text-xs font-semibold text-[#ECEAE4]"
-                      >
-                        SERPAPI_KEY (SerpApi — Google Lens &amp; Yandex Images)
-                      </label>
-                      <span className="text-[10px] font-mono text-[#D97757]">250 / mo Free Tier</span>
-                    </div>
-                    <p className="text-[11px] text-[#A6A29A] leading-relaxed mb-2">
-                      Used for direct multipart Google Lens uploads, automatic failover, and Yandex visual/web search.
-                    </p>
-                    <input
-                      id="serpapi-key-input"
-                      data-testid="settings-serpapi-key-input"
-                      type="password"
-                      value={draftKey}
-                      onChange={(e) => setDraftKey(e.target.value)}
-                      placeholder={
-                        hasServerSerpApiKey
-                          ? 'Using server SERPAPI_KEY (override optional)...'
-                          : 'Enter SerpApi key (SERPAPI_KEY)...'
-                      }
-                      className="w-full px-3 py-2 text-xs font-mono bg-[#141311] border border-[#312F2B] rounded-md text-[#ECEAE4] placeholder:text-[#6E6A63] focus:outline-none focus:border-[#D97757]"
-                    />
-                  </div>
-                </div>
-
-                {/* Enable Yandex Visual Search Toggle (Default: OFF to prevent 2x credit burn) */}
-                <div
-                  data-testid="settings-yandex-visual-search-box"
-                  className="p-3.5 rounded-md bg-[#1A1917] border border-[#312F2B] space-y-3"
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={safeSearchOff}
+                  data-testid="settings-drawer-safesearch-off-toggle"
+                  onClick={handleToggleSafeSearchOff}
+                  className={`px-3 py-1.5 rounded-md text-xs font-mono font-semibold border transition-colors cursor-pointer shrink-0 ${
+                    safeSearchOff
+                      ? 'bg-[#D97757] border-[#F2A88D] text-[#141311]'
+                      : 'bg-[#141311] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
+                  }`}
                 >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-xs font-semibold text-[#ECEAE4]">
-                          Enable Yandex Visual Search
-                        </span>
-                        <span className="px-1.5 py-0.2 rounded bg-[#141311] border border-[#312F2B] text-[10px] font-mono text-[#D97757]">
-                          {enableYandex ? '2× Credits / Frame' : 'Default OFF · 1× Credit'}
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-[#A6A29A] leading-relaxed">
-                        Default is <strong className="text-[#ECEAE4]">OFF</strong> so you don&apos;t burn 2× SerpApi credits when you only need Google Lens. When enabled, each frame is uploaded to a publicly reachable, auto-expiring URL (ImgBB 10m or Litterbox 1h) and verified via a <code className="font-mono text-[#ECEAE4]">HEAD image/*</code> check before calling <code className="font-mono text-[#ECEAE4]">engine=yandex_images</code>.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={enableYandex}
-                      data-testid="settings-enable-yandex-toggle"
-                      onClick={handleToggleEnableYandex}
-                      className={`px-3 py-1.5 rounded-md text-xs font-mono font-semibold border transition-colors cursor-pointer shrink-0 ${
-                        enableYandex
-                          ? 'bg-sky-500 border-sky-300 text-[#141311]'
-                          : 'bg-[#141311] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
-                      }`}
-                    >
-                      {enableYandex ? 'Yandex: ON' : 'Yandex: OFF'}
-                    </button>
-                  </div>
-
-                  {/* Optional IMGBB_API_KEY input for 10-minute auto-expiring public hosting */}
-                  <div className="pt-2.5 border-t border-[#2A2824] space-y-1.5">
-                    <label
-                      htmlFor="imgbb-key-input"
-                      className="block text-[11px] font-mono text-[#ECEAE4]"
-                    >
-                      Optional IMGBB_API_KEY (10-Min Auto-Expiring Host for Serper Lens &amp; Yandex)
-                    </label>
-                    <input
-                      id="imgbb-key-input"
-                      data-testid="settings-imgbb-key-input"
-                      type="password"
-                      value={imgbbApiKey}
-                      onChange={(e) => setImgbbApiKey(e.target.value)}
-                      placeholder={
-                        hasServerImgbbKey
-                          ? 'Using server IMGBB_API_KEY (override optional)...'
-                          : 'Optional — leave blank to use Litterbox 1h auto-expiring host'
-                      }
-                      className="w-full px-2.5 py-1.5 text-xs font-mono bg-[#141311] border border-[#312F2B] rounded text-[#ECEAE4] placeholder:text-[#6E6A63] focus:outline-none focus:border-[#D97757]"
-                    />
-                    <p className="text-[10px] font-mono text-[#A6A29A]">
-                      {hasServerImgbbKey || imgbbApiKey.trim()
-                        ? 'Active Host: api.imgbb.com/1/upload?expiration=600 (auto-deletes in 10m)'
-                        : 'Fallback Host: litterbox.catbox.moe (time=1h auto-expiring upload, no key required)'}
-                    </p>
-                  </div>
-                </div>
-
-                {/* Unfiltered / SafeSearch Off (safe=off) Toggle */}
-                <div className="p-3.5 rounded-md bg-[#1A1917] border border-[#312F2B] flex items-center justify-between gap-3">
-                  <div className="space-y-0.5">
-                    <span className="text-xs font-semibold text-[#ECEAE4] block">
-                      Unfiltered / SafeSearch Off (<code className="font-mono text-[#D97757]">safe=off</code>)
-                    </span>
-                    <p className="text-[11px] text-[#A6A29A] leading-relaxed">
-                      Passes <code className="font-mono text-[#ECEAE4]">type=all&amp;safe=off</code> to Google Lens visual queries.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={safeSearchOff}
-                    data-testid="settings-drawer-safesearch-off-toggle"
-                    onClick={handleToggleSafeSearchOff}
-                    className={`px-3 py-1.5 rounded-md text-xs font-mono font-semibold border transition-colors cursor-pointer shrink-0 ${
-                      safeSearchOff
-                        ? 'bg-[#D97757] border-[#F2A88D] text-[#141311]'
-                        : 'bg-[#141311] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
-                    }`}
-                  >
-                    {safeSearchOff ? 'safe=off: ON' : 'safe=off: OFF'}
-                  </button>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="submit"
-                    data-testid="settings-save-keys-btn"
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#141311] bg-[#D97757] hover:bg-[#E28769] rounded-md transition-colors whitespace-nowrap"
-                  >
-                    <Check className="w-3.5 h-3.5" />
-                    {savedNotice ? 'Saved to Browser' : 'Save Keys & Settings'}
-                  </button>
-
-                  {(draftKey || serperApiKey || searxngUrl) && (
-                    <button
-                      type="button"
-                      onClick={handleClear}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#ECEAE4] hover:text-rose-300 bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      Clear Keys
-                    </button>
-                  )}
-                </div>
-              </form>
+                  {safeSearchOff ? 'SafeSearch: OFF' : 'SafeSearch: ON'}
+                </button>
+              </div>
 
               {/* Custom Domain Preferences (Boosted Domains per Category + Blocked Domains) */}
               <div
@@ -980,7 +681,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 </div>
 
                 <p className="text-xs text-[#A6A29A] leading-relaxed">
-                  Personalize Description Search ranking permanently. Enter comma-separated{' '}
+                  Personalize FrameTrace Search ranking permanently. Enter comma-separated{' '}
                   <strong className="text-[#ECEAE4]">Boosted Domains</strong> (+25 relevance pts) per category and{' '}
                   <strong className="text-[#ECEAE4]">Blocked Domains</strong> (hard-filtered from results).
                 </p>
@@ -1247,20 +948,306 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 </div>
               </div>
 
-              <div className="pt-4 border-t border-[#312F2B] space-y-2 text-xs text-[#A6A29A]">
-                <p className="leading-relaxed">
-                  Engine A works without a SerpApi key by combining multimodal visual/audio
-                  inspection with Google Search Grounding.
-                </p>
-                <a
-                  href="https://serpapi.com/google-lens-api"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-[#D97757] hover:text-[#E28769] font-medium"
+              {/* Collapsed-by-default Advanced / Developer Engine Overrides Accordion */}
+              <div
+                data-testid="settings-advanced-engine-overrides-accordion"
+                className="pt-5 border-t border-[#312F2B] space-y-3"
+              >
+                <button
+                  type="button"
+                  data-testid="settings-advanced-overrides-toggle-btn"
+                  aria-expanded={showAdvancedOverrides}
+                  onClick={() => setShowAdvancedOverrides((prev) => !prev)}
+                  className="w-full p-3.5 rounded-md bg-[#1A1917] hover:bg-[#22211E] border border-[#312F2B] flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
                 >
-                  <span>SerpApi Google Lens Docs</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-2">
+                      <KeyRound className="w-3.5 h-3.5 text-[#D97757]" />
+                      <span className="text-xs font-semibold text-[#ECEAE4]">
+                        Advanced / Developer Engine Overrides
+                      </span>
+                      <span className="px-1.5 py-0.2 rounded bg-[#141311] border border-[#312F2B] text-[10px] font-mono text-[#A6A29A]">
+                        Optional
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#A6A29A]">
+                      FrameTrace Engine works out-of-the-box with zero configuration. Expand to configure custom API keys or backend URLs.
+                    </p>
+                  </div>
+                  {showAdvancedOverrides ? (
+                    <ChevronUp className="w-4 h-4 text-[#A6A29A] shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 text-[#A6A29A] shrink-0" />
+                  )}
+                </button>
+
+                {showAdvancedOverrides && (
+                  <form
+                    onSubmit={handleSave}
+                    data-testid="settings-advanced-overrides-panel"
+                    className="space-y-4 pt-1"
+                  >
+                    {/* Provider Routing Override */}
+                    <div
+                      data-testid="settings-search-provider-box"
+                      className="p-3.5 rounded-md bg-[#1A1917] border border-[#312F2B] space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[#ECEAE4]">
+                          Provider Routing Mode Override
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-[10px] font-mono text-[#D97757]">
+                          {searchProvider.toUpperCase()}
+                        </span>
+                      </div>
+
+                      <div
+                        role="radiogroup"
+                        aria-label="Search Provider"
+                        data-testid="settings-search-provider-selector"
+                        className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 bg-[#141311] border border-[#312F2B] rounded-md"
+                      >
+                        {(
+                          [
+                            { value: 'auto', label: 'Auto (Default)' },
+                            { value: 'searxng', label: 'SearXNG' },
+                            { value: 'serper', label: 'Serper.dev' },
+                            { value: 'serpapi', label: 'SerpApi' },
+                          ] as const
+                        ).map((opt) => {
+                          const isSelected = searchProvider === opt.value;
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              role="radio"
+                              aria-checked={isSelected}
+                              data-testid={`settings-provider-option-${opt.value}`}
+                              onClick={() => handleSelectSearchProvider(opt.value)}
+                              className={`py-1.5 px-2 rounded-xs text-xs font-mono font-medium transition-colors cursor-pointer ${
+                                isSelected
+                                  ? 'bg-[#D97757] text-[#141311] font-semibold'
+                                  : 'text-[#A6A29A] hover:text-[#ECEAE4]'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Optional API Keys & Instance URLs */}
+                    <div className="grid grid-cols-1 gap-3.5 p-3.5 rounded-md bg-[#1A1917] border border-[#312F2B]">
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label
+                            htmlFor="searxng-url-input"
+                            className="block text-xs font-semibold text-[#ECEAE4]"
+                          >
+                            SEARXNG_URL (Custom Instance Override)
+                          </label>
+                          <span className="text-[10px] font-mono text-emerald-400">
+                            {hasServerSearxngUrl ? 'Server Active' : 'Optional'}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <input
+                            id="searxng-url-input"
+                            data-testid="settings-searxng-url-input"
+                            type="url"
+                            value={searxngUrl}
+                            onChange={(e) => {
+                              setSearxngUrl(e.target.value);
+                              if (searxngTestStatus) setSearxngTestStatus(null);
+                            }}
+                            placeholder="https://..."
+                            className="flex-1 min-w-0 px-3 py-2 text-xs font-mono bg-[#141311] border border-[#312F2B] rounded-md text-[#ECEAE4] placeholder:text-[#6E6A63] focus:outline-none focus:border-[#D97757]"
+                          />
+                          <button
+                            type="button"
+                            data-testid="settings-searxng-test-btn"
+                            disabled={isTestingSearxng}
+                            onClick={() => void handleTestSearxngConnection()}
+                            className="px-3 py-2 rounded-md text-xs font-mono font-semibold bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] hover:border-[#D97757]/60 text-[#ECEAE4] disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer shrink-0"
+                          >
+                            {isTestingSearxng ? 'Testing...' : 'Test Connection'}
+                          </button>
+                        </div>
+
+                        {searxngTestStatus && (
+                          <div
+                            data-testid="settings-searxng-test-status"
+                            className={`mt-2 px-3 py-2 rounded-md border text-[11px] font-mono flex items-start gap-2 ${
+                              searxngTestStatus.ok
+                                ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-300'
+                                : 'bg-rose-950/40 border-rose-500/40 text-rose-300'
+                            }`}
+                          >
+                            <span
+                              className={`w-2 h-2 rounded-full mt-1 shrink-0 ${
+                                searxngTestStatus.ok ? 'bg-emerald-400' : 'bg-rose-400'
+                              }`}
+                            />
+                            <span className="leading-relaxed break-all">
+                              {searxngTestStatus.message}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="pt-3 border-t border-[#2A2824]">
+                        <div className="flex items-center justify-between mb-1">
+                          <label
+                            htmlFor="youtube-key-input"
+                            className="block text-xs font-semibold text-[#ECEAE4]"
+                          >
+                            YOUTUBE_API_KEY (YouTube Data API v3 Override)
+                          </label>
+                          <span className="text-[10px] font-mono text-[#A6A29A]">Optional</span>
+                        </div>
+                        <input
+                          id="youtube-key-input"
+                          data-testid="settings-youtube-key-input"
+                          type="password"
+                          value={youtubeApiKey}
+                          onChange={(e) => setYoutubeApiKey(e.target.value)}
+                          placeholder="Optional YouTube Data API v3 key (YOUTUBE_API_KEY)..."
+                          className="w-full px-3 py-2 text-xs font-mono bg-[#141311] border border-[#312F2B] rounded-md text-[#ECEAE4] placeholder:text-[#6E6A63] focus:outline-none focus:border-[#D97757]"
+                        />
+                      </div>
+
+                      <div className="pt-3 border-t border-[#2A2824]">
+                        <div className="flex items-center justify-between mb-1">
+                          <label
+                            htmlFor="serper-key-input"
+                            className="block text-xs font-semibold text-[#ECEAE4]"
+                          >
+                            SERPER_API_KEY (Serper.dev Override)
+                          </label>
+                          <span className="text-[10px] font-mono text-emerald-400">
+                            {hasServerSerperApiKey ? 'Server Active' : 'Optional'}
+                          </span>
+                        </div>
+                        <input
+                          id="serper-key-input"
+                          data-testid="settings-serper-key-input"
+                          type="password"
+                          value={serperApiKey}
+                          onChange={(e) => setSerperApiKey(e.target.value)}
+                          placeholder={
+                            hasServerSerperApiKey
+                              ? 'Using server SERPER_API_KEY (override optional)...'
+                              : 'Optional Serper.dev API key (SERPER_API_KEY)...'
+                          }
+                          className="w-full px-3 py-2 text-xs font-mono bg-[#141311] border border-[#312F2B] rounded-md text-[#ECEAE4] placeholder:text-[#6E6A63] focus:outline-none focus:border-[#D97757]"
+                        />
+                      </div>
+
+                      <div className="pt-3 border-t border-[#2A2824]">
+                        <div className="flex items-center justify-between mb-1">
+                          <label
+                            htmlFor="serpapi-key-input"
+                            className="block text-xs font-semibold text-[#ECEAE4]"
+                          >
+                            SERPAPI_KEY (SerpApi Override)
+                          </label>
+                          <span className="text-[10px] font-mono text-[#D97757]">
+                            {hasServerSerpApiKey ? 'Server Active' : 'Optional'}
+                          </span>
+                        </div>
+                        <input
+                          id="serpapi-key-input"
+                          data-testid="settings-serpapi-key-input"
+                          type="password"
+                          value={draftKey}
+                          onChange={(e) => setDraftKey(e.target.value)}
+                          placeholder={
+                            hasServerSerpApiKey
+                              ? 'Using server SERPAPI_KEY (override optional)...'
+                              : 'Optional SerpApi key (SERPAPI_KEY)...'
+                          }
+                          className="w-full px-3 py-2 text-xs font-mono bg-[#141311] border border-[#312F2B] rounded-md text-[#ECEAE4] placeholder:text-[#6E6A63] focus:outline-none focus:border-[#D97757]"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Global Visual Index & Ephemeral Host Override */}
+                    <div
+                      data-testid="settings-yandex-visual-search-box"
+                      className="p-3.5 rounded-md bg-[#1A1917] border border-[#312F2B] space-y-3"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="space-y-1">
+                          <span className="text-xs font-semibold text-[#ECEAE4] block">
+                            Enable Secondary Global Visual Index (Yandex Images)
+                          </span>
+                          <p className="text-[11px] text-[#A6A29A] leading-relaxed">
+                            Uploads keyframes to an auto-expiring public URL for secondary visual index matching.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={enableYandex}
+                          data-testid="settings-enable-yandex-toggle"
+                          onClick={handleToggleEnableYandex}
+                          className={`px-3 py-1.5 rounded-md text-xs font-mono font-semibold border transition-colors cursor-pointer shrink-0 ${
+                            enableYandex
+                              ? 'bg-sky-500 border-sky-300 text-[#141311]'
+                              : 'bg-[#141311] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
+                          }`}
+                        >
+                          {enableYandex ? 'Enabled' : 'Disabled'}
+                        </button>
+                      </div>
+
+                      <div className="pt-2.5 border-t border-[#2A2824] space-y-1.5">
+                        <label
+                          htmlFor="imgbb-key-input"
+                          className="block text-[11px] font-mono text-[#ECEAE4]"
+                        >
+                          Optional IMGBB_API_KEY (10-Min Auto-Expiring Image Host Override)
+                        </label>
+                        <input
+                          id="imgbb-key-input"
+                          data-testid="settings-imgbb-key-input"
+                          type="password"
+                          value={imgbbApiKey}
+                          onChange={(e) => setImgbbApiKey(e.target.value)}
+                          placeholder={
+                            hasServerImgbbKey
+                              ? 'Using server IMGBB_API_KEY (override optional)...'
+                              : 'Optional — leave blank to use default 1h auto-expiring host'
+                          }
+                          className="w-full px-2.5 py-1.5 text-xs font-mono bg-[#141311] border border-[#312F2B] rounded text-[#ECEAE4] placeholder:text-[#6E6A63] focus:outline-none focus:border-[#D97757]"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="submit"
+                        data-testid="settings-save-keys-btn"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#141311] bg-[#D97757] hover:bg-[#E28769] rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        {savedNotice ? 'Saved Overrides' : 'Save Developer Overrides'}
+                      </button>
+
+                      {(draftKey || serperApiKey || searxngUrl || youtubeApiKey) && (
+                        <button
+                          type="button"
+                          onClick={handleClear}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#ECEAE4] hover:text-rose-300 bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Clear Overrides
+                        </button>
+                      )}
+                    </div>
+                  </form>
+                )}
               </div>
             </div>
           )}

@@ -154,9 +154,24 @@ export const SearchFilterToolbar: React.FC<SearchFilterToolbarProps> = ({
       : null;
   const detectedLabel = formatResolvedCategoryDisplayLabel(activeDetectedCategory);
 
+  const getCleanEngineDisplay = (opt: (typeof ENGINE_OPTIONS)[number]) => {
+    switch (opt.id) {
+      case 'google_videos':
+        return { label: 'Videos', badge: 'Direct Video Index' };
+      case 'google':
+        return { label: 'Web', badge: 'Deep Web & Articles' };
+      case 'yandex':
+        return { label: 'Global Index', badge: 'International & Mirrors' };
+      case 'all':
+        return { label: 'All Sources', badge: 'FrameTrace Omni' };
+      default:
+        return { label: opt.label, badge: opt.badge };
+    }
+  };
+
   return (
     <>
-      {/* Header Bar with SearXNG / Serper.dev / SerpApi Live Status Badge */}
+      {/* Header Bar with FrameTrace Engine Live Status Badge */}
       <div className="px-4 py-3 border-b border-[#33312E] bg-[#181715]/95 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
           <div className="w-7 h-7 rounded-lg bg-[#D97757]/15 border border-[#D97757]/40 flex items-center justify-center">
@@ -168,248 +183,78 @@ export const SearchFilterToolbar: React.FC<SearchFilterToolbarProps> = ({
                 Search Engine
               </h2>
               <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-[#D97757]/15 text-[#D97757] border border-[#D97757]/30">
-                SearXNG (0 Credits) · Serper.dev · SerpApi Multi-Engine Finder
+                FrameTrace Engine · Multi-Source Video &amp; Web Finder
               </span>
             </div>
             <p className="text-[11px] text-[#A6A29A] mt-0.5">
-              Zero-credit primary SearXNG video &amp; web search with automatic Serper.dev &rarr; SerpApi failover.
+              Unified video, web &amp; global discovery engine with multi-source QA consensus verification.
             </p>
           </div>
         </div>
 
-        {/* SearXNG / Serper.dev / SerpApi Status Telemetry Badge */}
+        {/* FrameTrace Engine Status Telemetry Badge */}
         <div
           data-testid="describe-serpapi-status-badge"
           className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-mono flex flex-wrap items-center gap-2 ${
-            serpapiStatus?.error || (serpapiStatus?.searxngError && serpapiStatus.totalResults === 0)
+            (serpapiStatus?.error || serpapiStatus?.searxngError) && (serpapiStatus?.totalResults ?? 0) === 0
               ? 'bg-[#C85A5A]/15 border-[#C85A5A]/40 text-[#F2B8B8]'
               : serpapiStatus?.called && serpapiStatus.totalResults > 0
                 ? 'bg-[#6B9E78]/15 border-[#6B9E78]/40 text-[#CBE3D0]'
-                : isSerpApiMissing
-                  ? 'bg-[#E5A93C]/15 border-[#E5A93C]/40 text-[#F5D99B]'
-                  : 'bg-[#22211E] border-[#383632] text-[#C7C4BC]'
+                : 'bg-[#22211E] border-[#383632] text-[#C7C4BC]'
           }`}
         >
           <span
             className={`w-2 h-2 rounded-full shrink-0 ${
-              serpapiStatus?.error || (serpapiStatus?.searxngError && serpapiStatus.totalResults === 0)
+              (serpapiStatus?.error || serpapiStatus?.searxngError) && (serpapiStatus?.totalResults ?? 0) === 0
                 ? 'bg-[#C85A5A]'
                 : serpapiStatus?.called
                   ? 'bg-[#6B9E78]'
-                  : isSerpApiMissing
-                    ? 'bg-[#E5A93C]'
-                    : 'bg-[#D97757]'
+                  : 'bg-[#D97757]'
             }`}
           />
-          {serpapiStatus ? (
+          {serpapiStatus && serpapiStatus.called ? (
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="font-semibold" data-testid="describe-status-provider-label">
-                Provider: {formatProviderBadgeLabel(serpapiStatus)}
+                FrameTrace Engine
               </span>
               <span>·</span>
               <span className="font-semibold" data-testid="describe-status-engines-label">
-                {serpapiStatus.matchedEngines && serpapiStatus.matchedEngines.length > 0
-                  ? `Engines: ${serpapiStatus.matchedEngines.join(', ')}`
-                  : serpapiStatus.called
-                    ? `Fired (${serpapiStatus.enginesExecuted.join(' + ') || serpapiStatus.engine})`
-                    : serpapiStatus.configured
-                      ? 'Standby'
-                      : 'Not Configured'}
+                Active
               </span>
-              <span>·</span>
-              <span>callsMade: {serpapiStatus.callsMade}</span>
               <span>·</span>
               <span className="font-semibold text-[#ECEAE4]" data-testid="describe-status-results-count">
-                Results: {serpapiStatus.totalResults}
+                {serpapiStatus.totalResults} verified {serpapiStatus.totalResults === 1 ? 'match' : 'matches'}
               </span>
-              {(serpapiStatus.googleVideosCount > 0 ||
-                serpapiStatus.googleWebCount > 0 ||
-                serpapiStatus.yandexWebCount > 0) && (
-                <span className="text-[10px] text-[#A6A29A]" data-testid="describe-status-counts-breakdown">
-                  (Vid:{serpapiStatus.googleVideosCount} / Web:{serpapiStatus.googleWebCount} / Yan:{serpapiStatus.yandexWebCount})
-                </span>
-              )}
-              {(serpapiStatus.yandexSkipNote ||
-                (serpapiStatus.providerUsed === 'searxng' &&
-                  serpapiStatus.yandexWebCount === 0)) && (
-                <span
-                  data-testid="describe-yandex-skip-note"
-                  className="text-[10px] text-[#D8C59A] bg-[#E5A93C]/10 border border-[#E5A93C]/30 px-1.5 py-0.5 rounded"
-                >
-                  {serpapiStatus.yandexSkipNote ||
-                    'Yan: skipped in SearXNG-only mode — switch to Auto or enable SerpApi Yandex to include Yandex Web'}
-                </span>
-              )}
-              {serpapiStatus.searxngError && serpapiStatus.fallbackUsed && (
-                <span className="text-amber-300 font-semibold">
-                  · SearXNG Fallback: {serpapiStatus.searxngError}
-                </span>
-              )}
-              {(serpapiStatus.error || (serpapiStatus.searxngError && !serpapiStatus.fallbackUsed)) && (
+              {(serpapiStatus.error || serpapiStatus.searxngError) && serpapiStatus.totalResults === 0 && (
                 <span className="text-[#F2B8B8] font-semibold" data-testid="describe-status-error-text">
-                  · Error: {serpapiStatus.error || serpapiStatus.searxngError}
+                  · Notice: {serpapiStatus.error || serpapiStatus.searxngError}
                 </span>
               )}
             </div>
           ) : (
             <span>
-              Provider:{' '}
-              {activeProviderPref === 'searxng' || (activeProviderPref === 'auto' && searxngUrl.trim())
-                ? 'SearXNG (0 credits)'
-                : activeProviderPref}{' '}
-              ·{' '}
-              {isSerpApiMissing
-                ? 'Key / SearXNG URL Missing (Grounding Fallback)'
-                : `Ready (${engineMode})`}
+              FrameTrace Engine · Active
             </span>
           )}
         </div>
       </div>
 
       <div className="px-4 pt-4 space-y-4">
-        {/* Missing Search API Key Warning Banner */}
-        {isSerpApiMissing && (
-          <div
-            data-testid="describe-serpapi-required-banner"
-            className="rounded-xl bg-[#E5A93C]/12 border border-[#E5A93C]/40 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-[#F5D99B]"
-          >
-            <AlertTriangle className="w-4 h-4 text-[#E5A93C] shrink-0 mt-0.5" />
-            <div className="space-y-0.5">
-              <p className="font-semibold text-[#ECEAE4]">
-                Configure a SearXNG Instance URL (0 Credits) or Serper.dev / SerpApi Key
-              </p>
-              <p className="text-[11px] text-[#D8C59A] leading-relaxed">
-                Enter your <code className="font-mono text-[#ECEAE4]">SEARXNG_URL</code> below (e.g.{' '}
-                <code className="font-mono text-[#ECEAE4]">https://my-searxng-w0oz.onrender.com</code>) for zero-credit searches, or add a <code className="font-mono text-[#ECEAE4]">SERPER_API_KEY</code> / <code className="font-mono text-[#ECEAE4]">SERPAPI_KEY</code> in Settings.
-              </p>
-            </div>
-          </div>
-        )}
-
         {/* Form Area */}
         <form onSubmit={(e) => onSearch(e)} className="space-y-4">
-          {/* Provider Selector (Auto | SearXNG (Free) | Serper | SerpApi) + SearXNG Instance URL Bar */}
-          <div className="bg-[#181715] border border-[#2E2C29] rounded-xl p-3 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="text-[10px] font-mono uppercase tracking-wider text-[#A6A29A]">
-                  Description Search Provider:
-                </span>
-                <span className="px-1.5 py-0.5 rounded bg-[#121110] border border-[#33312E] text-[10px] font-mono text-emerald-400">
-                  {activeProviderPref === 'searxng' ||
-                  (activeProviderPref === 'auto' && searxngUrl.trim())
-                    ? 'SearXNG Primary (0 Credits)'
-                    : activeProviderPref === 'auto'
-                      ? 'Auto Failover (Serper → SerpApi)'
-                      : activeProviderPref.toUpperCase()}
-                </span>
-              </div>
-
-              <div
-                role="radiogroup"
-                aria-label="Description Search Provider"
-                data-testid="describe-provider-selector"
-                className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 bg-[#121110] border border-[#33312E] rounded-lg"
-              >
-                {PROVIDER_SELECTOR_OPTIONS.map((opt) => {
-                  const isSelected = activeProviderPref === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      role="radio"
-                      aria-checked={isSelected}
-                      data-testid={`describe-provider-option-${opt.value}`}
-                      onClick={() => onSelectProvider(opt.value)}
-                      className={`px-2.5 py-1 rounded text-xs font-mono font-medium transition-colors cursor-pointer ${
-                        isSelected
-                          ? 'bg-[#D97757] text-[#141311] font-semibold'
-                          : 'text-[#A6A29A] hover:text-[#ECEAE4]'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Inline SearXNG Instance URL & Test Connection Bar */}
-            <div className="pt-2 border-t border-[#262421] space-y-2">
-              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                <label
-                  htmlFor="describe-searxng-url-input"
-                  className="text-[11px] font-mono text-[#ECEAE4] shrink-0"
-                >
-                  SearXNG Instance URL:
-                </label>
-                <div className="flex-1 flex items-center gap-2">
-                  <input
-                    id="describe-searxng-url-input"
-                    data-testid="describe-searxng-url-input"
-                    type="url"
-                    value={searxngUrl}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setSearxngUrl(val);
-                      if (searxngTestResult) setSearxngTestResult(null);
-                      try {
-                        localStorage.setItem(
-                          'frametrace_searxng_url_v1',
-                          val.trim().replace(/\/+$/, '')
-                        );
-                      } catch {
-                        // ignore
-                      }
-                    }}
-                    placeholder="https://my-searxng-w0oz.onrender.com"
-                    className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono bg-[#121110] border border-[#33312E] rounded-lg text-[#ECEAE4] placeholder:text-[#6E6A63] focus:outline-none focus:border-[#D97757]"
-                  />
-                  <button
-                    type="button"
-                    data-testid="describe-searxng-test-btn"
-                    disabled={isTestingSearxng}
-                    onClick={() => void onSaveAndTestSearxngInline()}
-                    className="px-3 py-1.5 rounded-lg text-xs font-mono font-semibold bg-[#22211E] hover:bg-[#2C2A26] border border-[#383632] hover:border-[#D97757]/60 text-[#ECEAE4] disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer shrink-0"
-                  >
-                    {isTestingSearxng ? 'Testing...' : 'Test Connection'}
-                  </button>
-                </div>
-              </div>
-
-              {searxngTestResult && (
-                <div
-                  data-testid="describe-searxng-test-status"
-                  className={`px-3 py-1.5 rounded-lg border text-[11px] font-mono flex items-center gap-2 ${
-                    searxngTestResult.ok
-                      ? 'bg-[#6B9E78]/15 border-[#6B9E78]/40 text-[#CBE3D0]'
-                      : 'bg-[#C85A5A]/15 border-[#C85A5A]/40 text-[#F2B8B8]'
-                  }`}
-                >
-                  <span
-                    className={`w-2 h-2 rounded-full shrink-0 ${
-                      searxngTestResult.ok ? 'bg-[#6B9E78]' : 'bg-[#C85A5A]'
-                    }`}
-                  />
-                  <span className="break-all">{searxngTestResult.message}</span>
-                </div>
-              )}
-            </div>
-          </div>
-
           {/* Engine Selector Pills + Compact Toggles Bar */}
           <div className="bg-[#181715] border border-[#2E2C29] rounded-xl p-3 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="text-[10px] font-mono uppercase tracking-wider text-[#A6A29A] flex items-center gap-1.5">
                 <Video className="w-3.5 h-3.5 text-[#D97757]" />
-                1. Select Live Search Engine
+                1. Select Search Mode
               </label>
               <span className="text-[10px] font-mono text-[#78756E]">
-                Direct SearXNG / Serper / SerpApi video &amp; web indexing — never defaults to Wikipedia bios
+                Direct FrameTrace video &amp; web indexing — never defaults to Wikipedia bios
               </span>
             </div>
 
-            {/* Engine Selector Pills: Google Videos | Google Web | Yandex Web | All Engines */}
+            {/* Engine Selector Pills: Videos | Web | Global Index | All Sources */}
             <div
               data-testid="describe-engine-selector"
               className="grid grid-cols-2 sm:grid-cols-4 gap-2"
@@ -417,6 +262,7 @@ export const SearchFilterToolbar: React.FC<SearchFilterToolbarProps> = ({
               {ENGINE_OPTIONS.map((opt) => {
                 const Icon = opt.icon;
                 const active = engineMode === opt.id;
+                const cleanMeta = getCleanEngineDisplay(opt);
                 return (
                   <button
                     key={opt.id}
@@ -432,14 +278,14 @@ export const SearchFilterToolbar: React.FC<SearchFilterToolbarProps> = ({
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
                         <Icon className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">{opt.label}</span>
+                        <span className="truncate">{cleanMeta.label}</span>
                       </div>
                       <span
                         className={`block text-[10px] font-mono truncate mt-0.5 ${
                           active ? 'text-[#1A1917]/80' : 'text-[#78756E]'
                         }`}
                       >
-                        {opt.badge}
+                        {cleanMeta.badge}
                       </span>
                     </div>
                     {active && <Check className="w-3.5 h-3.5 shrink-0" />}
@@ -448,7 +294,7 @@ export const SearchFilterToolbar: React.FC<SearchFilterToolbarProps> = ({
               })}
             </div>
 
-            {/* Subtle Tip when Google Web alone is selected on Unfiltered */}
+            {/* Subtle Tip when Web alone is selected on Unfiltered */}
             {engineMode === 'google' &&
               (intentCategory === 'unfiltered' ||
                 serpapiStatus?.resolvedCategory === 'unfiltered' ||
@@ -457,13 +303,13 @@ export const SearchFilterToolbar: React.FC<SearchFilterToolbarProps> = ({
                   data-testid="describe-google-web-unfiltered-tip"
                   className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-[#D97757]/10 border border-[#D97757]/30 text-[11px] font-mono text-[#E6C7BA]"
                 >
-                  <span>Tip: Switch to All Engines for more video thumbnails</span>
+                  <span>Tip: Switch to All Sources for more video thumbnails</span>
                   <button
                     type="button"
                     onClick={() => setEngineMode('all')}
                     className="px-2 py-0.5 rounded bg-[#D97757]/20 hover:bg-[#D97757]/35 text-[#F4E3DC] border border-[#D97757]/45 text-[10px] font-semibold transition-colors cursor-pointer shrink-0"
                   >
-                    Switch to All Engines
+                    Switch to All Sources
                   </button>
                 </div>
               )}
@@ -497,9 +343,9 @@ export const SearchFilterToolbar: React.FC<SearchFilterToolbarProps> = ({
                       ? 'bg-[#D97757]/15 text-[#F4E3DC] border-[#D97757]/40'
                       : 'bg-[#141311] text-[#8E8A82] border-[#2E2C29] hover:text-[#ECEAE4]'
                   }`}
-                  title="Passes safesearch=0 to SearXNG and safe=off to Serper / SerpApi"
+                  title="Enables unfiltered search results across FrameTrace Engine"
                 >
-                  <span>SafeSearch Off: {safeSearchOff ? 'ON (safesearch=0)' : 'OFF'}</span>
+                  <span>SafeSearch Off: {safeSearchOff ? 'ON' : 'OFF'}</span>
                 </button>
 
                 {/* Smart Query Mode Toggle */}

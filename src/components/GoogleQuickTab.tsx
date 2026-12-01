@@ -1948,9 +1948,7 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
             <span className="text-xs text-[#6B6965] font-mono truncate max-w-xs">
               {result.displayDomain}
             </span>
-            {result.engine && (
-              <span className="text-[10px] text-[#4A4845] font-mono">· {result.engine}</span>
-            )}
+            <span className="text-[10px] text-[#4A4845] font-mono">· FrameTrace Engine</span>
             {isConsensusVerified && (
               <span
                 title={`Verified across ${consensusCount} search engines · QA Score ${displayQaScore}%`}
@@ -2155,7 +2153,10 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
           <div className="flex flex-wrap items-center justify-center gap-2 mb-6">
             <Globe className="w-6 h-6 sm:w-7 sm:h-7 text-[#C8A44A]" />
             <span className="text-xl sm:text-2xl font-bold text-[#ECEAE4] tracking-tight">
-              Google<span className="text-[#C8A44A]">Quick</span>
+              FrameTrace <span className="text-[#C8A44A]">Search</span>
+            </span>
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-[#1A1917] text-[#C8A44A] border border-[#C8A44A]/35">
+              Powered by FrameTrace Engine
             </span>
             <button
               type="button"

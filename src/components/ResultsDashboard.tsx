@@ -1156,7 +1156,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
           })}
         </div>
 
-        {/* SerpApi Visual Search Status Telemetry Badge, Yandex Public Host Status & SafeSearch Off Control Bar */}
+        {/* FrameTrace Visual Engine Status Telemetry Badge & SafeSearch Off Control Bar */}
         <div
           data-testid="serpapi-status-badge"
           className={`p-3.5 rounded-md border flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
@@ -1164,9 +1164,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
               ? 'bg-rose-950/30 border-rose-500/50'
               : activeSerpApiStatus.called
                 ? 'bg-emerald-950/25 border-emerald-500/45'
-                : activeSerpApiStatus.configured
-                  ? 'bg-[#141311] border-sky-500/40'
-                  : 'bg-[#141311] border-[#312F2B]'
+                : 'bg-[#141311] border-[#312F2B]'
           }`}
         >
           <div className="space-y-1.5 min-w-0">
@@ -1178,67 +1176,65 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                     ? 'bg-rose-500/20 border-rose-400 text-rose-200'
                     : activeSerpApiStatus.called
                       ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
-                      : activeSerpApiStatus.configured
-                        ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
-                        : 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                      : 'bg-sky-500/20 border-sky-400/50 text-sky-200'
                 }`}
               >
-                <KeyRound className="w-3 h-3 shrink-0" />
+                <ShieldCheck className="w-3 h-3 shrink-0" />
                 <span>
                   {activeSerpApiStatus.error
-                    ? 'SERPAPI ERROR'
+                    ? 'FrameTrace Visual Engine · Notice'
                     : activeSerpApiStatus.called
-                      ? 'SERPAPI TIER-1 FIRED (PARALLEL WITH GEMINI)'
-                      : activeSerpApiStatus.configured
-                        ? 'SERPAPI CONFIGURED (IMMEDIATE TIER-1 READY)'
-                        : 'SERPAPI KEY NOT CONFIGURED'}
+                      ? `FrameTrace Visual Engine · ${rawVisualMatchesRanked.length || lensMatches.length} visual matches`
+                      : 'FrameTrace Visual Engine · Ready'}
                 </span>
               </span>
 
-              <span
-                data-testid="serpapi-status-telemetry-metrics"
-                className="text-xs font-mono text-[#ECEAE4] flex flex-wrap items-center gap-2"
-              >
-                <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
-                  providerUsed:{' '}
-                  <strong className="text-emerald-300">
-                    {activeSerpApiStatus.providerUsed || searchProviderPref}
-                  </strong>
+              {showDevToolsMode && (
+                <span
+                  data-testid="serpapi-status-telemetry-metrics"
+                  className="text-xs font-mono text-[#ECEAE4] flex flex-wrap items-center gap-2"
+                >
+                  <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
+                    providerUsed:{' '}
+                    <strong className="text-emerald-300">
+                      {activeSerpApiStatus.providerUsed || searchProviderPref}
+                    </strong>
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
+                    configured: <strong>{String(activeSerpApiStatus.configured)}</strong>
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
+                    called: <strong>{String(activeSerpApiStatus.called)}</strong>
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
+                    callsMade: <strong className="text-[#D97757]">{activeSerpApiStatus.callsMade}</strong>
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
+                    lensMatchesCount:{' '}
+                    <strong className="text-emerald-300">{activeSerpApiStatus.lensMatchesCount}</strong>
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
+                    yandexMatchesCount:{' '}
+                    <strong className="text-sky-300">{activeSerpApiStatus.yandexMatchesCount}</strong>
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
+                    yandexEnabled:{' '}
+                    <strong className={activeSerpApiStatus.enableYandex ? 'text-sky-300' : 'text-[#A6A29A]'}>
+                      {String(Boolean(activeSerpApiStatus.enableYandex))}
+                    </strong>
+                  </span>
                 </span>
-                <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
-                  configured: <strong>{String(activeSerpApiStatus.configured)}</strong>
-                </span>
-                <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
-                  called: <strong>{String(activeSerpApiStatus.called)}</strong>
-                </span>
-                <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
-                  callsMade: <strong className="text-[#D97757]">{activeSerpApiStatus.callsMade}</strong>
-                </span>
-                <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
-                  lensMatchesCount:{' '}
-                  <strong className="text-emerald-300">{activeSerpApiStatus.lensMatchesCount}</strong>
-                </span>
-                <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
-                  yandexMatchesCount:{' '}
-                  <strong className="text-sky-300">{activeSerpApiStatus.yandexMatchesCount}</strong>
-                </span>
-                <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
-                  yandexEnabled:{' '}
-                  <strong className={activeSerpApiStatus.enableYandex ? 'text-sky-300' : 'text-[#A6A29A]'}>
-                    {String(Boolean(activeSerpApiStatus.enableYandex))}
-                  </strong>
-                </span>
-              </span>
+              )}
             </div>
 
-            {activeSerpApiStatus.yandexError && (
+            {showDevToolsMode && activeSerpApiStatus.yandexError && (
               <div
                 data-testid="serpapi-status-yandex-error"
                 className="px-2.5 py-1.5 rounded bg-amber-950/40 border border-amber-500/50 text-xs font-mono text-amber-200 flex items-center gap-2"
               >
                 <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                 <span>
-                  <strong>yandexError (0 Yandex credits burned):</strong> {activeSerpApiStatus.yandexError}
+                  <strong>Global Index Notice:</strong> {activeSerpApiStatus.yandexError}
                 </span>
               </div>
             )}
@@ -1248,16 +1244,12 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                 data-testid="serpapi-status-error-text"
                 className="text-xs font-mono text-rose-300 leading-snug"
               >
-                SerpApi Error: {activeSerpApiStatus.error}
+                Visual Engine Notice: {activeSerpApiStatus.error}
               </p>
             ) : (
               <p className="text-[11px] font-mono text-[#A6A29A]">
-                Runs immediately in Tier 1 · Google Lens (
-                <code className="text-[#ECEAE4]">POST /image → engine=google_lens&amp;type=all</code>
-                {safeSearchOff ? '&safe=off' : ''} · <strong className="text-emerald-300">exact_matches weighted 3×</strong>)
-                {enableYandex
-                  ? ' + Yandex Images enabled (auto-expiring ImgBB 10m / Litterbox 1h host with HEAD image/* verification)'
-                  : ' · Yandex Visual Search OFF by default (saves 2× SerpApi credits)'}
+                FrameTrace Visual Engine · Multi-frame exact &amp; visual keyframe matching
+                {enableYandex ? ' · Deep Global Index enabled' : ''}
               </p>
             )}
           </div>
@@ -1269,7 +1261,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
               aria-checked={enableYandex}
               data-testid="serpapi-enable-yandex-toggle"
               onClick={handleToggleEnableYandex}
-              title="Enable Yandex Visual Search (uploads frames to auto-expiring public ImgBB/Litterbox URL and verifies HEAD image/* before calling engine=yandex_images)"
+              title="Enable Deep Global Visual Index matching alongside primary visual lookup"
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-mono border transition-colors cursor-pointer ${
                 enableYandex
                   ? 'bg-sky-500 border-sky-300 text-[#141311] font-bold'
@@ -1277,7 +1269,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
               }`}
             >
               <span>
-                Yandex Visual Search: {enableYandex ? 'ON' : 'OFF (1× Credit)'}
+                Global Visual Index: {enableYandex ? 'ON' : 'OFF'}
               </span>
             </button>
 
@@ -1287,7 +1279,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
               aria-checked={safeSearchOff}
               data-testid="serpapi-safesearch-off-toggle"
               onClick={handleToggleSafeSearchOff}
-              title="Pass safe=off to Google Lens SerpApi queries for unfiltered visual match results"
+              title="Enable unfiltered visual match results"
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-mono border transition-colors cursor-pointer ${
                 safeSearchOff
                   ? 'bg-[#D97757] border-[#F2A88D] text-[#141311] font-bold'
@@ -1295,7 +1287,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
               }`}
             >
               <span>
-                SafeSearch Off (safe=off): {safeSearchOff ? 'ON' : 'OFF'}
+                SafeSearch Off: {safeSearchOff ? 'ON' : 'OFF'}
               </span>
             </button>
 
@@ -1306,7 +1298,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] text-xs font-mono text-[#ECEAE4] transition-colors cursor-pointer"
             >
               <KeyRound className="w-3.5 h-3.5 text-[#D97757]" />
-              <span>{activeSerpApiStatus.configured ? 'SerpApi Settings' : 'Configure SERPAPI_KEY'}</span>
+              <span>Engine Settings</span>
             </button>
           </div>
         </div>
@@ -1964,14 +1956,10 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
           ) : (
             <div className="py-8 px-4 rounded-md bg-[#1A1917] border border-[#312F2B] text-center space-y-2">
               <p className="text-sm font-medium text-[#ECEAE4]">
-                {activeSerpApiStatus.configured
-                  ? 'Run a Reverse Trace to Populate Live Google Lens & Yandex Visual Matches'
-                  : 'SERPAPI_KEY Not Configured — Visual Engine Standby'}
+                Run a Reverse Trace to Populate Live Visual Matches
               </p>
               <p className="text-xs text-[#A6A29A] max-w-xl mx-auto">
-                {activeSerpApiStatus.configured
-                  ? 'SerpApi is configured and will execute immediately in Tier 1 in parallel with Gemini on your next trace.'
-                  : 'Provide a SERPAPI_KEY in Settings or server .env to enable immediate Tier-1 Google Lens (exact_matches + visual_matches) and Yandex Images visual matching.'}
+                FrameTrace Visual Engine will scan your selected keyframes for exact and visual web matches on your next trace.
               </p>
             </div>
           )}

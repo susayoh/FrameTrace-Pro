@@ -31,6 +31,12 @@ import {
   QaTelemetrySummary,
   runQaFusionPipeline,
 } from './qaEngine';
+import {
+  fetchDirectDuckDuckGoWeb,
+  fetchDirectRedditSearch,
+  fetchYouTubeDataApiVideos,
+  FreeProviderSearchItem,
+} from './freeProviders';
 
 export {
   extractCleanUrlHostname,
@@ -799,31 +805,93 @@ export async function runQuickSearch(
     };
   }
 
-  let rawSearxngResults: QuickSearchResultItem[] = [];
-  let unresponsiveEngines: string[] = [];
+  const mapFreeItemToQuickResult = (item: FreeProviderSearchItem): QuickSearchResultItem => ({
+    title: item.title,
+    url: item.url,
+    snippet: item.snippet,
+    thumbnail: item.thumbnail,
+    imgSrc: item.imgSrc,
+    duration: item.duration,
+    publishedDate: item.publishedDate,
+    engine: item.engine,
+    engines: item.engines,
+    enginesMatched: item.enginesMatched,
+    displayDomain: item.displayDomain,
+  });
 
-  try {
-    const searxng = await querySearxngCategory({
-      query,
-      tab,
-      pageno,
-      safeSearchOff: effectiveSafeSearchOff,
-      searxngUrl: opts.searxngUrl,
-    });
-    rawSearxngResults = searxng.results;
-    unresponsiveEngines = searxng.unresponsiveEngines;
-  } catch {
-    // SearXNG failed or timed out — fall back to Zero-Key DuckDuckGo
+  let combinedResults: QuickSearchResultItem[] = [];
+  let unresponsiveEngines: string[] = [];
+  const isUnfiltered =
+    opts.category === 'unfiltered' || intent.resolvedCategory === 'unfiltered';
+
+  if (tab === 'all') {
+    const [searxSettled, ddgSettled, redditSettled] = await Promise.allSettled([
+      querySearxngCategory({
+        query,
+        tab: 'all',
+        pageno,
+        safeSearchOff: effectiveSafeSearchOff,
+        searxngUrl: opts.searxngUrl,
+      }),
+      fetchDirectDuckDuckGoWeb(query, effectiveSafeSearchOff),
+      fetchDirectRedditSearch(query, effectiveSafeSearchOff),
+    ]);
+
+    if (searxSettled.status === 'fulfilled') {
+      combinedResults.push(...searxSettled.value.results);
+      unresponsiveEngines = searxSettled.value.unresponsiveEngines;
+    }
+    if (ddgSettled.status === 'fulfilled' && ddgSettled.value.length > 0) {
+      combinedResults.push(...ddgSettled.value.map(mapFreeItemToQuickResult));
+    }
+    if (redditSettled.status === 'fulfilled' && redditSettled.value.length > 0) {
+      combinedResults.push(...redditSettled.value.map(mapFreeItemToQuickResult));
+    }
+  } else if (tab === 'videos') {
+    const [searxSettled, ytSettled] = await Promise.allSettled([
+      querySearxngCategory({
+        query,
+        tab: 'videos',
+        pageno,
+        safeSearchOff: effectiveSafeSearchOff,
+        searxngUrl: opts.searxngUrl,
+      }),
+      isUnfiltered
+        ? Promise.resolve([] as FreeProviderSearchItem[])
+        : fetchYouTubeDataApiVideos(query, effectiveSafeSearchOff),
+    ]);
+
+    if (searxSettled.status === 'fulfilled') {
+      combinedResults.push(...searxSettled.value.results);
+      unresponsiveEngines = searxSettled.value.unresponsiveEngines;
+    }
+    if (ytSettled.status === 'fulfilled' && ytSettled.value.length > 0) {
+      combinedResults.push(...ytSettled.value.map(mapFreeItemToQuickResult));
+    }
+  } else {
+    try {
+      const searxng = await querySearxngCategory({
+        query,
+        tab,
+        pageno,
+        safeSearchOff: effectiveSafeSearchOff,
+        searxngUrl: opts.searxngUrl,
+      });
+      combinedResults = searxng.results;
+      unresponsiveEngines = searxng.unresponsiveEngines;
+    } catch {
+      // SearXNG failed or timed out — fall back to Zero-Key DuckDuckGo below
+    }
   }
 
-  // Zero-key DuckDuckGo fallback if SearXNG returned 0 results
-  if (rawSearxngResults.length === 0) {
+  // Zero-key DuckDuckGo fallback if all primary engines returned 0 results
+  if (combinedResults.length === 0) {
     const ddgFallback = await fetchZeroKeyDuckDuckGoFallback({
       query,
       isVideo: tab === 'videos',
       safeSearchOff: effectiveSafeSearchOff,
     });
-    rawSearxngResults = ddgFallback.map((d) => ({
+    combinedResults = ddgFallback.map((d) => ({
       title: d.title,
       url: d.url,
       snippet: d.snippet,
@@ -835,7 +903,7 @@ export async function runQuickSearch(
     }));
   }
 
-  const qaOutcome = runQaFusionPipeline(rawSearxngResults, {
+  const qaOutcome = runQaFusionPipeline(combinedResults, {
     query,
     category: intent.resolvedCategory,
     tab,

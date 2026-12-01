@@ -83,6 +83,12 @@ import {
   QaTelemetrySummary,
   runQaFusionPipeline,
 } from './qaEngine';
+import {
+  fetchDirectDuckDuckGoWeb,
+  fetchDirectRedditSearch,
+  fetchYouTubeDataApiVideos,
+  FreeProviderSearchItem,
+} from './freeProviders';
 
 function normalizeUrlForDedup(rawUrl: string): string {
   return normalizeUrlForEnricher(rawUrl);
@@ -110,13 +116,13 @@ export function computeResultDisplayDomain(
 }
 
 const INTERNAL_SEARCH_ENGINE_TOKEN_REGEX =
-  /^(?:google\s*cse|google[_\s]+videos?|google[_\s]+web|google|bing[_\s]+videos?|bing|brave[._\s]+videos?|brave|sepiasearch|sepia|peertube|searxng|duckduckgo|ddg|yandex[_\s]+web|yandex|serper(?:\.dev)?|serpapi|qwant|startpage|yahoo|mojeek)(?:\s+distribution)?$/i;
+  /^(?:google\s*cse|google[_\s]+videos?|google[_\s]+web|google|bing[_\s]+videos?|bing|brave[._\s]+videos?|brave|sepiasearch|sepia|peertube|searxng|duckduckgo|ddg|yandex[_\s]+web|yandex|serper(?:\.dev)?|serpapi|qwant|startpage|yahoo|mojeek|youtube[_\s]+api|reddit[_\s]+json)(?:\s+distribution)?$/i;
 
 const RAW_TRACKING_PREFIX_TOKEN_REGEX =
   /^(?:go|www\d*|m|mobile|amp|http|https|com|org|net|tv|io|co|web|cdn|static)(?:\s+distribution|\s*\([^)]*\))?$/i;
 
 const EMBEDDED_SEARCH_ENGINE_LABEL_REGEX =
-  /\b(?:google\s*cse|google[_\s]+videos|bing[_\s]+videos|brave[._\s]+videos|sepiasearch|searxng|duckduckgo|yandex|serper(?:\.dev)?|serpapi)\b/i;
+  /\b(?:google\s*cse|google[_\s]+videos|bing[_\s]+videos|brave[._\s]+videos|sepiasearch|searxng|duckduckgo|yandex|serper(?:\.dev)?|serpapi|youtube_api|reddit_json)\b/i;
 
 /**
  * Checks whether a string is a raw tracking prefix (`go`, `www`, `http`, `com`) or a search engine /
@@ -2829,27 +2835,89 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
   let yandexSkippedInSearxngOnlyMode = false;
   let yandexSkipNote: string | undefined;
 
+  const appendFreeProviderResults = (
+    freeItems: FreeProviderSearchItem[],
+    providerLabel: string,
+    queryExecutedStr: string
+  ) => {
+    if (!Array.isArray(freeItems) || freeItems.length === 0) return;
+    matchedEnginesSet.add(providerLabel);
+    providersUsedSet.add('searxng');
+    for (let i = 0; i < freeItems.length; i++) {
+      const fItem = freeItems[i];
+      const cleanUrl = unwrapSearchRedirectUrl(fItem.url) || fItem.url;
+      if (!cleanUrl) continue;
+      if (excludeEncyclopedia && isEncyclopediaOrBioUrl(cleanUrl)) continue;
+      const domain = computeResultDisplayDomain(cleanUrl, fItem.displayDomain);
+      const platform = resolveFriendlyPlatformName(cleanUrl, fItem.channelOrAuthor);
+      const mappedEngine: 'google_videos' | 'google' = fItem.isVideo ? 'google_videos' : 'google';
+      if (mappedEngine === 'google_videos') {
+        googleVideosCount += 1;
+      } else {
+        googleWebCount += 1;
+      }
+      rawCollected.push({
+        id: `${providerLabel}_${i + 1}_${normalizeUrlForDedup(cleanUrl).slice(0, 32)}`,
+        position: rawCollected.length + 1,
+        title: fItem.title || domain,
+        url: cleanUrl,
+        normalizedUrl: normalizeUrlForDedup(cleanUrl),
+        domain,
+        platform,
+        engine: mappedEngine,
+        provider: 'searxng',
+        source: providerLabel,
+        engines: fItem.engines,
+        matchedEngines: fItem.engines,
+        enginesMatched: fItem.enginesMatched,
+        isVideo: fItem.isVideo,
+        thumbnail: fItem.thumbnail,
+        imageUrl: fItem.thumbnail,
+        previewImageUrl: fItem.thumbnail,
+        duration: fItem.duration,
+        publishedDate: fItem.publishedDate,
+        channelOrAuthor: fItem.channelOrAuthor,
+        snippet: fItem.snippet,
+        queryExecuted: queryExecutedStr,
+        isFresh: searchRound > 1,
+        searchRound,
+      });
+    }
+  };
+
   if (canUseSearxngPrimary) {
     const fanoutPrimaryQuery =
       queryPlan.queries[0] || params.description.trim();
-    const fanoutOutcome = await executeDeepFanoutSearxngSearch({
-      rawQuery: fanoutPrimaryQuery,
-      category: resolvedCategory,
-      subjectCategory: cleanLegacySubjectCategory,
-      visualTrait: params.visualDetailsHint,
-      rememberedQuote: params.quoteOrDialogueHint,
-      eraOrYear: params.eraOrYearHint,
-      searchDepth,
-      searchRound,
-      excludeUrls,
-      customBoostDomains,
-      engineMode,
-      searxngUrl: cleanSearxngUrl,
-      safeSearchOff,
-      excludeEncyclopedia,
-      aiClient: params.aiClient,
-      fetchImpl: params.fetchImpl,
-    });
+    const [fanoutOutcome, ddgDirectItems, redditDirectItems, ytApiItems] = await Promise.all([
+      executeDeepFanoutSearxngSearch({
+        rawQuery: fanoutPrimaryQuery,
+        category: resolvedCategory,
+        subjectCategory: cleanLegacySubjectCategory,
+        visualTrait: params.visualDetailsHint,
+        rememberedQuote: params.quoteOrDialogueHint,
+        eraOrYear: params.eraOrYearHint,
+        searchDepth,
+        searchRound,
+        excludeUrls,
+        customBoostDomains,
+        engineMode,
+        searxngUrl: cleanSearxngUrl,
+        safeSearchOff,
+        excludeEncyclopedia,
+        aiClient: params.aiClient,
+        fetchImpl: params.fetchImpl,
+      }),
+      fetchDirectDuckDuckGoWeb(fanoutPrimaryQuery, safeSearchOff, params.fetchImpl),
+      fetchDirectRedditSearch(fanoutPrimaryQuery, safeSearchOff, params.fetchImpl),
+      isUnfilteredCategory
+        ? Promise.resolve([] as FreeProviderSearchItem[])
+        : fetchYouTubeDataApiVideos(
+            fanoutPrimaryQuery,
+            safeSearchOff,
+            undefined,
+            params.fetchImpl
+          ),
+    ]);
 
     totalCallsMade += fanoutOutcome.callsMade;
     anglesSearched = fanoutOutcome.anglesSearched;
@@ -2873,9 +2941,19 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
       }
     }
 
-    if (fanoutOutcome.results.length > 0 || fanoutOutcome.totalDedupedBeforeSeenFilter > 0) {
+    const hasFreeProviderHits =
+      ddgDirectItems.length > 0 || redditDirectItems.length > 0 || ytApiItems.length > 0;
+
+    if (
+      fanoutOutcome.results.length > 0 ||
+      fanoutOutcome.totalDedupedBeforeSeenFilter > 0 ||
+      hasFreeProviderHits
+    ) {
       searxngDeepFanoutSucceeded = true;
       providersUsedSet.add('searxng');
+      if (totalCallsMade === 0 && hasFreeProviderHits) {
+        totalCallsMade += 1;
+      }
 
       for (let i = 0; i < fanoutOutcome.results.length; i++) {
         const res = fanoutOutcome.results[i];
@@ -2919,6 +2997,13 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
           isFresh: res.isFresh,
           searchRound: res.searchRound || searchRound,
         });
+      }
+
+      // Append parallel free providers (Direct DuckDuckGo Web, Direct Reddit JSON, YouTube Data API v3)
+      appendFreeProviderResults(ddgDirectItems, 'duckduckgo', fanoutPrimaryQuery);
+      appendFreeProviderResults(redditDirectItems, 'reddit', fanoutPrimaryQuery);
+      if (!isUnfilteredCategory) {
+        appendFreeProviderResults(ytApiItems, 'youtube_api', fanoutPrimaryQuery);
       }
 
       if (fanoutOutcome.generalWebResultsCount > 0 && googleWebCount === 0) {
@@ -3031,22 +3116,38 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
   }
 
   // 100% Zero-Key Guest Mode: If no paid API keys caused results to be empty and SearXNG was unreachable or skipped,
-  // run zero-key DuckDuckGo HTML fallback so any guest can use FrameTrace out-of-the-box with zero keys.
+  // run zero-key providers (Direct DuckDuckGo Web, Direct Reddit JSON, YouTube Data API v3, and DuckDuckGo HTML fallback)
+  // in parallel so any guest can use FrameTrace out-of-the-box with zero keys.
   if (rawCollected.length === 0 && !cleanSerpKey && !cleanSerperKey) {
     const primaryFallbackQuery = queryPlan.queries[0] || params.description.trim();
-    const ddgFallbackItems = await fetchZeroKeyDuckDuckGoFallback({
-      query: primaryFallbackQuery,
-      isVideo: engineMode === 'google_videos' || engineMode === 'all',
-      safeSearchOff,
-      fetchImpl: params.fetchImpl,
-    });
+    const [ddgDirect, redditDirect, ytDirect, ddgFallbackItems] = await Promise.all([
+      fetchDirectDuckDuckGoWeb(primaryFallbackQuery, safeSearchOff, params.fetchImpl),
+      fetchDirectRedditSearch(primaryFallbackQuery, safeSearchOff, params.fetchImpl),
+      isUnfilteredCategory
+        ? Promise.resolve([] as FreeProviderSearchItem[])
+        : fetchYouTubeDataApiVideos(
+            primaryFallbackQuery,
+            safeSearchOff,
+            undefined,
+            params.fetchImpl
+          ),
+      fetchZeroKeyDuckDuckGoFallback({
+        query: primaryFallbackQuery,
+        isVideo: engineMode === 'google_videos' || engineMode === 'all',
+        safeSearchOff,
+        fetchImpl: params.fetchImpl,
+      }),
+    ]);
+
+    appendFreeProviderResults(ddgDirect, 'duckduckgo', primaryFallbackQuery);
+    appendFreeProviderResults(redditDirect, 'reddit', primaryFallbackQuery);
+    if (!isUnfilteredCategory) {
+      appendFreeProviderResults(ytDirect, 'youtube_api', primaryFallbackQuery);
+    }
+
     if (ddgFallbackItems.length > 0) {
-      totalCallsMade += 1;
-      providersUsedSet.add('searxng');
       matchedEnginesSet.add('duckduckgo');
-      if (!executedQueries.includes(primaryFallbackQuery)) {
-        executedQueries.push(primaryFallbackQuery);
-      }
+      providersUsedSet.add('searxng');
       for (let i = 0; i < ddgFallbackItems.length; i++) {
         const ddg = ddgFallbackItems[i];
         const cleanUrl = unwrapSearchRedirectUrl(ddg.url) || ddg.url;
@@ -3057,7 +3158,7 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
         else googleWebCount += 1;
         rawCollected.push({
           id: `ddg_zero_${i + 1}_${normalizeUrlForDedup(cleanUrl).slice(0, 32)}`,
-          position: i + 1,
+          position: rawCollected.length + 1,
           title: ddg.title || domain,
           url: cleanUrl,
           normalizedUrl: normalizeUrlForDedup(cleanUrl),
@@ -3077,6 +3178,13 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
           queryExecuted: primaryFallbackQuery,
           searchRound,
         });
+      }
+    }
+
+    if (rawCollected.length > 0) {
+      totalCallsMade += 1;
+      if (!executedQueries.includes(primaryFallbackQuery)) {
+        executedQueries.push(primaryFallbackQuery);
       }
     }
   }

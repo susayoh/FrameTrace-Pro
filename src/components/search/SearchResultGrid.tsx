@@ -284,13 +284,13 @@ export const SearchResultGrid: React.FC<SearchResultGridProps> = ({
             className="rounded-xl bg-[#181715] border border-[#2E2C29] p-6 text-center space-y-2"
           >
             <p className="text-xs font-semibold text-[#ECEAE4]">
-              Ready for Real SerpApi Video &amp; Web Search
+              Ready for FrameTrace Video &amp; Web Search
             </p>
             <p className="text-xs text-[#A6A29A] max-w-lg mx-auto leading-relaxed">
-              Select an engine above (<strong className="text-[#ECEAE4]">Google Videos</strong>,{' '}
-              <strong className="text-[#ECEAE4]">Google Web</strong>,{' '}
-              <strong className="text-[#ECEAE4]">Yandex Web</strong>, or{' '}
-              <strong className="text-[#ECEAE4]">All Engines</strong>), describe the video or scene, and click{' '}
+              Select a search mode above (<strong className="text-[#ECEAE4]">Videos</strong>,{' '}
+              <strong className="text-[#ECEAE4]">Web</strong>,{' '}
+              <strong className="text-[#ECEAE4]">Global Index</strong>, or{' '}
+              <strong className="text-[#ECEAE4]">All Sources</strong>), describe the video or scene, and click{' '}
               <strong className="text-[#ECEAE4]">Find Matches</strong>.
             </p>
           </div>
@@ -855,12 +855,14 @@ export const SearchResultGrid: React.FC<SearchResultGridProps> = ({
                             <span
                               data-testid={`describe-result-provider-pill-${idx}`}
                               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-semibold border truncate max-w-[165px] ${engineBadgeMeta.badgeClassName}`}
-                              title={`Search engine source: ${engineBadgeMeta.fullLabel}`}
+                              title={item.isVideo ? 'FrameTrace Video Index' : 'FrameTrace Web Index'}
                             >
                               <span
                                 className={`w-1.5 h-1.5 rounded-full shrink-0 ${engineBadgeMeta.dotClassName}`}
                               />
-                              <span className="truncate">{engineBadgeMeta.fullLabel}</span>
+                              <span className="truncate">
+                                {item.isVideo ? 'FrameTrace Video' : 'FrameTrace Web'}
+                              </span>
                             </span>
                             <span
                               data-testid={`describe-result-match-pill-${idx}`}
@@ -981,13 +983,13 @@ export const SearchResultGrid: React.FC<SearchResultGridProps> = ({
                           </a>
                           <span
                             data-testid={`describe-result-title-source-badge-${idx}`}
-                            title={`Indexed via ${engineBadgeMeta.fullLabel}`}
+                            title={item.isVideo ? 'Indexed via FrameTrace Video' : 'Indexed via FrameTrace Web'}
                             className={`shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold border ${engineBadgeMeta.badgeClassName}`}
                           >
                             <span
                               className={`w-1.5 h-1.5 rounded-full shrink-0 ${engineBadgeMeta.dotClassName}`}
                             />
-                            <span>{engineBadgeMeta.shortLabel}</span>
+                            <span>{item.isVideo ? 'Video' : 'Web'}</span>
                           </span>
                         </div>
 
@@ -1510,7 +1512,7 @@ export const SearchResultGrid: React.FC<SearchResultGridProps> = ({
                                     <span
                                       className={`w-1 h-1 rounded-full ${miniBadgeMeta.dotClassName}`}
                                     />
-                                    <span>{miniBadgeMeta.shortLabel}</span>
+                                    <span>{item.isVideo ? 'FrameTrace Video' : 'FrameTrace Web'}</span>
                                   </span>
                                 </div>
                                 <div className="flex items-center justify-between gap-1.5 text-[10px] font-mono text-[#A6A29A]">
