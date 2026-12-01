@@ -3068,21 +3068,46 @@ const openPreviewAt = (
               </div>
             </div>
 
+            {/* Smooth Continuous Overall Progress Bar */}
+            <div className="h-1.5 w-full rounded-full bg-[#262421] overflow-hidden">
+              <div
+                data-testid="description-overall-progress-fill"
+                className="h-full rounded-full bg-gradient-to-r from-[#D97757] via-[#E59866] to-[#6B9E78]"
+                style={{
+                  width: `${Math.max(2, Math.min(100, progressPercent))}%`,
+                  transition: 'width 520ms cubic-bezier(0.22, 1, 0.36, 1)',
+                }}
+              />
+            </div>
+
             <div className="grid grid-cols-4 gap-1.5">
               {progressInfo.steps.map((step) => {
                 const isDone = step.status === 'completed';
                 const isCurrent = step.status === 'active';
+                const stageWidthPct =
+                  typeof step.fillPercent === 'number'
+                    ? step.fillPercent
+                    : isDone
+                      ? 100
+                      : isCurrent
+                        ? 66
+                        : 0;
                 return (
                   <div key={step.stepNumber} className="space-y-1">
                     <div className="h-1.5 w-full rounded-full bg-[#262421] overflow-hidden">
                       <div
-                        className={`h-full rounded-full transition-all duration-300 ${
+                        className={`h-full rounded-full ${
                           isDone
-                            ? 'w-full bg-[#6B9E78]'
+                            ? 'bg-[#6B9E78]'
                             : isCurrent
-                              ? 'w-2/3 bg-[#D97757]'
-                              : 'w-0 bg-transparent'
+                              ? 'bg-[#D97757]'
+                              : 'bg-transparent'
                         }`}
+                        style={{
+                          width: `${stageWidthPct}%`,
+                          transition:
+                            'width 520ms cubic-bezier(0.22, 1, 0.36, 1), background-color 350ms ease',
+                        }}
                       />
                     </div>
                     <div className="flex items-center justify-between text-[10px] font-mono">

@@ -1399,7 +1399,19 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
             </div>
           </div>
 
-          {/* Clean Segmented 4-Step Track */}
+          {/* Smooth Continuous Overall Search Progress Bar */}
+          <div className="h-2 w-full rounded-full bg-[#141311] overflow-hidden border border-[#2C2A27]">
+            <div
+              data-testid="dashboard-overall-progress-fill"
+              style={{
+                width: `${Math.max(4, Math.min(100, searchProgressPercent))}%`,
+                transition: 'width 550ms cubic-bezier(0.22, 1, 0.36, 1), background-color 400ms ease',
+              }}
+              className="h-full rounded-full bg-gradient-to-r from-[#D97757] via-[#E5A93C] to-[#6B9E78] will-change-[width]"
+            />
+          </div>
+
+          {/* Clean Segmented 4-Step Track with Smooth Width Transitions */}
           <div
             data-testid="dashboard-progress-steps-grid"
             className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-0.5"
@@ -1407,21 +1419,33 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
             {dashboardProgressStepInfo.steps.map((st) => {
               const isDone = st.status === 'completed';
               const isCurrent = st.status === 'active';
+              const stageWidthPct =
+                typeof st.fillPercent === 'number'
+                  ? st.fillPercent
+                  : isDone
+                    ? 100
+                    : isCurrent
+                      ? 66
+                      : 0;
               return (
                 <div key={st.stepNumber} className="space-y-1.5">
                   <div className="h-1.5 w-full rounded-full bg-[#141311] overflow-hidden border border-[#2C2A27]">
                     <div
-                      className={`h-full rounded-full transition-all duration-300 ${
+                      style={{
+                        width: `${stageWidthPct}%`,
+                        transition: 'width 520ms cubic-bezier(0.22, 1, 0.36, 1), background-color 350ms ease',
+                      }}
+                      className={`h-full rounded-full will-change-[width] ${
                         isDone
-                          ? 'w-full bg-[#6B9E78]'
+                          ? 'bg-[#6B9E78]'
                           : isCurrent
-                            ? 'w-2/3 bg-[#D97757]'
-                            : 'w-0 bg-transparent'
+                            ? 'bg-[#D97757]'
+                            : 'bg-transparent'
                       }`}
                     />
                   </div>
                   <div
-                    className={`flex items-center justify-between text-[11px] font-mono truncate ${
+                    className={`flex items-center justify-between text-[11px] font-mono truncate transition-colors duration-300 ${
                       isCurrent
                         ? 'text-[#ECEAE4] font-semibold'
                         : isDone
@@ -1547,18 +1571,18 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                 type="button"
                 onClick={handleExportPdfClick}
                 data-testid="export-pdf-btn"
-                title="Export the current investigation, including all identified metadata, forensic markers, and web match summaries, into a structured PDF report"
+                title="Generate a structured, multi-page PDF Forensic Report containing the Gemini analysis report, bookmarks, and all saved zoom snapshots"
                 className="inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold text-[#141311] bg-[#D97757] hover:bg-[#E28769] shadow-[0_0_14px_rgba(217,119,87,0.35)] rounded-md transition-colors whitespace-nowrap cursor-pointer"
               >
                 {pdfExportedNotice ? (
                   <>
                     <Check className="w-3.5 h-3.5" />
-                    <span>Exported PDF Report</span>
+                    <span>Exported Forensic Report</span>
                   </>
                 ) : (
                   <>
                     <FileDown className="w-3.5 h-3.5" />
-                    <span>Export PDF Report</span>
+                    <span>Export Forensic Report</span>
                   </>
                 )}
               </button>
@@ -2069,18 +2093,18 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                 type="button"
                 onClick={handleExportPdfClick}
                 data-testid="source-card-export-pdf-btn"
-                title="Download structured PDF investigation report with identified metadata, forensic markers, and web match summaries"
+                title="Generate a structured, multi-page PDF Forensic Report containing the Gemini analysis report, bookmarks, and all saved zoom snapshots"
                 className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-[#141311] bg-[#D97757] hover:bg-[#E28769] rounded-md transition-colors whitespace-nowrap cursor-pointer"
               >
                 {pdfExportedNotice ? (
                   <>
                     <Check className="w-3.5 h-3.5" />
-                    <span>PDF Report Downloaded</span>
+                    <span>Forensic Report Downloaded</span>
                   </>
                 ) : (
                   <>
                     <FileDown className="w-3.5 h-3.5" />
-                    <span>Export PDF Report</span>
+                    <span>Export Forensic Report</span>
                   </>
                 )}
               </button>

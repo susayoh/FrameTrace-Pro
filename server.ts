@@ -375,7 +375,16 @@ app.get('/api/preview-resolve', async (req: Request, res: Response) => {
  * No Gemini synthesis — raw SearXNG JSON, ~1-2s, 0 credits.
  */
 app.post('/api/quick-search', async (req: Request, res: Response) => {
-  const { query, tab, pageno, safeSearchOff, searxngUrl } = req.body || {};
+  const {
+    query,
+    tab,
+    pageno,
+    safeSearchOff,
+    searxngUrl,
+    nextCursor,
+    category,
+    customBlockedDomains,
+  } = req.body || {};
   if (typeof query !== 'string' || !query.trim()) {
     res.status(400).json({ error: 'Missing query' });
     return;
@@ -387,6 +396,9 @@ app.post('/api/quick-search', async (req: Request, res: Response) => {
       pageno: typeof pageno === 'number' ? pageno : 1,
       safeSearchOff: Boolean(safeSearchOff),
       searxngUrl: typeof searxngUrl === 'string' ? searxngUrl : undefined,
+      nextCursor: typeof nextCursor === 'string' ? nextCursor : undefined,
+      category: typeof category === 'string' ? category : undefined,
+      customBlockedDomains,
     });
     res.json(outcome);
   } catch (err: unknown) {

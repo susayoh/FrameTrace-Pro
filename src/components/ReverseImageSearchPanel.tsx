@@ -331,6 +331,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
   const imageFileInputRef = useRef<HTMLInputElement | null>(null);
   const previewImgRef = useRef<HTMLImageElement | null>(null);
   const loupeCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const dropZoneRef = useRef<HTMLDivElement | null>(null);
   const dragDepthRef = useRef<number>(0);
 
   useEffect(() => {
@@ -780,12 +781,68 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
     showNotice('Downloaded forensic still image');
   };
 
+  // Sync dropZone viewport dimensions and prevent page scrolling on mobile touch when loupe is active
+  useEffect(() => {
+    const el = dropZoneRef.current;
+    if (!el) return;
+
+    const syncViewportSize = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setLoupePointer((prev) => ({
+          ...prev,
+          viewportWidth: rect.width,
+          viewportHeight: rect.height,
+        }));
+      }
+    };
+
+    syncViewportSize();
+    window.addEventListener('resize', syncViewportSize);
+    return () => window.removeEventListener('resize', syncViewportSize);
+  }, [isLoupeActive, imageAsset.dataUrl]);
+
+  useEffect(() => {
+    const el = dropZoneRef.current;
+    if (!el || !isLoupeActive) return;
+
+    const handleTouch = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      if (e.cancelable) {
+        e.preventDefault();
+      }
+      e.stopPropagation();
+      const touch = e.touches[0];
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setLoupePointer({
+          normX: Math.max(0, Math.min(1, (touch.clientX - rect.left) / rect.width)),
+          normY: Math.max(0, Math.min(1, (touch.clientY - rect.top) / rect.height)),
+          viewportWidth: rect.width,
+          viewportHeight: rect.height,
+        });
+      }
+    };
+
+    el.addEventListener('touchstart', handleTouch, { passive: false });
+    el.addEventListener('touchmove', handleTouch, { passive: false });
+    return () => {
+      el.removeEventListener('touchstart', handleTouch);
+      el.removeEventListener('touchmove', handleTouch);
+    };
+  }, [isLoupeActive]);
+
+  const isCompactMobileViewport =
+    loupePointer.viewportWidth < 500 ||
+    (typeof window !== 'undefined' && window.innerWidth < 640);
+  const activeLensSize = isCompactMobileViewport ? 116 : 184;
+
   const loupeTransform = computeMagnifierLensTransform({
     normX: loupePointer.normX,
     normY: loupePointer.normY,
     viewportWidth: loupePointer.viewportWidth,
     viewportHeight: loupePointer.viewportHeight,
-    lensSize: 184,
+    lensSize: activeLensSize,
     zoomFactor: loupeZoomFactor,
   });
 
@@ -910,8 +967,8 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
       className="bg-[#22211E] border border-[#312F2B] rounded-lg overflow-hidden space-y-0"
     >
       {/* Top Section Header Bar */}
-      <div className="px-4 sm:px-6 py-4 border-b border-[#312F2B] bg-[#1A1917] flex flex-wrap items-center justify-between gap-3">
-        <div className="space-y-0.5">
+      <div className="px-3.5 sm:px-6 py-3.5 sm:py-4 border-b border-[#312F2B] bg-[#1A1917] flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
+        <div className="space-y-0.5 min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <ImageIcon className="w-4 h-4 text-[#D97757] shrink-0" />
             <h2 className="text-base sm:text-lg font-serif-editorial font-semibold text-[#ECEAE4] tracking-tight">
@@ -930,10 +987,10 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
           {statusNotice && (
             <span
               data-testid="image-search-status-notice"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-mono"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-mono max-w-full truncate"
             >
-              <Check className="w-3.5 h-3.5" />
-              <span>{statusNotice}</span>
+              <Check className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{statusNotice}</span>
             </span>
           )}
 
@@ -941,7 +998,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
             type="button"
             onClick={handleCopyImageMarkdown}
             data-testid="copy-image-markdown-btn"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap"
           >
             {imageMarkdownCopied ? (
               <>
@@ -962,9 +1019,9 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
       {activeExampleStill && (
         <div
           data-testid="example-photo-demo-banner"
-          className="px-4 sm:px-6 py-2.5 bg-[#E5A93C]/10 border-b border-[#E5A93C]/30 flex flex-wrap items-center justify-between gap-2"
+          className="px-3.5 sm:px-6 py-2.5 bg-[#E5A93C]/10 border-b border-[#E5A93C]/30 flex flex-wrap items-center justify-between gap-2"
         >
-          <div className="flex flex-wrap items-center gap-2 text-xs text-[#ECEAE4]">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[#ECEAE4] min-w-0">
             <span className="px-2 py-0.5 rounded font-mono text-[10px] font-semibold uppercase tracking-wider bg-[#E5A93C]/20 text-[#E5A93C] border border-[#E5A93C]/40">
               EXAMPLE PHOTO (PRELOADED DEMO)
             </span>
@@ -989,10 +1046,10 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
       {/* Main 12-Column Split Workstation: Left 7 Cols Image Inspector & Ingestion / Right 5 Cols Pipeline Controls */}
       <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[#312F2B] border-b border-[#312F2B]">
         {/* Left 7 Columns: Standalone Image Viewport, Optical Loupe & Quick Crop */}
-        <div className="lg:col-span-7 flex flex-col justify-between">
+        <div className="lg:col-span-7 flex flex-col justify-between min-w-0">
           {/* Image Inspector Toolbar */}
-          <div className="px-4 sm:px-5 py-3 border-b border-[#312F2B] flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+          <div className="px-3.5 sm:px-5 py-2.5 sm:py-3 border-b border-[#312F2B] flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs font-mono min-w-0">
               {activeExampleStill && (
                 <span
                   data-testid="example-photo-toolbar-badge"
@@ -1001,7 +1058,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                   EXAMPLE PHOTO
                 </span>
               )}
-              <span className="text-[#ECEAE4] font-semibold truncate max-w-[180px] sm:max-w-[240px]">
+              <span className="text-[#ECEAE4] font-semibold truncate max-w-[140px] sm:max-w-[240px]">
                 {imageAsset.filename}
               </span>
               <span aria-hidden="true" className="text-[#6E6A63]">·</span>
@@ -1018,7 +1075,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                 data-testid="standalone-image-grid-toggle-btn"
                 aria-pressed={showOpticalReticleGrid}
                 onClick={() => setShowOpticalReticleGrid((prev) => !prev)}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-mono border transition-colors ${
+                className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded text-[11px] sm:text-xs font-mono border transition-colors ${
                   showOpticalReticleGrid
                     ? 'bg-[#2C2A26] border-[#D97757]/70 text-[#ECEAE4] font-semibold'
                     : 'bg-[#1A1917] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
@@ -1032,7 +1089,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                 data-testid="standalone-image-loupe-btn"
                 aria-pressed={isLoupeActive}
                 onClick={() => setIsLoupeActive((prev) => !prev)}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-mono border transition-colors ${
+                className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded text-[11px] sm:text-xs font-mono border transition-colors ${
                   isLoupeActive
                     ? 'bg-[#D97757] border-[#D97757] text-[#141311] font-semibold'
                     : 'bg-[#1A1917] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
@@ -1084,7 +1141,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                 data-testid="standalone-image-contrast-btn"
                 aria-pressed={isHighContrastStill}
                 onClick={() => setIsHighContrastStill((prev) => !prev)}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-mono border transition-colors ${
+                className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded text-[11px] sm:text-xs font-mono border transition-colors ${
                   isHighContrastStill
                     ? 'bg-[#D97757] border-[#D97757] text-[#141311] font-semibold'
                     : 'bg-[#1A1917] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
@@ -1098,7 +1155,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                 type="button"
                 onClick={handleDownloadStill}
                 title="Download current forensic still image"
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-mono bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] text-[#ECEAE4] transition-colors"
+                className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded text-[11px] sm:text-xs font-mono bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] text-[#ECEAE4] transition-colors"
               >
                 <Download className="w-3 h-3 text-[#D97757]" />
                 <span className="hidden sm:inline">Save Still</span>
@@ -1108,6 +1165,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
 
           {/* Drag & Drop Image Canvas with Ambient Backglow, Optical Reticle HUD & Multi-Power Magnifier Loupe */}
           <div
+            ref={dropZoneRef}
             data-testid="standalone-image-drop-zone"
             onDragEnter={(e) => {
               e.preventDefault();
@@ -1154,22 +1212,8 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                 });
               }
             }}
-            onTouchMove={(e) => {
-              if (!isLoupeActive) return;
-              const touch = e.touches[0];
-              if (!touch) return;
-              const rect = e.currentTarget.getBoundingClientRect();
-              if (rect.width > 0 && rect.height > 0) {
-                setLoupePointer({
-                  normX: Math.max(0, Math.min(1, (touch.clientX - rect.left) / rect.width)),
-                  normY: Math.max(0, Math.min(1, (touch.clientY - rect.top) / rect.height)),
-                  viewportWidth: rect.width,
-                  viewportHeight: rect.height,
-                });
-              }
-            }}
-            className={`relative bg-[#0E0D0C] aspect-video max-h-[380px] w-full flex items-center justify-center overflow-hidden group ${
-              isLoupeActive ? 'cursor-none' : ''
+            className={`relative bg-[#0E0D0C] aspect-video max-h-[380px] w-full flex items-center justify-center overflow-hidden group select-none ${
+              isLoupeActive ? 'cursor-none touch-none' : ''
             }`}
           >
             {/* Ambient Color-Matched Blurred Backdrop so non-16:9 or letterboxed stills have darkroom depth */}
@@ -1196,27 +1240,55 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
               className="relative z-10 w-full h-full object-contain select-none shadow-[0_12px_40px_rgba(0,0,0,0.85)]"
             />
 
-            {/* Cinema Darkroom Optical Reticle Framing HUD (clean perimeter brackets without center white crosshairs) */}
+            {/* Photo Crop Frame & Rule-of-Thirds Grid Reticle HUD with Top-Left Aspect Ratio Badge */}
             {showOpticalReticleGrid && (
               <div
                 data-testid="standalone-image-optical-reticle-hud"
                 className="absolute inset-0 z-20 pointer-events-none"
               >
-                {/* Corner Optical Viewfinder Brackets */}
-                <div className="absolute top-3 left-3 w-4 h-4 border-t-2 border-l-2 border-[#D97757]/75" />
-                <div className="absolute top-3 right-3 w-4 h-4 border-t-2 border-r-2 border-[#D97757]/75" />
-                <div className="absolute bottom-3 left-3 w-4 h-4 border-b-2 border-l-2 border-[#D97757]/75" />
-                <div className="absolute bottom-3 right-3 w-4 h-4 border-b-2 border-r-2 border-[#D97757]/75" />
+                {/* Clean Photo Crop Frame & 3x3 Rule-of-Thirds Grid */}
+                <div
+                  data-testid="standalone-image-photo-lens-grid"
+                  className="absolute inset-2.5 sm:inset-3 border border-white/75"
+                >
+                  {/* Vertical Rule-of-Thirds Grid Lines (33.333% & 66.667%) */}
+                  <div className="absolute inset-y-0 left-1/3 w-px bg-white/75 shadow-[0_0_2px_rgba(0,0,0,0.45)]" />
+                  <div className="absolute inset-y-0 left-2/3 w-px bg-white/75 shadow-[0_0_2px_rgba(0,0,0,0.45)]" />
 
-                {/* Top-Left Image Size Badge */}
-                <div className="absolute top-3.5 left-5 px-2 py-0.5 rounded bg-[#141311]/80 backdrop-blur-xs border border-[#312F2B]/90 text-[10px] font-mono text-[#ECEAE4] flex items-center gap-1.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                  <span>{imageAsset.width}×{imageAsset.height} ({aspectLabel})</span>
+                  {/* Horizontal Rule-of-Thirds Grid Lines (33.333% & 66.667%) */}
+                  <div className="absolute inset-x-0 top-1/3 h-px bg-white/75 shadow-[0_0_2px_rgba(0,0,0,0.45)]" />
+                  <div className="absolute inset-x-0 top-2/3 h-px bg-white/75 shadow-[0_0_2px_rgba(0,0,0,0.45)]" />
+
+                  {/* Thick White Corner L-Handles */}
+                  <div className="absolute -top-[2px] -left-[2px] w-4 h-4 sm:w-5 sm:h-5 border-t-[3px] border-l-[3px] border-white rounded-tl-[1px]" />
+                  <div className="absolute -top-[2px] -right-[2px] w-4 h-4 sm:w-5 sm:h-5 border-t-[3px] border-r-[3px] border-white rounded-tr-[1px]" />
+                  <div className="absolute -bottom-[2px] -left-[2px] w-4 h-4 sm:w-5 sm:h-5 border-b-[3px] border-l-[3px] border-white rounded-bl-[1px]" />
+                  <div className="absolute -bottom-[2px] -right-[2px] w-4 h-4 sm:w-5 sm:h-5 border-b-[3px] border-r-[3px] border-white rounded-br-[1px]" />
+
+                  {/* Thick White Midpoint Edge Handles (Top, Bottom, Left, Right) */}
+                  <div className="absolute -top-[2px] left-1/2 -translate-x-1/2 w-6 sm:w-8 h-[3px] bg-white rounded-full" />
+                  <div className="absolute -bottom-[2px] left-1/2 -translate-x-1/2 w-6 sm:w-8 h-[3px] bg-white rounded-full" />
+                  <div className="absolute -left-[2px] top-1/2 -translate-y-1/2 h-6 sm:h-8 w-[3px] bg-white rounded-full" />
+                  <div className="absolute -right-[2px] top-1/2 -translate-y-1/2 h-6 sm:h-8 w-[3px] bg-white rounded-full" />
+                </div>
+
+                {/* Top-Left Aspect Ratio & Resolution HUD Badge */}
+                <div className="absolute top-4 left-4 sm:top-5 sm:left-5">
+                  <div
+                    data-testid="reticle-hud-aspect-ratio-badge"
+                    className="px-2 py-0.5 rounded bg-[#141311]/85 backdrop-blur-xs border border-white/30 text-[10px] font-mono text-[#ECEAE4] inline-flex items-center gap-1.5 shadow-md"
+                  >
+                    <span className="text-white font-semibold">
+                      {imageAsset.isCropped ? `${imageAsset.activeRatio} CROP` : aspectLabel}
+                    </span>
+                    <span aria-hidden="true" className="text-[#6E6A63]">·</span>
+                    <span className="text-[#A6A29A]">{imageAsset.width}×{imageAsset.height}</span>
+                  </div>
                 </div>
               </div>
             )}
 
-            {/* Floating Optical Loupe on Standalone Image (HTML5 Canvas pixel-accurate zoom, no center crosshair) */}
+            {/* Floating Optical Loupe on Standalone Image (HTML5 Canvas pixel-accurate zoom, compact on mobile) */}
             {isLoupeActive && (
               <div
                 data-testid="standalone-image-magnifying-glass"
@@ -1243,13 +1315,13 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                 {/* Subtle Perimeter Optical Bezel Ring (unobstructed center view) */}
                 <div className="absolute inset-1.5 rounded-full border border-[#D97757]/25 pointer-events-none" />
                 {/* Bottom Telemetry Readout Pill with Live Sampled Hex Swatch */}
-                <div className="absolute bottom-2 inset-x-0 flex justify-center pointer-events-none">
+                <div className="absolute bottom-1.5 sm:bottom-2 inset-x-0 flex justify-center pointer-events-none">
                   <span
                     data-testid="standalone-image-loupe-readout"
-                    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#141311]/92 border border-[#D97757]/60 text-[9px] font-mono text-[#ECEAE4] font-semibold shadow-md"
+                    className="inline-flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-2 py-0.5 rounded-full bg-[#141311]/92 border border-[#D97757]/60 text-[8px] sm:text-[9px] font-mono text-[#ECEAE4] font-semibold shadow-md"
                   >
                     <span className="text-[#D97757] font-bold">{loupeZoomFactor}×</span>
-                    <span className="text-[#A6A29A]">
+                    <span className="hidden sm:inline text-[#A6A29A]">
                       {loupeSampledCoords.x},{loupeSampledCoords.y}
                     </span>
                     <span
@@ -1283,11 +1355,39 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
             </AnimatePresence>
           </div>
 
-          {/* Bottom Ingestion & Aspect-Ratio Crop Deck */}
-          <div className="px-4 sm:px-5 py-3.5 border-t border-[#312F2B] bg-[#1A1917] space-y-3">
-            {/* Primary Image Upload / Paste / URL / Sample Controls */}
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
+          {/* Bottom Ingestion & Symmetrical Aspect-Ratio Crop Deck */}
+          <div className="px-3.5 sm:px-5 py-3.5 border-t border-[#312F2B] bg-[#1A1917] space-y-3">
+            {/* Symmetrical Centered Aspect-Ratio Lens Framing Bar */}
+            <div className="flex flex-col items-center justify-center gap-1.5 pb-2.5 border-b border-[#2A2824]">
+              <div className="flex items-center justify-center gap-1.5 text-[10px] font-mono uppercase tracking-wider text-[#A6A29A]">
+                <Crop className="w-3 h-3 text-[#D97757]" />
+                <span>Optical Aspect Ratio Crop</span>
+              </div>
+              <div className="grid grid-cols-5 gap-1.5 w-full max-w-md">
+                {(['original', '16:9', '4:3', '1:1', '9:16'] as BatchCropAspectRatio[]).map((ratio) => {
+                  const active = imageAsset.activeRatio === ratio;
+                  return (
+                    <button
+                      key={ratio}
+                      type="button"
+                      data-testid={`standalone-image-crop-${ratio.replace(':', '-')}`}
+                      onClick={() => handleApplyAspectCrop(ratio)}
+                      className={`py-1.5 px-1.5 rounded text-[11px] font-mono border text-center transition-colors ${
+                        active
+                          ? 'bg-[#D97757] border-[#D97757] text-[#141311] font-semibold'
+                          : 'bg-[#141311] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
+                      }`}
+                    >
+                      {ratio === 'original' ? 'Original' : ratio}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Primary Image Upload / Paste / URL Controls */}
+            <div className="flex flex-wrap items-center justify-center sm:justify-between gap-2">
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto">
                 <input
                   ref={imageFileInputRef}
                   type="file"
@@ -1302,7 +1402,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                 <label
                   htmlFor="standalone-image-upload-input"
                   data-testid="standalone-image-upload-label"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#141311] bg-[#D97757] hover:bg-[#E28769] rounded-md cursor-pointer transition-colors whitespace-nowrap"
+                  className="col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#141311] bg-[#D97757] hover:bg-[#E28769] rounded-md cursor-pointer transition-colors whitespace-nowrap"
                 >
                   <Upload className="w-3.5 h-3.5" />
                   <span>Upload Image (.jpg, .png, .webp)</span>
@@ -1312,7 +1412,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                   type="button"
                   onClick={handlePasteFromClipboard}
                   data-testid="standalone-image-paste-btn"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#ECEAE4] bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap"
+                  className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#ECEAE4] bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap"
                 >
                   <ClipboardPaste className="w-3.5 h-3.5 text-[#D97757]" />
                   <span>Paste Clipboard</span>
@@ -1322,7 +1422,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                   type="button"
                   onClick={() => setIsUrlInputOpen((prev) => !prev)}
                   data-testid="standalone-image-url-toggle-btn"
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+                  className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
                     isUrlInputOpen
                       ? 'bg-[#2C2A26] border-[#D97757] text-[#ECEAE4]'
                       : 'bg-[#22211E] hover:bg-[#2C2A26] border-[#312F2B] text-[#ECEAE4]'
@@ -1331,29 +1431,6 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                   <Link2 className="w-3.5 h-3.5 text-[#D97757]" />
                   <span>Image URL</span>
                 </button>
-              </div>
-
-              {/* Aspect Ratio ROI Crop Buttons */}
-              <div className="flex flex-wrap items-center gap-1">
-                <Crop className="w-3.5 h-3.5 text-[#D97757] mr-1" />
-                {(['original', '16:9', '4:3', '1:1', '9:16'] as BatchCropAspectRatio[]).map((ratio) => {
-                  const active = imageAsset.activeRatio === ratio;
-                  return (
-                    <button
-                      key={ratio}
-                      type="button"
-                      data-testid={`standalone-image-crop-${ratio.replace(':', '-')}`}
-                      onClick={() => handleApplyAspectCrop(ratio)}
-                      className={`px-2 py-1 rounded text-[11px] font-mono border transition-colors ${
-                        active
-                          ? 'bg-[#D97757] border-[#D97757] text-[#141311] font-semibold'
-                          : 'bg-[#141311] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
-                      }`}
-                    >
-                      {ratio === 'original' ? 'Original' : ratio}
-                    </button>
-                  );
-                })}
               </div>
             </div>
 
@@ -1386,7 +1463,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
 
             {/* Explicitly Badged Example Photos Switcher (Isolated from Reverse Video Search) */}
             <div className="pt-2 border-t border-[#2A2824] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
                 <span className="px-1.5 py-0.5 rounded bg-[#E5A93C]/15 border border-[#E5A93C]/35 text-[#E5A93C] text-[10px] font-semibold">
                   Example Photos (Demo):
                 </span>
@@ -1396,7 +1473,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                     type="button"
                     data-testid={`sample-still-btn-${still.id}`}
                     onClick={() => ingestImageSource(still.url, still.filename)}
-                    className={`px-2 py-0.5 rounded border transition-colors ${
+                    className={`px-2 py-0.5 rounded border transition-colors max-w-full truncate ${
                       imageAsset.filename === still.filename
                         ? 'bg-[#2C2A26] border-[#D97757] text-[#ECEAE4] font-semibold'
                         : 'bg-[#141311] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
@@ -1581,25 +1658,49 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                     </span>
                   </div>
 
+                  {/* Smooth Continuous Overall Search Progress Bar */}
+                  <div className="h-2 w-full rounded-full bg-[#24221F] overflow-hidden border border-[#312F2B]">
+                    <div
+                      data-testid="standalone-image-overall-progress-fill"
+                      style={{
+                        width: `${Math.max(4, Math.min(100, imageProgressPercent))}%`,
+                        transition: 'width 550ms cubic-bezier(0.22, 1, 0.36, 1), background-color 400ms ease',
+                      }}
+                      className="h-full rounded-full bg-gradient-to-r from-[#D97757] via-[#E5A93C] to-[#6B9E78] will-change-[width]"
+                    />
+                  </div>
+
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-0.5">
                     {imgStepInfo.steps.map((st) => {
                       const isDone = st.status === 'completed';
                       const isCurrent = st.status === 'active';
+                      const stageWidthPct =
+                        typeof st.fillPercent === 'number'
+                          ? st.fillPercent
+                          : isDone
+                            ? 100
+                            : isCurrent
+                              ? 66
+                              : 0;
                       return (
                         <div key={st.stepNumber} className="space-y-1">
                           <div className="h-1.5 w-full rounded-full bg-[#24221F] overflow-hidden">
                             <div
-                              className={`h-full rounded-full transition-all duration-300 ${
+                              style={{
+                                width: `${stageWidthPct}%`,
+                                transition: 'width 520ms cubic-bezier(0.22, 1, 0.36, 1), background-color 350ms ease',
+                              }}
+                              className={`h-full rounded-full will-change-[width] ${
                                 isDone
-                                  ? 'w-full bg-[#6B9E78]'
+                                  ? 'bg-[#6B9E78]'
                                   : isCurrent
-                                    ? 'w-2/3 bg-[#D97757]'
-                                    : 'w-0 bg-transparent'
+                                    ? 'bg-[#D97757]'
+                                    : 'bg-transparent'
                               }`}
                             />
                           </div>
                           <div
-                            className={`flex items-center justify-between text-[10px] font-mono truncate ${
+                            className={`flex items-center justify-between text-[10px] font-mono truncate transition-colors duration-300 ${
                               isCurrent
                                 ? 'text-[#ECEAE4] font-semibold'
                                 : isDone

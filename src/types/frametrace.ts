@@ -253,6 +253,7 @@ export interface SearchProgressStepItem {
   shortLabel: string;
   fullTitle: string;
   status: 'completed' | 'active' | 'pending';
+  fillPercent?: number;
 }
 
 export interface SearchProgressStepInfo {

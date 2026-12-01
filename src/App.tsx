@@ -3269,12 +3269,17 @@ export default function App() {
     }
   };
 
+  const isCompactMagnifierViewport =
+    magnifierPointer.viewportWidth < 500 ||
+    (typeof window !== 'undefined' && window.innerWidth < 640);
+  const activeMonitorLensSize = isCompactMagnifierViewport ? 116 : 184;
+
   const magnifierTransform = computeMagnifierLensTransform({
     normX: magnifierPointer.normX,
     normY: magnifierPointer.normY,
     viewportWidth: magnifierPointer.viewportWidth,
     viewportHeight: magnifierPointer.viewportHeight,
-    lensSize: 184,
+    lensSize: activeMonitorLensSize,
     zoomFactor: magnifierZoomFactor,
   });
 
@@ -3298,12 +3303,15 @@ export default function App() {
       if (!ctx) return;
 
       const ptr = pointerOverride || magnifierPointerRef.current;
+      const isCompactPtr =
+        ptr.viewportWidth < 500 ||
+        (typeof window !== 'undefined' && window.innerWidth < 640);
       const transform = computeMagnifierLensTransform({
         normX: ptr.normX,
         normY: ptr.normY,
         viewportWidth: ptr.viewportWidth,
         viewportHeight: ptr.viewportHeight,
-        lensSize: 184,
+        lensSize: isCompactPtr ? 116 : 184,
         zoomFactor: magnifierZoomFactor,
       });
 
@@ -3633,6 +3641,18 @@ export default function App() {
 
           <button
             type="button"
+            onClick={handleExportPdfReport}
+            data-testid="topbar-export-forensic-report-btn"
+            aria-label="Export Forensic Report as a structured multi-page PDF containing Gemini analysis, bookmarks, and zoom snapshots"
+            title="Export Forensic Report (Multi-page PDF with Gemini analysis, bookmarks & zoom snapshots)"
+            className="inline-flex items-center gap-1.5 px-2 sm:px-3 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5 text-[#D97757]" />
+            <span className="hidden lg:inline">Export Forensic Report</span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleDownloadSessionJson}
             data-testid="topbar-save-session-btn"
             aria-label="Save Session and export forensic analysis as JSON"
@@ -3717,13 +3737,13 @@ export default function App() {
       {/* Mobile Quick-Jump Workspace Navigation Bar */}
       <nav
         aria-label="Mobile Section Quick Jump"
-        className="md:hidden px-3 py-2 bg-[#141311] border-b border-[#2A2824] flex items-center justify-between gap-2 overflow-x-auto text-xs font-medium text-[#A6A29A] shrink-0"
+        className="md:hidden px-2.5 py-1.5 bg-[#141311] border-b border-[#2A2824] flex flex-wrap items-center justify-between gap-1.5 text-[11px] font-medium text-[#A6A29A] shrink-0"
       >
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2.5">
           <a
             href="#workspace"
             onClick={() => setStudioWorkstationMode('video')}
-            className="hover:text-[#ECEAE4] whitespace-nowrap shrink-0"
+            className="hover:text-[#ECEAE4] whitespace-nowrap"
           >
             Monitor
           </a>
@@ -3731,7 +3751,7 @@ export default function App() {
           <a
             href="#filmstrip"
             onClick={() => setStudioWorkstationMode('video')}
-            className="hover:text-[#ECEAE4] whitespace-nowrap shrink-0"
+            className="hover:text-[#ECEAE4] whitespace-nowrap"
           >
             Keyframes ({frames.length})
           </a>
@@ -3739,9 +3759,9 @@ export default function App() {
           <a
             href="#reverse-image-search"
             onClick={() => setStudioWorkstationMode('image')}
-            className="hover:text-[#ECEAE4] whitespace-nowrap shrink-0"
+            className="hover:text-[#ECEAE4] whitespace-nowrap"
           >
-            Image Search
+            Images
           </a>
           <span aria-hidden="true" className="text-[#3E3B36]">·</span>
           <a
@@ -3749,7 +3769,7 @@ export default function App() {
             onClick={() => {
               if (studioWorkstationMode === 'songs') setStudioWorkstationMode('video');
             }}
-            className="hover:text-[#ECEAE4] whitespace-nowrap shrink-0"
+            className="hover:text-[#ECEAE4] whitespace-nowrap"
           >
             Report
           </a>
@@ -3758,10 +3778,10 @@ export default function App() {
           type="button"
           onClick={() => setShowStartupScreen(true)}
           data-testid="mobile-show-splash-btn"
-          className="inline-flex items-center gap-1 text-[11px] font-mono text-[#D97757] hover:text-[#E28769] whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-1 text-[10px] font-mono text-[#D97757] hover:text-[#E28769] whitespace-nowrap shrink-0"
         >
-          <BrandLogoMark size={13} />
-          <span>Engine Info</span>
+          <BrandLogoMark size={12} />
+          <span>Info</span>
         </button>
       </nav>
 
@@ -4042,7 +4062,7 @@ export default function App() {
               <div
                 role="tablist"
                 aria-label="Select search mode"
-                className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#141311] border border-[#312F2B] rounded-md"
+                className="grid grid-cols-2 sm:inline-flex sm:flex-wrap items-center w-full sm:w-auto gap-1 p-1 bg-[#141311] border border-[#312F2B] rounded-md"
               >
                 <button
                   type="button"
@@ -4050,14 +4070,14 @@ export default function App() {
                   data-testid="workstation-mode-video-btn"
                   aria-selected={studioWorkstationMode === 'video' || studioWorkstationMode === 'dual'}
                   onClick={() => setStudioWorkstationMode('video')}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
+                  className={`inline-flex items-center justify-center sm:justify-start gap-1.5 px-2.5 sm:px-3.5 py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
                     studioWorkstationMode === 'video' || studioWorkstationMode === 'dual'
                       ? 'bg-[#D97757] text-[#141311] font-semibold'
                       : 'text-[#A6A29A] hover:text-[#ECEAE4]'
                   }`}
                 >
-                  <Film className="w-3.5 h-3.5" />
-                  <span>Reverse Video Search</span>
+                  <Film className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Reverse Video Search</span>
                 </button>
                 <button
                   type="button"
@@ -4065,14 +4085,14 @@ export default function App() {
                   data-testid="workstation-mode-image-btn"
                   aria-selected={studioWorkstationMode === 'image'}
                   onClick={() => setStudioWorkstationMode('image')}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
+                  className={`inline-flex items-center justify-center sm:justify-start gap-1.5 px-2.5 sm:px-3.5 py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
                     studioWorkstationMode === 'image'
                       ? 'bg-[#D97757] text-[#141311] font-semibold'
                       : 'text-[#A6A29A] hover:text-[#ECEAE4]'
                   }`}
                 >
-                  <ImageIcon className="w-3.5 h-3.5" />
-                  <span>Reverse Image Search</span>
+                  <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Reverse Image Search</span>
                 </button>
                 <button
                   type="button"
@@ -4080,14 +4100,14 @@ export default function App() {
                   data-testid="workstation-mode-describe-btn"
                   aria-selected={studioWorkstationMode === 'describe'}
                   onClick={() => setStudioWorkstationMode('describe')}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
+                  className={`inline-flex items-center justify-center sm:justify-start gap-1.5 px-2.5 sm:px-3.5 py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
                     studioWorkstationMode === 'describe'
                       ? 'bg-[#D97757] text-[#141311] font-semibold'
                       : 'text-[#A6A29A] hover:text-[#ECEAE4]'
                   }`}
                 >
-                  <Compass className="w-3.5 h-3.5" />
-                  <span>Search Engine</span>
+                  <Compass className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Search Engine</span>
                 </button>
                 <button
                   type="button"
@@ -4095,14 +4115,14 @@ export default function App() {
                   data-testid="workstation-mode-google-btn"
                   aria-selected={studioWorkstationMode === 'google'}
                   onClick={() => setStudioWorkstationMode('google')}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
+                  className={`inline-flex items-center justify-center sm:justify-start gap-1.5 px-2.5 sm:px-3.5 py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
                     studioWorkstationMode === 'google'
                       ? 'bg-[#C8A44A] text-[#141311] font-semibold'
                       : 'text-[#A6A29A] hover:text-[#C8A44A]'
                   }`}
                 >
-                  <Globe className="w-3.5 h-3.5" />
-                  <span>Google</span>
+                  <Globe className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Google</span>
                 </button>
                 {isDevToolsUnlocked && (
                   <button
@@ -4111,7 +4131,7 @@ export default function App() {
                     data-testid="workstation-mode-songs-btn"
                     aria-selected={studioWorkstationMode === 'songs'}
                     onClick={() => setStudioWorkstationMode('songs')}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
+                    className={`col-span-2 sm:col-span-1 inline-flex items-center justify-center sm:justify-start gap-1.5 px-2.5 sm:px-3.5 py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
                       studioWorkstationMode === 'songs'
                         ? 'bg-[#1DB954] text-[#0b0e0c] font-bold shadow-[0_0_15px_rgba(29,185,84,0.35)]'
                         : 'text-[#A6A29A] hover:text-[#1ed760]'
@@ -4650,6 +4670,25 @@ export default function App() {
                     }
                   }
                 }}
+                onTouchStart={(e) => {
+                  if (!isMagnifierActive) return;
+                  const touch = e.touches[0];
+                  if (!touch) return;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  if (rect.width > 0 && rect.height > 0) {
+                    const normX = Math.max(0, Math.min(1, (touch.clientX - rect.left) / rect.width));
+                    const normY = Math.max(0, Math.min(1, (touch.clientY - rect.top) / rect.height));
+                    const nextPtr = {
+                      normX,
+                      normY,
+                      viewportWidth: rect.width,
+                      viewportHeight: rect.height,
+                    };
+                    magnifierPointerRef.current = nextPtr;
+                    renderMagnifierFrameImmediate(nextPtr, false);
+                    setMagnifierPointer(nextPtr);
+                  }
+                }}
                 onTouchMove={(e) => {
                   if (!isMagnifierActive) return;
                   const touch = e.touches[0];
@@ -4693,13 +4732,13 @@ export default function App() {
                   handleCaptureMagnifierZoomSnapshot(clickNormX, clickNormY);
                 }}
                 className={`relative bg-black border-2 border-[#1A1917] overflow-hidden ${
-                  isMagnifierActive ? 'cursor-none' : ''
+                  isMagnifierActive ? 'cursor-none touch-none select-none' : ''
                 }`}
               >
                 {/* Absolute-Positioned Live Frame Timestamp Overlay on the Video Player Area */}
                 <div
                   data-testid="video-timestamp-overlay"
-                  className="absolute top-3 left-3 z-20 pointer-events-none flex items-center gap-2 px-2.5 py-1 rounded bg-[#141311]/88 border border-[#3E3B36] backdrop-blur-xs text-xs font-mono text-[#ECEAE4] shadow-lg"
+                  className="absolute top-2 left-2 sm:top-3 sm:left-3 z-20 pointer-events-none flex items-center gap-1.5 sm:gap-2 px-2 sm:px-2.5 py-0.5 sm:py-1 rounded bg-[#141311]/88 border border-[#3E3B36] backdrop-blur-xs text-[10px] sm:text-xs font-mono text-[#ECEAE4] shadow-lg max-w-[54%] sm:max-w-none truncate"
                 >
                   <span className="text-[#D97757] font-semibold">TC</span>
                   <span>{formatTimestamp(currentPlayerTime)}</span>
@@ -4709,18 +4748,18 @@ export default function App() {
                   <span className="text-[#A6A29A]">{formatTimestamp(videoDuration)}</span>
                   {isHighContrast && (
                     <>
-                      <span aria-hidden="true" className="text-[#6E6A63]">
+                      <span aria-hidden="true" className="text-[#6E6A63] hidden sm:inline">
                         ·
                       </span>
-                      <span className="text-[#D97757] font-semibold">HIGH CONTRAST</span>
+                      <span className="text-[#D97757] font-semibold hidden sm:inline">HIGH CONTRAST</span>
                     </>
                   )}
                   {isMagnifierActive && (
                     <>
-                      <span aria-hidden="true" className="text-[#6E6A63]">
+                      <span aria-hidden="true" className="text-[#6E6A63] hidden sm:inline">
                         ·
                       </span>
-                      <span className="text-[#D97757] font-semibold">
+                      <span className="text-[#D97757] font-semibold hidden sm:inline">
                         LOUPE {magnifierTransform.zoomFactor}× ({Math.round(magnifierTransform.bgPosXPercent)}%,{' '}
                         {Math.round(magnifierTransform.bgPosYPercent)}%)
                       </span>
@@ -4745,10 +4784,10 @@ export default function App() {
                     )}
 
                     {/* Top-Right Simple AI Check Status Pill on Video Player */}
-                    <div className="flex justify-end p-3">
+                    <div className="flex justify-end p-2 sm:p-3">
                       <div
                         data-testid="video-player-active-anomaly-hud"
-                        className={`pointer-events-auto flex items-center gap-2 px-2.5 py-1 rounded border backdrop-blur-xs text-xs font-mono shadow-lg transition-colors ${
+                        className={`pointer-events-auto flex items-center gap-1.5 sm:gap-2 px-2 sm:px-2.5 py-0.5 sm:py-1 rounded border backdrop-blur-xs text-[10px] sm:text-xs font-mono shadow-lg transition-colors max-w-[44%] sm:max-w-none truncate ${
                           videoPlayerAnomalyOverlay.activePointOfConcern
                             ? 'bg-rose-950/90 border-rose-400 text-rose-100'
                             : 'bg-[#141311]/90 border-emerald-500/40 text-emerald-200'
@@ -4756,21 +4795,21 @@ export default function App() {
                       >
                         {videoPlayerAnomalyOverlay.activePointOfConcern ? (
                           <>
-                            <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0 animate-pulse" />
-                            <span className="font-bold">
+                            <AlertTriangle className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-rose-400 shrink-0 animate-pulse" />
+                            <span className="font-bold truncate">
                               Possible AI / Edit · Frame #
                               {String(
                                 videoPlayerAnomalyOverlay.activePointOfConcern.frameNumber
                               ).padStart(2, '0')}
                             </span>
-                            <span className="text-rose-300">
+                            <span className="text-rose-300 hidden sm:inline">
                               ({videoPlayerAnomalyOverlay.activePointOfConcern.combinedAnomalyRiskScore}% AI Risk)
                             </span>
                           </>
                         ) : (
                           <>
-                            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                            <span className="font-semibold">
+                            <ShieldCheck className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-emerald-400 shrink-0" />
+                            <span className="font-semibold truncate">
                               Looks Real ({videoPlayerAnomalyOverlay.liveAuthenticityConfidenceAtPlayhead}% Authentic)
                             </span>
                           </>
@@ -4816,25 +4855,25 @@ export default function App() {
                     <div className="absolute inset-1.5 rounded-full border border-[#D97757]/25 pointer-events-none" />
 
                     {/* Top Loupe Click-to-Snapshot Prompt */}
-                    <div className="absolute top-2 inset-x-0 flex justify-center pointer-events-none">
+                    <div className="absolute top-1.5 sm:top-2 inset-x-0 flex justify-center pointer-events-none">
                       <span
                         data-testid="magnifier-click-to-snapshot-hint"
-                        className="px-2 py-0.5 rounded bg-[#141311]/92 border border-sky-400/60 text-[9px] font-mono text-sky-300 font-semibold shadow"
+                        className="px-1.5 sm:px-2 py-0.5 rounded bg-[#141311]/92 border border-sky-400/60 text-[8px] sm:text-[9px] font-mono text-sky-300 font-semibold shadow"
                       >
                         Click to Snapshot
                       </span>
                     </div>
 
                     {/* Bottom Loupe Telemetry Readout with Sampled Hex Color Swatch */}
-                    <div className="absolute bottom-2 inset-x-0 flex justify-center pointer-events-none">
+                    <div className="absolute bottom-1.5 sm:bottom-2 inset-x-0 flex justify-center pointer-events-none">
                       <span
                         data-testid="source-monitor-magnifier-readout"
-                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#141311]/92 border border-[#D97757]/60 text-[9px] font-mono text-[#ECEAE4] font-semibold shadow"
+                        className="inline-flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-2 py-0.5 rounded-full bg-[#141311]/92 border border-[#D97757]/60 text-[8px] sm:text-[9px] font-mono text-[#ECEAE4] font-semibold shadow"
                       >
                         <span className="text-[#D97757] font-bold">
                           {magnifierTransform.zoomFactor}×
                         </span>
-                        <span ref={magnifierCoordsTextRef}>
+                        <span ref={magnifierCoordsTextRef} className="hidden sm:inline">
                           X:{Math.round(magnifierTransform.bgPosXPercent)}% Y:
                           {Math.round(magnifierTransform.bgPosYPercent)}%
                         </span>
@@ -5066,9 +5105,20 @@ export default function App() {
                         {frames.reduce((acc, f) => acc + (f.zoomSnapshots?.length || 0), 0)})
                       </span>
                     </span>
-                    <span className="text-[#A6A29A] text-[10px]">
-                      Stored in keyframe session metadata · Click any snapshot to jump to frame
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[#A6A29A] text-[10px] hidden sm:inline">
+                        Included in multi-page PDF dossier · Click any snapshot to jump to frame
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleExportPdfReport}
+                        data-testid="zoom-snapshots-export-forensic-report-btn"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#D97757]/20 hover:bg-[#D97757]/30 border border-[#D97757]/60 text-[10px] font-mono font-semibold text-[#F4E3DC] transition-colors cursor-pointer"
+                      >
+                        <Download className="w-3 h-3 text-[#D97757]" />
+                        <span>Export Forensic Report (PDF)</span>
+                      </button>
+                    </div>
                   </div>
                   <div className="flex items-center gap-2.5 overflow-x-auto pb-1">
                     {frames.flatMap((f, fIdx) =>
@@ -6084,7 +6134,7 @@ export default function App() {
                   data-testid="run-search-pipeline-btn"
                   disabled={selectedFramesCount === 0}
                   onClick={() => handleRunSearchPipeline()}
-                  className="w-full py-3 px-4 rounded-md bg-[#D97757] hover:bg-[#E28769] disabled:opacity-40 text-xs sm:text-sm font-semibold text-[#141311] transition-colors whitespace-nowrap flex items-center justify-center gap-2 shadow-md cursor-pointer"
+                  className="w-full py-3 px-3 sm:px-4 rounded-md bg-[#D97757] hover:bg-[#E28769] disabled:opacity-40 text-xs sm:text-sm font-semibold text-[#141311] transition-colors flex items-center justify-center gap-2 shadow-md cursor-pointer text-center"
                 >
                   {isSearching ? (
                     <BrandLogoMark size={18} spin />
@@ -6093,7 +6143,7 @@ export default function App() {
                       <Zap className="w-4 h-4 shrink-0" />
                     )
                   )}
-                  <span>
+                  <span className="truncate">
                     {isSearching
                       ? `Searching (${searchProgressPercent}% · ~${searchRemainingSeconds}s left)`
                       : hybridSearchMode === 'deep'
@@ -6134,7 +6184,19 @@ export default function App() {
                       </span>
                     </div>
 
-                    {/* Clean Segmented 4-Step Pipeline Track */}
+                    {/* Smooth Continuous Overall Search Progress Bar */}
+                    <div className="h-2 w-full rounded-full bg-[#24221F] overflow-hidden border border-[#312F2B]">
+                      <div
+                        data-testid="control-panel-overall-progress-fill"
+                        style={{
+                          width: `${Math.max(4, Math.min(100, searchProgressPercent))}%`,
+                          transition: 'width 550ms cubic-bezier(0.22, 1, 0.36, 1), background-color 400ms ease',
+                        }}
+                        className="h-full rounded-full bg-gradient-to-r from-[#D97757] via-[#E5A93C] to-[#6B9E78] will-change-[width]"
+                      />
+                    </div>
+
+                    {/* Clean Segmented 4-Step Pipeline Track with Smooth Width Transitions */}
                     <div
                       data-testid="control-panel-progress-steps-grid"
                       className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-0.5"
@@ -6142,21 +6204,33 @@ export default function App() {
                       {searchStepInfo.steps.map((st) => {
                         const isDone = st.status === 'completed';
                         const isCurrent = st.status === 'active';
+                        const stageWidthPct =
+                          typeof st.fillPercent === 'number'
+                            ? st.fillPercent
+                            : isDone
+                              ? 100
+                              : isCurrent
+                                ? 66
+                                : 0;
                         return (
                           <div key={st.stepNumber} className="space-y-1">
                             <div className="h-1.5 w-full rounded-full bg-[#24221F] overflow-hidden">
                               <div
-                                className={`h-full rounded-full transition-all duration-300 ${
+                                style={{
+                                  width: `${stageWidthPct}%`,
+                                  transition: 'width 520ms cubic-bezier(0.22, 1, 0.36, 1), background-color 350ms ease',
+                                }}
+                                className={`h-full rounded-full will-change-[width] ${
                                   isDone
-                                    ? 'w-full bg-[#6B9E78]'
+                                    ? 'bg-[#6B9E78]'
                                     : isCurrent
-                                      ? 'w-2/3 bg-[#D97757]'
-                                      : 'w-0 bg-transparent'
+                                      ? 'bg-[#D97757]'
+                                      : 'bg-transparent'
                                 }`}
                               />
                             </div>
                             <div
-                              className={`flex items-center justify-between text-[10px] font-mono truncate ${
+                              className={`flex items-center justify-between text-[10px] font-mono truncate transition-colors duration-300 ${
                                 isCurrent
                                   ? 'text-[#ECEAE4] font-semibold'
                                   : isDone

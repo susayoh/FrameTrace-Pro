@@ -185,8 +185,11 @@ export const GeminiQuotaStatusCard: React.FC<GeminiQuotaStatusCardProps> = ({
                 className="w-full h-2 rounded-xs bg-[#141311] border border-[#312F2B] overflow-hidden"
               >
                 <div
-                  style={{ width: `${Math.max(4, quota.rateLimitRemainingPercent)}%` }}
-                  className={`h-full transition-all duration-300 ${rpmBarColorClass}`}
+                  style={{
+                    width: `${Math.max(4, quota.rateLimitRemainingPercent)}%`,
+                    transition: 'width 520ms cubic-bezier(0.22, 1, 0.36, 1), background-color 350ms ease',
+                  }}
+                  className={`h-full ${rpmBarColorClass}`}
                 />
               </div>
 
@@ -237,8 +240,11 @@ export const GeminiQuotaStatusCard: React.FC<GeminiQuotaStatusCardProps> = ({
               >
                 <div
                   data-testid="quota-daily-progress-fill"
-                  style={{ width: `${Math.max(2, Math.min(100, quota.dailyUsagePercent))}%` }}
-                  className={`h-full transition-all duration-300 ${dailyBarColorClass}`}
+                  style={{
+                    width: `${Math.max(2, Math.min(100, quota.dailyUsagePercent))}%`,
+                    transition: 'width 520ms cubic-bezier(0.22, 1, 0.36, 1), background-color 350ms ease',
+                  }}
+                  className={`h-full ${dailyBarColorClass}`}
                 />
               </div>
 

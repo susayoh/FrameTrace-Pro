@@ -297,16 +297,98 @@ const GENERIC_IMAGE_SLUGS = new Set([
   'index',
 ]);
 
-function matchesStrictMultiWordQuery(item: QuickSearchResultItem, query: string): boolean {
-  if (item.title.trim().length <= 30) return true;
-  const words = query
-    .trim()
-    .toLowerCase()
-    .split(/\s+/)
-    .filter((w) => w.length >= 2);
-  if (words.length < 2) return true;
+const IMAGE_CONCEPT_SYNONYMS: Record<string, string[]> = {
+  girl: ['girl', 'girls', 'woman', 'women', 'female', 'lady', 'ladies', 'model', 'brunette', 'blonde', 'she', 'her'],
+  girls: ['girl', 'girls', 'woman', 'women', 'female', 'lady', 'ladies', 'model'],
+  woman: ['woman', 'women', 'girl', 'girls', 'female', 'lady', 'ladies', 'model'],
+  women: ['woman', 'women', 'girl', 'girls', 'female', 'lady', 'ladies', 'model'],
+  hair: ['hair', 'hairstyle', 'hairstyles', 'haircut', 'haircuts', 'bob', 'pixie', 'wolfcut', 'bangs', 'shorthair', 'locks', 'tresses', 'pelo', 'cheveux', 'coiffure'],
+  short: ['short', 'shorthair', 'bob', 'pixie', 'cropped', 'crop'],
+  hot: ['hot', 'sexy', 'attractive', 'beautiful', 'pretty', 'cute', 'gorgeous', 'stunning', 'glamour', 'model', 'aesthetic', 'chic', 'confident'],
+  sexy: ['sexy', 'hot', 'attractive', 'beautiful', 'pretty', 'glamour', 'model', 'stunning', 'sensual'],
+  cute: ['cute', 'pretty', 'beautiful', 'sweet', 'aesthetic', 'lovely', 'girl', 'woman'],
+};
+
+const SHORT_CLOTHING_OR_GRAMMAR_FALSE_POSITIVE_RE =
+  /\b(?:denim\s+shorts?|bermuda\s+shorts?|jean\s+shorts?|short\s+bleu\s+en\s+jean|guide\s+to\s+shorts|summer\s+shorts|cargo\s+shorts?|running\s+shorts?|bike\s+shorts?|biker\s+shorts?|athletic\s+shorts?|mens?\s+shorts?|womens?\s+denim\s+shorts?|short\s+poems?|sentences?\s+with\s+short|short\s+in\s+a\s+sentence|short\s+stories\s+for\s+kids)\b/i;
+
+function expandWordSynonyms(word: string): string[] {
+  const lower = word.toLowerCase();
+  return IMAGE_CONCEPT_SYNONYMS[lower] || [lower];
+}
+
+function haystackMatchesConcept(haystack: string, word: string): boolean {
+  const syns = expandWordSynonyms(word);
+  return syns.some((s) => haystack.includes(s));
+}
+
+function isRelevantImageResult(item: QuickSearchResultItem, baseQuery: string): boolean {
+  const qLower = baseQuery.trim().toLowerCase();
   const haystack = `${item.title} ${item.snippet} ${item.url}`.toLowerCase();
-  return words.every((w) => haystack.includes(w));
+
+  // 1. If the user is searching for "short hair" or "short ... girl/woman/boy/man",
+  // block clothing/grammar "shorts" false positives (e.g. "Women Denim Shorts", "Denim Bermuda Short")
+  const isHairOrPersonQuery =
+    /\b(?:hair|hairstyle|haircut|bob|pixie|girl|girls|woman|women|lady|model|boy|man|guy|person|face|portrait)\b/i.test(
+      qLower
+    );
+  const asksForClothingShorts = /\b(?:jeans?|denim|pants?|trousers?|bermuda|cargo|outfits?|clothing|apparel)\b/i.test(
+    qLower
+  );
+  if (
+    isHairOrPersonQuery &&
+    !asksForClothingShorts &&
+    SHORT_CLOTHING_OR_GRAMMAR_FALSE_POSITIVE_RE.test(haystack)
+  ) {
+    return false;
+  }
+
+  const words = qLower
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 && !/^(?:the|and|for|with|in|on|of|to|at|by)$/.test(w));
+
+  if (words.length < 2) return true;
+
+  // 2. SearXNG's `bing images` engine has an upstream bug where multi-word queries
+  // only search `words[0]` (e.g. "short" -> Denim Shorts).
+  // Require any `bing images` result on a multi-word query to match at least one concept from words[1..N].
+  const isBingEngine = item.engine.toLowerCase().includes('bing');
+  if (isBingEngine) {
+    const nonFirstWords = words.slice(1);
+    const matchesSecondaryConcept = nonFirstWords.some((w) => haystackMatchesConcept(haystack, w));
+    if (!matchesSecondaryConcept) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+function scoreImageRelevance(item: QuickSearchResultItem, baseQuery: string): number {
+  const qLower = baseQuery.trim().toLowerCase();
+  const haystack = `${item.title} ${item.snippet} ${item.url}`.toLowerCase();
+  const words = qLower
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 && !/^(?:the|and|for|with|in|on|of|to|at|by)$/.test(w));
+
+  let score = scoreImageResolution(item);
+
+  // Prefer engines that properly execute full multi-word image queries
+  const engLower = item.engine.toLowerCase();
+  if (engLower.includes('brave')) score += 25;
+  else if (engLower.includes('pinterest')) score += 22;
+
+  for (const w of words) {
+    if (haystack.includes(w)) {
+      score += 12;
+    } else if (haystackMatchesConcept(haystack, w)) {
+      score += 8;
+    }
+  }
+
+  return score;
 }
 
 function extractCoreImageFilenameSlug(rawUrl?: string): string {
@@ -329,23 +411,12 @@ function extractCoreImageFilenameSlug(rawUrl?: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '');
-  if (slug.length < 5 || GENERIC_IMAGE_SLUGS.has(slug.replace(/-/g, ''))) return '';
+  if (slug.length < 10 || GENERIC_IMAGE_SLUGS.has(slug.replace(/-/g, ''))) return '';
   return slug;
 }
 
-function normalizeImageTitleSlug(title: string): string {
-  const words = title
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .split(/\s+/)
-    .filter((w) => w.length >= 2);
-  if (words.length < 3) return '';
-  const threeWordSlug = words.slice(0, 3).join('-');
-  return threeWordSlug.length >= 8 ? threeWordSlug : '';
-}
-
-export function extractImageSlug(url: string, title: string): string {
-  return extractCoreImageFilenameSlug(url) || normalizeImageTitleSlug(title);
+export function extractImageSlug(url: string, _title: string): string {
+  return extractCoreImageFilenameSlug(url);
 }
 
 function scoreImageResolution(item: QuickSearchResultItem): number {
@@ -359,6 +430,21 @@ function scoreImageResolution(item: QuickSearchResultItem): number {
     score -= 10;
   }
   return score;
+}
+
+function normalizeImageMediaKey(rawUrl?: string): string {
+  const clean = (rawUrl || '').trim();
+  if (!clean) return '';
+  try {
+    const parsed = new URL(clean);
+    const idParam = parsed.searchParams.get('id') || parsed.searchParams.get('url');
+    if (idParam && /\/th$/i.test(parsed.pathname)) {
+      return `${parsed.origin}${parsed.pathname}?id=${idParam}`;
+    }
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return clean.split('?')[0].split('#')[0];
+  }
 }
 
 function deduplicateResults(
@@ -382,210 +468,181 @@ function deduplicateResults(
     return deduped;
   }
 
-  // For images: also deduplicate across domains by core filename slug & 3-word title slug,
-  // keeping only the highest-resolution copy.
+  // For images: deduplicate strictly by normalized media URL (and thumbnail URL)
+  // so distinct photos across different sites that happen to share an SEO filename
+  // like "short-hair-woman.jpg" are never erroneously collapsed into a single result.
   const resultList: QuickSearchResultItem[] = [];
-  const slugToIndex = new Map<string, number>();
-  const titleToIndex = new Map<string, number>();
 
   for (const item of items) {
-    const urlKey = item.url.trim();
-    const mediaKey = (item.imgSrc || item.thumbnail || '').trim();
-    if (urlKey && seenUrls.has(urlKey)) continue;
-    if (mediaKey && seenMedia.has(mediaKey)) continue;
+    const rawMedia = (item.imgSrc || item.thumbnail || '').trim();
+    const mediaKey = normalizeImageMediaKey(rawMedia);
+    const thumbKey = normalizeImageMediaKey(item.thumbnail);
+    if (!mediaKey) continue;
+    if (seenMedia.has(mediaKey) || (thumbKey && seenMedia.has(thumbKey))) continue;
 
-    const fileSlug = extractCoreImageFilenameSlug(item.imgSrc || item.thumbnail || '');
-    const titleSlug = normalizeImageTitleSlug(item.title);
-    const combinedSlug = extractImageSlug(item.imgSrc || item.thumbnail || item.url, item.title);
-    const existingIdx =
-      (fileSlug && slugToIndex.has(fileSlug) ? slugToIndex.get(fileSlug) : undefined) ??
-      (titleSlug && titleToIndex.has(titleSlug) ? titleToIndex.get(titleSlug) : undefined) ??
-      (combinedSlug && slugToIndex.has(combinedSlug) ? slugToIndex.get(combinedSlug) : undefined);
-
-    if (existingIdx !== undefined) {
-      const existing = resultList[existingIdx];
-      if (scoreImageResolution(item) > scoreImageResolution(existing)) {
-        resultList[existingIdx] = item;
-        if (urlKey) seenUrls.add(urlKey);
-        if (mediaKey) seenMedia.add(mediaKey);
-      }
-      continue;
-    }
-
-    const nextIdx = resultList.length;
     resultList.push(item);
-    if (urlKey) seenUrls.add(urlKey);
-    if (mediaKey) seenMedia.add(mediaKey);
-    if (fileSlug) slugToIndex.set(fileSlug, nextIdx);
-    if (titleSlug) titleToIndex.set(titleSlug, nextIdx);
-    if (combinedSlug) slugToIndex.set(combinedSlug, nextIdx);
+    seenMedia.add(mediaKey);
+    if (thumbKey) seenMedia.add(thumbKey);
   }
 
   return resultList;
 }
 
-const ddgNextCursorCache = new Map<string, string>();
+const SUGGESTIVE_OR_BLOCKED_IMAGE_MODIFIERS_RE =
+  /\b(?:hot|sexy|hottie|babe|nsfw|18\+|uncensored|nude|naked|erotic|sensual|busty|curvy|spicy|thicc)\b/i;
 
-function makeDdgCursorCacheKey(query: string, safeSearchOff: boolean, pageno: number): string {
-  return `${query.trim().toLowerCase()}::${safeSearchOff ? 0 : 1}::${pageno}`;
+/**
+ * Upstream image engines (Brave Images & Pinterest in SearXNG) return 0 results when
+ * "girl" / "girls" is combined with suggestive adjectives like "hot" or "sexy".
+ * This helper produces engine-safe companion queries (e.g. "short hair girl hot" ->
+ * ["short hair woman attractive", "short hair girl"]) that return 200+ relevant photos.
+ */
+function buildBraveCompatibleCompanionQueries(rawQuery: string): string[] {
+  const clean = rawQuery.trim().replace(/\s+/g, ' ');
+  if (!clean) return [];
+
+  const companions: string[] = [];
+  const hasGirl = /\bgirls?\b/i.test(clean);
+  const hasSuggestive = SUGGESTIVE_OR_BLOCKED_IMAGE_MODIFIERS_RE.test(clean);
+
+  if (hasGirl && hasSuggestive) {
+    // 1. Replace "girl(s)" with "woman" and suggestive token with "attractive"
+    const womanAttractive = clean
+      .replace(/\bgirls\b/gi, 'women')
+      .replace(/\bgirl\b/gi, 'woman')
+      .replace(
+        /\b(?:hot|sexy|hottie|babe|nsfw|18\+|uncensored|nude|naked|erotic|sensual|busty|curvy|spicy|thicc)\b/gi,
+        'attractive'
+      )
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (womanAttractive && womanAttractive.toLowerCase() !== clean.toLowerCase()) {
+      companions.push(womanAttractive);
+    }
+
+    // 2. Keep "girl" but strip the blocked suggestive modifier
+    const strippedGirl = clean
+      .replace(
+        /\b(?:hot|sexy|hottie|babe|nsfw|18\+|uncensored|nude|naked|erotic|sensual|busty|curvy|spicy|thicc)\b/gi,
+        ''
+      )
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (
+      strippedGirl &&
+      strippedGirl.toLowerCase() !== clean.toLowerCase() &&
+      !companions.some((c) => c.toLowerCase() === strippedGirl.toLowerCase())
+    ) {
+      companions.push(strippedGirl);
+    }
+  } else if (hasSuggestive) {
+    const softened = clean
+      .replace(
+        /\b(?:hot|sexy|hottie|babe|nsfw|18\+|uncensored|nude|naked|erotic|sensual|busty|curvy|spicy|thicc)\b/gi,
+        'attractive model'
+      )
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (softened && softened.toLowerCase() !== clean.toLowerCase()) {
+      companions.push(softened);
+    }
+
+    const stripped = clean
+      .replace(
+        /\b(?:hot|sexy|hottie|babe|nsfw|18\+|uncensored|nude|naked|erotic|sensual|busty|curvy|spicy|thicc)\b/gi,
+        ''
+      )
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (
+      stripped &&
+      stripped.toLowerCase() !== clean.toLowerCase() &&
+      !companions.some((c) => c.toLowerCase() === stripped.toLowerCase())
+    ) {
+      companions.push(stripped);
+    }
+  }
+
+  return companions;
 }
 
+/**
+ * Generates a distinct image search query variant for EVERY page (pageno 1, 2, 3, 4...).
+ * Because SearXNG's `brave.images` engine (which returns ~200 images per call) only runs
+ * when SearXNG receives `pageno=1`, every "Load More Images" page uses a unique query angle
+ * executed at SearXNG `pageno=1` to guarantee fresh batches of 150-200 images on every click.
+ */
 function buildImageQueryVariant(
   baseQuery: string,
   resolvedCategory: string,
   pageno: number
 ): string {
   const clean = baseQuery.trim();
-  if (pageno <= 2) return clean;
-  if (pageno <= 4) {
-    if (resolvedCategory === 'anime') return `${clean} fanart`;
-    if (resolvedCategory === 'gaming') return `${clean} wallpaper`;
-    if (resolvedCategory === 'unfiltered') return `${clean} photoshoot`;
-    return `${clean} photos`;
-  }
-  if (pageno <= 6) {
-    if (resolvedCategory === 'anime') return `${clean} illustration`;
-    if (resolvedCategory === 'unfiltered') return `${clean} high res`;
-    return `${clean} gallery`;
-  }
-  if (pageno <= 8) return `${clean} aesthetic`;
-  if (pageno <= 10) return `${clean} portrait`;
+  const companions = buildBraveCompatibleCompanionQueries(clean);
+  const safeCore = companions[0] || clean;
+  const altCore = companions[1] || safeCore;
 
-  const deepAngles =
+  if (pageno <= 1) return safeCore;
+
+  const animeAngles = [
+    `${altCore} fanart`,
+    `${safeCore} illustration`,
+    `${altCore} character art`,
+    `${safeCore} wallpaper`,
+    `${altCore} aesthetic`,
+    `${safeCore} official art`,
+    `${altCore} key visual`,
+    `${safeCore} anime portrait`,
+    `${altCore} hd artwork`,
+    `${safeCore} sketch`,
+    `${altCore} studio art`,
+    `${safeCore} concept art`,
+  ];
+
+  const gamingAngles = [
+    `${altCore} wallpaper`,
+    `${safeCore} screenshot`,
+    `${altCore} concept art`,
+    `${safeCore} character render`,
+    `${altCore} 4k wallpaper`,
+    `${safeCore} fanart`,
+    `${altCore} promotional art`,
+    `${safeCore} key art`,
+    `${altCore} hd gallery`,
+    `${safeCore} poster`,
+  ];
+
+  const generalOrPortraitAngles = [
+    altCore !== safeCore ? altCore : `${safeCore} portrait`,
+    `${safeCore} portrait`,
+    `${altCore} aesthetic`,
+    `${safeCore} photoshoot`,
+    `${altCore} model`,
+    `${safeCore} style`,
+    `${altCore} photography`,
+    `${safeCore} look`,
+    `${altCore} closeup`,
+    `${safeCore} fashion`,
+    `${altCore} studio`,
+    `${safeCore} editorial`,
+    `${altCore} beauty`,
+    `${safeCore} gallery`,
+    `${altCore} inspiration`,
+    `${safeCore} glamour`,
+    `${altCore} candid`,
+    `${safeCore} street style`,
+    `${altCore} hd photos`,
+  ];
+
+  const pool =
     resolvedCategory === 'anime'
-      ? ['pixiv', 'wallpaper', 'character art', 'artwork']
-      : resolvedCategory === 'unfiltered'
-      ? ['glamour', 'editorial', 'studio', 'model']
-      : ['hd', 'editorial', 'wallpaper', 'stills'];
-  const idx = Math.floor((pageno - 11) / 2) % deepAngles.length;
-  return `${clean} ${deepAngles[idx]}`;
-}
+      ? animeAngles
+      : resolvedCategory === 'gaming'
+      ? gamingAngles
+      : generalOrPortraitAngles;
 
-async function fetchDuckDuckGoImages(opts: {
-  query: string;
-  pageno: number;
-  safeSearchOff: boolean;
-  nextCursor?: string;
-}): Promise<{ items: QuickSearchResultItem[]; nextCursor?: string }> {
-  const { query, pageno, safeSearchOff, nextCursor } = opts;
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 12_000);
-
-  try {
-    const safeParam = safeSearchOff ? '-2' : '1';
-    // Each 2-page query angle variant starts a fresh DDG session (localPage 1 -> s=0, localPage 2 -> s=35)
-    const localPage = ((Math.max(1, pageno) - 1) % 2) + 1;
-    const localOffset = ((Math.max(1, pageno) - 1) % 2) * 35;
-
-    const cachedNext =
-      localPage > 1
-        ? nextCursor || ddgNextCursorCache.get(makeDdgCursorCacheKey(query, safeSearchOff, localPage))
-        : undefined;
-
-    let imagesUrl: string;
-    if (cachedNext) {
-      const resolved = new URL(cachedNext, 'https://duckduckgo.com');
-      resolved.searchParams.set('safesearch', safeParam);
-      imagesUrl = resolved.toString();
-    } else {
-      const tokenUrl = `https://duckduckgo.com/?q=${encodeURIComponent(query)}`;
-      const htmlResp = await fetch(tokenUrl, {
-        signal: controller.signal,
-        headers: {
-          'User-Agent': REALISTIC_UA,
-          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-          'Accept-Language': 'en-US,en;q=0.9',
-        },
-      });
-      if (!htmlResp.ok) {
-        throw new Error(`DDG token HTTP ${htmlResp.status}`);
-      }
-      const html = await htmlResp.text();
-      const vqdMatch = html.match(/vqd=['"]?([^'"&]+)/i);
-      const vqd = vqdMatch?.[1]?.trim();
-      if (!vqd) {
-        throw new Error('DDG vqd token not found');
-      }
-
-      imagesUrl =
-        `https://duckduckgo.com/i.js?l=us-en&o=json` +
-        `&q=${encodeURIComponent(query)}` +
-        `&vqd=${encodeURIComponent(vqd)}` +
-        `&f=,,,,,&p=${localPage}&s=${localOffset}&safesearch=${safeParam}`;
-    }
-
-    const jsonResp = await fetch(imagesUrl, {
-      signal: controller.signal,
-      headers: {
-        'User-Agent': REALISTIC_UA,
-        Referer: 'https://duckduckgo.com/',
-        Accept: 'application/json',
-      },
-    });
-    if (!jsonResp.ok) {
-      throw new Error(`DDG i.js HTTP ${jsonResp.status}`);
-    }
-    const json = (await jsonResp.json()) as {
-      results?: Array<Record<string, unknown>>;
-      next?: string;
-    };
-    const rawList = Array.isArray(json.results) ? json.results : [];
-    const returnedNext = typeof json.next === 'string' && json.next.trim() ? json.next.trim() : undefined;
-    if (returnedNext && localPage === 1) {
-      ddgNextCursorCache.set(
-        makeDdgCursorCacheKey(query, safeSearchOff, 2),
-        returnedNext
-      );
-      if (ddgNextCursorCache.size > 300) {
-        const oldest = ddgNextCursorCache.keys().next().value;
-        if (oldest !== undefined) ddgNextCursorCache.delete(oldest);
-      }
-    }
-
-    const mapped: QuickSearchResultItem[] = [];
-    for (const r of rawList) {
-      const rawUrl = String(r.url || '');
-      const url = unwrapSearchRedirectUrl(rawUrl) || rawUrl;
-      const rawImg = typeof r.image === 'string' && r.image ? r.image : undefined;
-      const rawThumb = typeof r.thumbnail === 'string' && r.thumbnail ? r.thumbnail : rawImg;
-      const imgSrc = upgradeMediaThumbnailResolution(rawImg || rawThumb);
-      const thumbnail = upgradeMediaThumbnailResolution(rawThumb, {
-        preferPinterest736: true,
-      });
-      if (!imgSrc && !thumbnail) continue;
-
-      const displayDomain =
-        extractRegistrableDomain(url) ||
-        (() => {
-          try {
-            return new URL(url).hostname.replace(/^www\./, '');
-          } catch {
-            return '';
-          }
-        })();
-
-      const item: QuickSearchResultItem = {
-        title: String(r.title || '').trim() || query,
-        url,
-        snippet: typeof r.source === 'string' ? r.source.trim() : '',
-        thumbnail,
-        imgSrc,
-        engine: 'web images (free)',
-        displayDomain,
-      };
-
-      if (isUntrustedMediaOrMalwareResult(url, imgSrc, thumbnail)) continue;
-      if (isWikimediaImageSpam(item, query)) continue;
-      mapped.push(item);
-    }
-
-    return {
-      items: deduplicateResults(mapped, true),
-      nextCursor: localPage === 1 ? returnedNext : undefined,
-    };
-  } finally {
-    clearTimeout(timeoutId);
-  }
+  const angleIndex = (Math.max(2, pageno) - 2) % pool.length;
+  return pool[angleIndex];
 }
 
 // ─── Main exported function ───────────────────────────────────────────────────
@@ -613,7 +670,7 @@ async function querySearxngCategory(opts: {
     `&safesearch=${safeSearch}`;
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 45_000);
+  const timeoutId = setTimeout(() => controller.abort(), 25_000);
 
   let rawJson: Record<string, unknown>;
   try {
@@ -643,11 +700,20 @@ async function querySearxngCategory(opts: {
   if (tab === 'videos') {
     filtered = normalized.filter((item) => !isWikimediaAudioOrTextNoise(item));
   } else if (tab === 'images') {
-    filtered = normalized.filter(
-      (item) =>
-        !isWikimediaImageSpam(item, matchQuery) &&
-        matchesStrictMultiWordQuery(item, matchQuery)
-    );
+    filtered = normalized
+      .filter(
+        (item) =>
+          Boolean(item.imgSrc || item.thumbnail) &&
+          !isWikimediaImageSpam(item, matchQuery) &&
+          isRelevantImageResult(item, matchQuery)
+      )
+      .map((item, idx) => ({
+        item,
+        score: scoreImageRelevance(item, matchQuery),
+        idx,
+      }))
+      .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx))
+      .map((entry) => entry.item);
   }
 
   const unresponsiveEngines: string[] = Array.isArray(rawJson.unresponsive_engines)
@@ -700,7 +766,7 @@ function applyIntentProfileAndBlocklist(
 export async function runQuickSearch(
   opts: QuickSearchOptions
 ): Promise<QuickSearchOutcome> {
-  const { query, tab = 'all', pageno = 1, nextCursor } = opts;
+  const { query, tab = 'all', pageno = 1 } = opts;
 
   const requestedCategory: SearchCategory = isValidSearchCategory(opts.category)
     ? opts.category
@@ -714,100 +780,45 @@ export async function runQuickSearch(
   const effectiveSafeSearchOff =
     opts.category === 'unfiltered' ||
     Boolean(opts.safeSearchOff) ||
-    (intent.resolvedCategory === 'unfiltered' && profile.safesearchOff);
+    (intent.resolvedCategory === 'unfiltered' && profile.safesearchOff) ||
+    SUGGESTIVE_OR_BLOCKED_IMAGE_MODIFIERS_RE.test(query);
 
   if (tab === 'images') {
-    const activeQuery = buildImageQueryVariant(query, intent.resolvedCategory, pageno);
-    const localPage = ((Math.max(1, pageno) - 1) % 2) + 1;
+    // Execute 1 clean SearXNG query per call (at SearXNG pageno=1 so `brave.images` and `pinterest`
+    // both run without triggering Brave's concurrent-request rate limiter).
+    const activeVariant = buildImageQueryVariant(query, intent.resolvedCategory, pageno);
+    let searxng = await querySearxngCategory({
+      query: activeVariant,
+      baseQueryForMatch: query,
+      tab: 'images',
+      pageno: 1,
+      safeSearchOff: effectiveSafeSearchOff,
+      searxngUrl: opts.searxngUrl,
+    });
 
-    if (pageno === 1) {
-      let ddgResults: QuickSearchResultItem[] = [];
-      let nextDdgCursor: string | undefined;
-      try {
-        const ddg = await fetchDuckDuckGoImages({
-          query: activeQuery,
-          pageno: 1,
-          safeSearchOff: effectiveSafeSearchOff,
-          nextCursor,
-        });
-        ddgResults = ddg.items;
-        nextDdgCursor = ddg.nextCursor;
-      } catch {
-        // Fall back to SearXNG images
+    let combinedResults = [...searxng.results];
+
+    // If the first angle returned fewer than 15 results, try the next rotated angle sequentially
+    if (combinedResults.length < 15) {
+      const backupVariant = buildImageQueryVariant(query, intent.resolvedCategory, pageno + 1);
+      if (backupVariant !== activeVariant) {
+        try {
+          const backup = await querySearxngCategory({
+            query: backupVariant,
+            baseQueryForMatch: query,
+            tab: 'images',
+            pageno: 1,
+            safeSearchOff: effectiveSafeSearchOff,
+            searxngUrl: opts.searxngUrl,
+          });
+          combinedResults.push(...backup.results);
+        } catch {
+          // keep combinedResults
+        }
       }
-
-      if (ddgResults.length >= 10) {
-        const ranked = applyIntentProfileAndBlocklist(ddgResults, profile, blockedDomains);
-        return {
-          results: ranked,
-          query,
-          tab,
-          pageno,
-          unresponsiveEngines: [],
-          nextCursor: nextDdgCursor,
-        };
-      }
-
-      let searxngResults: QuickSearchResultItem[] = [];
-      let unresponsiveEngines: string[] = [];
-      try {
-        const searxng = await querySearxngCategory({
-          query: activeQuery,
-          baseQueryForMatch: query,
-          tab: 'images',
-          pageno: 1,
-          safeSearchOff: effectiveSafeSearchOff,
-          searxngUrl: opts.searxngUrl,
-        });
-        searxngResults = searxng.results;
-        unresponsiveEngines = searxng.unresponsiveEngines;
-      } catch {
-        // Keep whatever ddgResults we have
-      }
-
-      const merged = deduplicateResults([...ddgResults, ...searxngResults], true);
-      return {
-        results: applyIntentProfileAndBlocklist(merged, profile, blockedDomains),
-        query,
-        tab,
-        pageno,
-        unresponsiveEngines,
-        nextCursor: nextDdgCursor,
-      };
     }
 
-    // Dual-Engine Stream with Deep-Page Query Rotation for pageno >= 2:
-    // Each 2-page block rotates query angle so DDG receives a fresh search session
-    // with localOffset ((pageno - 1) % 2) * 35, paired in parallel with SearXNG.
-    const [ddgSettled, searxngSettled] = await Promise.allSettled([
-      fetchDuckDuckGoImages({
-        query: activeQuery,
-        pageno,
-        safeSearchOff: effectiveSafeSearchOff,
-        nextCursor,
-      }),
-      querySearxngCategory({
-        query: activeQuery,
-        baseQueryForMatch: query,
-        tab: 'images',
-        pageno: localPage,
-        safeSearchOff: effectiveSafeSearchOff,
-        searxngUrl: opts.searxngUrl,
-      }),
-    ]);
-
-    const ddgResults =
-      ddgSettled.status === 'fulfilled' ? ddgSettled.value.items : [];
-    const nextDdgCursor =
-      ddgSettled.status === 'fulfilled' ? ddgSettled.value.nextCursor : undefined;
-    const searxngResults =
-      searxngSettled.status === 'fulfilled' ? searxngSettled.value.results : [];
-    const unresponsiveEngines =
-      searxngSettled.status === 'fulfilled'
-        ? searxngSettled.value.unresponsiveEngines
-        : [];
-
-    const merged = deduplicateResults([...ddgResults, ...searxngResults], true);
+    const merged = deduplicateResults(combinedResults, true);
     const ranked = applyIntentProfileAndBlocklist(merged, profile, blockedDomains);
 
     return {
@@ -815,8 +826,7 @@ export async function runQuickSearch(
       query,
       tab,
       pageno,
-      unresponsiveEngines,
-      nextCursor: nextDdgCursor,
+      unresponsiveEngines: searxng.unresponsiveEngines,
     };
   }
 

@@ -2324,8 +2324,8 @@ export function computeMagnifierLensTransform(params: {
   const clampedNormY = Math.max(0, Math.min(1, Number.isFinite(normY) ? normY : 0.5));
   const safeW = Math.max(180, viewportWidth || 640);
   const safeH = Math.max(140, viewportHeight || 340);
-  const safeLens = Math.max(96, Math.min(240, lensSize));
-  const safeZoom = Math.max(1.5, Math.min(5, zoomFactor));
+  const safeLens = Math.max(88, Math.min(240, lensSize));
+  const safeZoom = Math.max(1.5, Math.min(8, zoomFactor));
 
   const halfLens = safeLens / 2;
   const rawCenterX = clampedNormX * safeW;
@@ -6851,15 +6851,35 @@ export function computeSearchProgressStepInfo(params: {
   const currentStepNumber: 1 | 2 | 3 | 4 =
     pct < 22 ? 1 : pct < 62 ? 2 : pct < 88 ? 3 : 4;
 
-  const steps: SearchProgressStepItem[] = stepDefinitions.map((def) => ({
-    ...def,
-    status:
+  const stepRanges: Record<1 | 2 | 3 | 4, [number, number]> = {
+    1: [0, 22],
+    2: [22, 62],
+    3: [62, 88],
+    4: [88, 100],
+  };
+
+  const steps: SearchProgressStepItem[] = stepDefinitions.map((def) => {
+    const status =
       def.stepNumber < currentStepNumber
         ? 'completed'
         : def.stepNumber === currentStepNumber
           ? 'active'
-          : 'pending',
-  }));
+          : 'pending';
+    const [startPct, endPct] = stepRanges[def.stepNumber];
+    const span = Math.max(1, endPct - startPct);
+    const fillPercent =
+      status === 'completed'
+        ? 100
+        : status === 'pending'
+          ? 0
+          : Math.min(96, Math.max(12, Math.round(((pct - startPct) / span) * 100)));
+
+    return {
+      ...def,
+      status,
+      fillPercent,
+    };
+  });
 
   const activeDef =
     stepDefinitions.find((d) => d.stepNumber === currentStepNumber) || stepDefinitions[0];
