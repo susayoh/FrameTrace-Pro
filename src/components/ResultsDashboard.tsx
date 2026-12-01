@@ -753,15 +753,87 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
       })
     : null;
 
+  const [activeResultsSubTab, setActiveResultsSubTab] = useState<'overview' | 'clues' | 'devtools'>('overview');
+
   const getMatchClassification = (match: AggregatedLensMatch): MatchClassification => {
     if (match.matchClassification) return match.matchClassification;
     return classifyMatchVariant(match.hits, match.totalFrames, match.title, match.url);
   };
 
+  // Single deduplicated "Matched Sources" list combining Raw Visual Matches and Grounded Web Sources by canonical URL
+  const unifiedDeduplicatedMatches = React.useMemo<RawVisualMatchViewItem[]>(() => {
+    const normalizeUrlKey = (raw: string): string =>
+      (raw || '')
+        .trim()
+        .toLowerCase()
+        .replace(/^https?:\/\//, '')
+        .replace(/^(www\.|m\.)/, '')
+        .replace(/#.*$/, '')
+        .replace(/\/+$/, '');
+
+    const inferPlatformFromUrl = (domain: string, url: string): AggregatedLensMatch['platform'] => {
+      const combined = `${domain} ${url}`.toLowerCase();
+      if (combined.includes('youtube.com') || combined.includes('youtu.be')) return 'YouTube';
+      if (combined.includes('tiktok.com') || combined.includes('twitter.com') || combined.includes('x.com') || combined.includes('instagram.com')) return 'TikTok / Social';
+      if (combined.includes('reddit.com') || combined.includes('redd.it')) return 'Reddit';
+      return 'News & Web';
+    };
+
+    const byKey = new Map<string, RawVisualMatchViewItem>();
+
+    for (const item of rawVisualMatchesRanked) {
+      const key = normalizeUrlKey(item.url || item.normalizedUrl);
+      if (!key) continue;
+      if (!byKey.has(key)) {
+        byKey.set(key, { ...item, normalizedUrl: item.normalizedUrl || key });
+      }
+    }
+
+    for (const item of lensMatches) {
+      const key = normalizeUrlKey(item.url || item.normalizedUrl);
+      if (!key) continue;
+      if (!byKey.has(key)) {
+        byKey.set(key, { ...(item as RawVisualMatchViewItem), normalizedUrl: item.normalizedUrl || key });
+      }
+    }
+
+    const groundedLinks = geminiReport?.groundedLinks || [];
+    for (const link of groundedLinks) {
+      const key = normalizeUrlKey(link.uri);
+      if (!key) continue;
+      const existing = byKey.get(key);
+      if (existing) {
+        if (!existing.title || existing.title === existing.domain) {
+          existing.title = link.title || existing.title;
+        }
+        continue;
+      }
+      const totalChecked = Math.max(1, totalSelectedFrames || frames.length || 1);
+      byKey.set(key, {
+        url: link.uri,
+        normalizedUrl: key,
+        title: link.title || link.domain || link.uri,
+        domain: link.domain || 'Web Source',
+        platform: inferPlatformFromUrl(link.domain || '', link.uri),
+        hits: 1,
+        totalFrames: totalChecked,
+        bestPosition: byKey.size + 1,
+        matchedFrameIds: frames[0] ? [frames[0].id] : [],
+        matchedTimestamps: [frames[0]?.formattedTime || '00:00.0'],
+        thumbnail: frames[0]?.dataUrl || '',
+        engineSource: 'google_lens',
+        isExactMatch: false,
+        rawMatchType: 'visual_match',
+      });
+    }
+
+    return Array.from(byKey.values());
+  }, [rawVisualMatchesRanked, lensMatches, geminiReport?.groundedLinks, totalSelectedFrames, frames]);
+
   const platformFilteredMatches =
     activePlatform === 'All'
-      ? lensMatches
-      : lensMatches.filter((m) => m.platform === activePlatform);
+      ? unifiedDeduplicatedMatches
+      : unifiedDeduplicatedMatches.filter((m) => m.platform === activePlatform);
 
   const filteredMatches =
     activeMatchType === 'All Results'
@@ -770,8 +842,8 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
 
   const countForPlatform = (cat: PlatformCategory) =>
     cat === 'All'
-      ? lensMatches.length
-      : lensMatches.filter((m) => m.platform === cat).length;
+      ? unifiedDeduplicatedMatches.length
+      : unifiedDeduplicatedMatches.filter((m) => m.platform === cat).length;
 
   const countForMatchType = (mt: MatchFilterTab) =>
     mt === 'All Results'
@@ -951,8 +1023,8 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
 
   return (
     <div id="results-dashboard" className="space-y-6">
-      {/* Tier 0 — Local Instant Fingerprint Index Match Banner (0 Quota Used) */}
-      {localCacheMatch?.hit && localCacheMatch.entry && (
+      {/* Tier 0 — Local Instant Fingerprint Index Match Banner (Hidden by default unless in AI Check & DevTools or DevTools toggled ON) */}
+      {(activeResultsSubTab === 'devtools' || Boolean(showDevToolsMode)) && localCacheMatch?.hit && localCacheMatch.entry && (
         <div
           data-testid="tier0-local-cache-hit-banner"
           className="px-5 py-3.5 rounded-lg bg-[#1A231E] border border-emerald-500/60 flex flex-wrap items-center justify-between gap-3 shadow-md"
@@ -1014,295 +1086,293 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
         </div>
       )}
 
-      {/* Live Streaming 4-Stage Hybrid Pipeline Stepper (Local Cache -> Tier 1 Fast Pass -> Thumbnail Verification -> Tier 2 Deep Escalation) */}
-      <div
-        data-testid="live-streaming-pipeline-stepper"
-        className="bg-[#22211E] border border-[#312F2B] rounded-lg p-4 sm:px-5 sm:py-4 space-y-3"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span className="px-2 py-0.5 rounded bg-[#D97757]/20 border border-[#D97757]/50 text-[10px] font-mono font-bold text-[#D97757]">
-              HYBRID STREAMING ENGINE
-            </span>
-            <h3 className="text-xs sm:text-sm font-semibold text-[#ECEAE4]">
-              Fast-First, Deep-on-Demand Search Pipeline
-            </h3>
-            <span
-              data-testid="pipeline-stepper-elapsed-badge"
-              className="px-2 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-[11px] font-mono text-[#ECEAE4]"
-            >
-              Elapsed: <strong>{(effectivePipelineTelemetry.elapsedMs / 1000).toFixed(2)}s</strong>
-            </span>
-            <span
-              data-testid="pipeline-stepper-quota-badge"
-              className="px-2 py-0.5 rounded bg-[#141311] border border-emerald-500/40 text-[11px] font-mono text-emerald-300 font-semibold"
-            >
-              API Calls Consumed: {effectivePipelineTelemetry.apiCallsConsumed}
-            </span>
+      {/* Live Streaming 4-Stage Hybrid Pipeline Stepper & Telemetry (Hidden by default unless in AI Check & DevTools or DevTools toggled ON) */}
+      {(activeResultsSubTab === 'devtools' || Boolean(showDevToolsMode)) && (
+        <div
+          data-testid="live-streaming-pipeline-stepper"
+          className="bg-[#22211E] border border-[#312F2B] rounded-lg p-4 sm:px-5 sm:py-4 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="px-2 py-0.5 rounded bg-[#D97757]/20 border border-[#D97757]/50 text-[10px] font-mono font-bold text-[#D97757]">
+                HYBRID STREAMING ENGINE
+              </span>
+              <h3 className="text-xs sm:text-sm font-semibold text-[#ECEAE4]">
+                Fast-First, Deep-on-Demand Search Pipeline
+              </h3>
+              <span
+                data-testid="pipeline-stepper-elapsed-badge"
+                className="px-2 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-[11px] font-mono text-[#ECEAE4]"
+              >
+                Elapsed: <strong>{(effectivePipelineTelemetry.elapsedMs / 1000).toFixed(2)}s</strong>
+              </span>
+              <span
+                data-testid="pipeline-stepper-quota-badge"
+                className="px-2 py-0.5 rounded bg-[#141311] border border-emerald-500/40 text-[11px] font-mono text-emerald-300 font-semibold"
+              >
+                API Calls Consumed: {effectivePipelineTelemetry.apiCallsConsumed}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {onChangeHybridSearchMode && (
+                <div
+                  role="group"
+                  aria-label="Hybrid search mode selector"
+                  data-testid="dashboard-hybrid-mode-selector"
+                  className="inline-flex items-center gap-0.5 p-0.5 rounded-md bg-[#141311] border border-[#312F2B]"
+                >
+                  {(
+                    [
+                      { id: 'auto', label: 'Auto', title: 'Fast Pass + Auto-Escalate if confidence < 80%' },
+                      { id: 'fast', label: 'Fast', title: 'Tier 1 Fast Pass only (lowest quota)' },
+                      { id: 'deep', label: 'Deep', title: 'Full multi-engine forensic escalation immediately' },
+                    ] as const
+                  ).map((m) => {
+                    const active = hybridSearchMode === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        title={m.title}
+                        data-testid={`dashboard-hybrid-mode-${m.id}-btn`}
+                        onClick={() => onChangeHybridSearchMode(m.id)}
+                        className={`px-2.5 py-1 rounded-xs text-[11px] font-mono transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[#D97757] text-[#141311] font-bold'
+                            : 'text-[#A6A29A] hover:text-[#ECEAE4]'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {(effectivePipelineTelemetry.earlyExitTriggered ||
+                geminiReport?.earlyExitTriggered ||
+                hybridSearchMode === 'fast') &&
+                onGoDeeperEscalation && (
+                  <button
+                    type="button"
+                    disabled={isSearching}
+                    data-testid="go-deeper-anyway-btn"
+                    onClick={onGoDeeperEscalation}
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-[#141311] hover:bg-[#D97757] text-[#D97757] hover:text-[#141311] border border-[#D97757] text-xs font-mono font-semibold transition-colors cursor-pointer disabled:opacity-40"
+                  >
+                    <Zap className="w-3.5 h-3.5" />
+                    <span>Go Deeper Anyway (Tier 2 Escalation)</span>
+                  </button>
+                )}
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Compact ⚡ Auto | 🚀 Fast | 🔬 Deep segmented mode selector */}
-            {onChangeHybridSearchMode && (
-              <div
-                role="group"
-                aria-label="Hybrid search mode selector"
-                data-testid="dashboard-hybrid-mode-selector"
-                className="inline-flex items-center gap-0.5 p-0.5 rounded-md bg-[#141311] border border-[#312F2B]"
-              >
-                {(
-                  [
-                    { id: 'auto', label: 'Auto', title: 'Fast Pass + Auto-Escalate if confidence < 80%' },
-                    { id: 'fast', label: 'Fast', title: 'Tier 1 Fast Pass only (lowest quota)' },
-                    { id: 'deep', label: 'Deep', title: 'Full multi-engine forensic escalation immediately' },
-                  ] as const
-                ).map((m) => {
-                  const active = hybridSearchMode === m.id;
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      title={m.title}
-                      data-testid={`dashboard-hybrid-mode-${m.id}-btn`}
-                      onClick={() => onChangeHybridSearchMode(m.id)}
-                      className={`px-2.5 py-1 rounded-xs text-[11px] font-mono transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-[#D97757] text-[#141311] font-bold'
-                          : 'text-[#A6A29A] hover:text-[#ECEAE4]'
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+            {effectivePipelineTelemetry.stages.map((stage, sIdx) => {
+              const isCompleted = stage.status === 'completed';
+              const isRunning = stage.status === 'active' || (stage.status as string) === 'running';
+              const isSkipped = stage.status === 'skipped';
+              const stageElapsed = stage.elapsedMs ?? stage.durationMs ?? 0;
+              const stageApiCalls = stage.apiCallsUsed ?? 0;
+              return (
+                <div
+                  key={stage.id}
+                  data-testid={`pipeline-stage-card-${stage.id}`}
+                  className={`p-3 rounded-md border flex flex-col justify-between gap-1.5 ${
+                    isRunning
+                      ? 'bg-[#D97757]/15 border-[#D97757] text-[#ECEAE4]'
+                      : isCompleted
+                        ? 'bg-[#141311] border-emerald-500/45 text-[#ECEAE4]'
+                        : isSkipped
+                          ? 'bg-[#141311]/70 border-[#2A2824] text-[#A6A29A]'
+                          : 'bg-[#141311] border-[#2A2824] text-[#6E6A63]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-[10px] font-mono text-[#D97757] font-bold">
+                        0{sIdx + 1}
+                      </span>
+                      <span className="text-xs font-semibold truncate">
+                        {stage.shortLabel || stage.label}
+                      </span>
+                    </div>
+                    <span
+                      className={`px-1.5 py-0.2 rounded text-[9px] font-mono font-bold uppercase shrink-0 ${
+                        isRunning
+                          ? 'bg-[#D97757] text-[#141311]'
+                          : isCompleted
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35'
+                            : isSkipped
+                              ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                              : 'bg-[#22211E] text-[#6E6A63]'
                       }`}
                     >
-                      {m.label}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* "Go Deeper Anyway" Escalation Button when Tier 1 exits early */}
-            {(effectivePipelineTelemetry.earlyExitTriggered ||
-              geminiReport?.earlyExitTriggered ||
-              hybridSearchMode === 'fast') &&
-              onGoDeeperEscalation && (
-                <button
-                  type="button"
-                  disabled={isSearching}
-                  data-testid="go-deeper-anyway-btn"
-                  onClick={onGoDeeperEscalation}
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-[#141311] hover:bg-[#D97757] text-[#D97757] hover:text-[#141311] border border-[#D97757] text-xs font-mono font-semibold transition-colors cursor-pointer disabled:opacity-40"
-                >
-                  <Zap className="w-3.5 h-3.5" />
-                  <span>Go Deeper Anyway (Tier 2 Escalation)</span>
-                </button>
-              )}
-          </div>
-        </div>
-
-        {/* 4-Stage Pipeline Stepper Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-          {effectivePipelineTelemetry.stages.map((stage, sIdx) => {
-            const isCompleted = stage.status === 'completed';
-            const isRunning = stage.status === 'active' || (stage.status as string) === 'running';
-            const isSkipped = stage.status === 'skipped';
-            const stageElapsed = stage.elapsedMs ?? stage.durationMs ?? 0;
-            const stageApiCalls = stage.apiCallsUsed ?? 0;
-            return (
-              <div
-                key={stage.id}
-                data-testid={`pipeline-stage-card-${stage.id}`}
-                className={`p-3 rounded-md border flex flex-col justify-between gap-1.5 ${
-                  isRunning
-                    ? 'bg-[#D97757]/15 border-[#D97757] text-[#ECEAE4]'
-                    : isCompleted
-                      ? 'bg-[#141311] border-emerald-500/45 text-[#ECEAE4]'
-                      : isSkipped
-                        ? 'bg-[#141311]/70 border-[#2A2824] text-[#A6A29A]'
-                        : 'bg-[#141311] border-[#2A2824] text-[#6E6A63]'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-[10px] font-mono text-[#D97757] font-bold">
-                      0{sIdx + 1}
-                    </span>
-                    <span className="text-xs font-semibold truncate">
-                      {stage.shortLabel || stage.label}
+                      {stage.status}
                     </span>
                   </div>
-                  <span
-                    className={`px-1.5 py-0.2 rounded text-[9px] font-mono font-bold uppercase shrink-0 ${
-                      isRunning
-                        ? 'bg-[#D97757] text-[#141311]'
-                        : isCompleted
-                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35'
-                          : isSkipped
-                            ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-                            : 'bg-[#22211E] text-[#6E6A63]'
-                    }`}
-                  >
-                    {stage.status}
-                  </span>
+                  <p className="text-[11px] text-[#A6A29A] leading-snug line-clamp-2">
+                    {stage.detailText || stage.detail}
+                  </p>
+                  <div className="pt-1 border-t border-[#2A2824] flex items-center justify-between text-[10px] font-mono text-[#A6A29A]">
+                    <span>{stageElapsed > 0 ? `${stageElapsed}ms` : '0ms'}</span>
+                    <span className={stageApiCalls > 0 ? 'text-[#D97757] font-semibold' : 'text-emerald-400'}>
+                      {stageApiCalls} API call{stageApiCalls === 1 ? '' : 's'}
+                    </span>
+                  </div>
                 </div>
-                <p className="text-[11px] text-[#A6A29A] leading-snug line-clamp-2">
-                  {stage.detailText || stage.detail}
-                </p>
-                <div className="pt-1 border-t border-[#2A2824] flex items-center justify-between text-[10px] font-mono text-[#A6A29A]">
-                  <span>{stageElapsed > 0 ? `${stageElapsed}ms` : '0ms'}</span>
-                  <span className={stageApiCalls > 0 ? 'text-[#D97757] font-semibold' : 'text-emerald-400'}>
-                    {stageApiCalls} API call{stageApiCalls === 1 ? '' : 's'}
-                  </span>
-                </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
 
-        {/* FrameTrace Visual Engine Status Telemetry Badge & SafeSearch Off Control Bar */}
-        <div
-          data-testid="serpapi-status-badge"
-          className={`p-3.5 rounded-md border flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
-            activeSerpApiStatus.error
-              ? 'bg-rose-950/30 border-rose-500/50'
-              : activeSerpApiStatus.called
-                ? 'bg-emerald-950/25 border-emerald-500/45'
-                : 'bg-[#141311] border-[#312F2B]'
-          }`}
-        >
-          <div className="space-y-1.5 min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <span
-                data-testid="serpapi-status-state-pill"
-                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded text-[11px] font-mono font-bold border ${
-                  activeSerpApiStatus.error
-                    ? 'bg-rose-500/20 border-rose-400 text-rose-200'
-                    : activeSerpApiStatus.called
-                      ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
-                      : 'bg-sky-500/20 border-sky-400/50 text-sky-200'
-                }`}
-              >
-                <ShieldCheck className="w-3 h-3 shrink-0" />
-                <span>
-                  {activeSerpApiStatus.error
-                    ? 'FrameTrace Visual Engine · Notice'
-                    : activeSerpApiStatus.called
-                      ? `FrameTrace Visual Engine · ${rawVisualMatchesRanked.length || lensMatches.length} visual matches`
-                      : 'FrameTrace Visual Engine · Ready'}
-                </span>
-              </span>
-
-              {showDevToolsMode && (
+          <div
+            data-testid="serpapi-status-badge"
+            className={`p-3.5 rounded-md border flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
+              activeSerpApiStatus.error
+                ? 'bg-rose-950/30 border-rose-500/50'
+                : activeSerpApiStatus.called
+                  ? 'bg-emerald-950/25 border-emerald-500/45'
+                  : 'bg-[#141311] border-[#312F2B]'
+            }`}
+          >
+            <div className="space-y-1.5 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
                 <span
-                  data-testid="serpapi-status-telemetry-metrics"
-                  className="text-xs font-mono text-[#ECEAE4] flex flex-wrap items-center gap-2"
+                  data-testid="serpapi-status-state-pill"
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded text-[11px] font-mono font-bold border ${
+                    activeSerpApiStatus.error
+                      ? 'bg-rose-500/20 border-rose-400 text-rose-200'
+                      : activeSerpApiStatus.called
+                        ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
+                        : 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                  }`}
                 >
-                  <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
-                    providerUsed:{' '}
-                    <strong className="text-emerald-300">
-                      {activeSerpApiStatus.providerUsed || searchProviderPref}
-                    </strong>
-                  </span>
-                  <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
-                    configured: <strong>{String(activeSerpApiStatus.configured)}</strong>
-                  </span>
-                  <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
-                    called: <strong>{String(activeSerpApiStatus.called)}</strong>
-                  </span>
-                  <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
-                    callsMade: <strong className="text-[#D97757]">{activeSerpApiStatus.callsMade}</strong>
-                  </span>
-                  <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
-                    lensMatchesCount:{' '}
-                    <strong className="text-emerald-300">{activeSerpApiStatus.lensMatchesCount}</strong>
-                  </span>
-                  <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
-                    yandexMatchesCount:{' '}
-                    <strong className="text-sky-300">{activeSerpApiStatus.yandexMatchesCount}</strong>
-                  </span>
-                  <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
-                    yandexEnabled:{' '}
-                    <strong className={activeSerpApiStatus.enableYandex ? 'text-sky-300' : 'text-[#A6A29A]'}>
-                      {String(Boolean(activeSerpApiStatus.enableYandex))}
-                    </strong>
+                  <ShieldCheck className="w-3 h-3 shrink-0" />
+                  <span>
+                    {activeSerpApiStatus.error
+                      ? 'FrameTrace Visual Engine · Notice'
+                      : activeSerpApiStatus.called
+                        ? `FrameTrace Visual Engine · ${rawVisualMatchesRanked.length || lensMatches.length} visual matches`
+                        : 'FrameTrace Visual Engine · Ready'}
                   </span>
                 </span>
+
+                {(showDevToolsMode || activeResultsSubTab === 'devtools') && (
+                  <span
+                    data-testid="serpapi-status-telemetry-metrics"
+                    className="text-xs font-mono text-[#ECEAE4] flex flex-wrap items-center gap-2"
+                  >
+                    <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
+                      providerUsed:{' '}
+                      <strong className="text-emerald-300">
+                        {activeSerpApiStatus.providerUsed || searchProviderPref}
+                      </strong>
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
+                      configured: <strong>{String(activeSerpApiStatus.configured)}</strong>
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
+                      called: <strong>{String(activeSerpApiStatus.called)}</strong>
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
+                      callsMade: <strong className="text-[#D97757]">{activeSerpApiStatus.callsMade}</strong>
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
+                      lensMatchesCount:{' '}
+                      <strong className="text-emerald-300">{activeSerpApiStatus.lensMatchesCount}</strong>
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
+                      yandexMatchesCount:{' '}
+                      <strong className="text-sky-300">{activeSerpApiStatus.yandexMatchesCount}</strong>
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
+                      yandexEnabled:{' '}
+                      <strong className={activeSerpApiStatus.enableYandex ? 'text-sky-300' : 'text-[#A6A29A]'}>
+                        {String(Boolean(activeSerpApiStatus.enableYandex))}
+                      </strong>
+                    </span>
+                  </span>
+                )}
+              </div>
+
+              {(showDevToolsMode || activeResultsSubTab === 'devtools') && activeSerpApiStatus.yandexError && (
+                <div
+                  data-testid="serpapi-status-yandex-error"
+                  className="px-2.5 py-1.5 rounded bg-amber-950/40 border border-amber-500/50 text-xs font-mono text-amber-200 flex items-center gap-2"
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span>
+                    <strong>Global Index Notice:</strong> {activeSerpApiStatus.yandexError}
+                  </span>
+                </div>
+              )}
+
+              {activeSerpApiStatus.error ? (
+                <p
+                  data-testid="serpapi-status-error-text"
+                  className="text-xs font-mono text-rose-300 leading-snug"
+                >
+                  Visual Engine Notice: {activeSerpApiStatus.error}
+                </p>
+              ) : (
+                <p className="text-[11px] font-mono text-[#A6A29A]">
+                  FrameTrace Visual Engine · Multi-frame exact &amp; visual keyframe matching
+                  {enableYandex ? ' · Deep Global Index enabled' : ''}
+                </p>
               )}
             </div>
 
-            {showDevToolsMode && activeSerpApiStatus.yandexError && (
-              <div
-                data-testid="serpapi-status-yandex-error"
-                className="px-2.5 py-1.5 rounded bg-amber-950/40 border border-amber-500/50 text-xs font-mono text-amber-200 flex items-center gap-2"
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={enableYandex}
+                data-testid="serpapi-enable-yandex-toggle"
+                onClick={handleToggleEnableYandex}
+                title="Enable Deep Global Visual Index matching alongside primary visual lookup"
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-mono border transition-colors cursor-pointer ${
+                  enableYandex
+                    ? 'bg-sky-500 border-sky-300 text-[#141311] font-bold'
+                    : 'bg-[#1A1917] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
+                }`}
               >
-                <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                 <span>
-                  <strong>Global Index Notice:</strong> {activeSerpApiStatus.yandexError}
+                  Global Visual Index: {enableYandex ? 'ON' : 'OFF'}
                 </span>
-              </div>
-            )}
+              </button>
 
-            {activeSerpApiStatus.error ? (
-              <p
-                data-testid="serpapi-status-error-text"
-                className="text-xs font-mono text-rose-300 leading-snug"
+              <button
+                type="button"
+                role="switch"
+                aria-checked={safeSearchOff}
+                data-testid="serpapi-safesearch-off-toggle"
+                onClick={handleToggleSafeSearchOff}
+                title="Enable unfiltered visual match results"
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-mono border transition-colors cursor-pointer ${
+                  safeSearchOff
+                    ? 'bg-[#D97757] border-[#F2A88D] text-[#141311] font-bold'
+                    : 'bg-[#1A1917] hover:bg-[#2C2A26] border-[#312F2B] text-[#ECEAE4]'
+                }`}
               >
-                Visual Engine Notice: {activeSerpApiStatus.error}
-              </p>
-            ) : (
-              <p className="text-[11px] font-mono text-[#A6A29A]">
-                FrameTrace Visual Engine · Multi-frame exact &amp; visual keyframe matching
-                {enableYandex ? ' · Deep Global Index enabled' : ''}
-              </p>
-            )}
-          </div>
+                <span>
+                  SafeSearch Off: {safeSearchOff ? 'ON' : 'OFF'}
+                </span>
+              </button>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              role="switch"
-              aria-checked={enableYandex}
-              data-testid="serpapi-enable-yandex-toggle"
-              onClick={handleToggleEnableYandex}
-              title="Enable Deep Global Visual Index matching alongside primary visual lookup"
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-mono border transition-colors cursor-pointer ${
-                enableYandex
-                  ? 'bg-sky-500 border-sky-300 text-[#141311] font-bold'
-                  : 'bg-[#1A1917] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
-              }`}
-            >
-              <span>
-                Global Visual Index: {enableYandex ? 'ON' : 'OFF'}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              role="switch"
-              aria-checked={safeSearchOff}
-              data-testid="serpapi-safesearch-off-toggle"
-              onClick={handleToggleSafeSearchOff}
-              title="Enable unfiltered visual match results"
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-mono border transition-colors cursor-pointer ${
-                safeSearchOff
-                  ? 'bg-[#D97757] border-[#F2A88D] text-[#141311] font-bold'
-                  : 'bg-[#1A1917] hover:bg-[#2C2A26] border-[#312F2B] text-[#ECEAE4]'
-              }`}
-            >
-              <span>
-                SafeSearch Off: {safeSearchOff ? 'ON' : 'OFF'}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              data-testid="serpapi-open-settings-btn"
-              onClick={onOpenSettings}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] text-xs font-mono text-[#ECEAE4] transition-colors cursor-pointer"
-            >
-              <KeyRound className="w-3.5 h-3.5 text-[#D97757]" />
-              <span>Engine Settings</span>
-            </button>
+              <button
+                type="button"
+                data-testid="serpapi-open-settings-btn"
+                onClick={onOpenSettings}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] text-xs font-mono text-[#ECEAE4] transition-colors cursor-pointer"
+              >
+                <KeyRound className="w-3.5 h-3.5 text-[#D97757]" />
+                <span>Engine Settings</span>
+              </button>
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
       {/* Restored Past Trace Confirmation Banner & Active Media Preview when a user clicks a past trace in HistorySidebar */}
       {restoredHistoryNotice && (
@@ -1457,46 +1527,65 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
         </div>
       )}
 
-      {/* Results Dashboard Header, Quick Section Navigation & Export Actions Bar */}
+      {/* Results Dashboard Header: Sleek 3-Tab Switcher & Export Actions Bar */}
       <div className="bg-[#22211E] border border-[#312F2B] rounded-lg px-5 py-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="space-y-1">
+          <div className="space-y-2">
             <h2 className="text-base sm:text-lg font-serif-editorial font-semibold text-[#ECEAE4] tracking-tight">
               3. Reverse Video Search Results &amp; Matched Sources
             </h2>
-            <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-[#A6A29A]">
-              <a
-                href="#raw-visual-matches-section"
-                className="px-2 py-0.5 rounded bg-[#141311] hover:bg-[#2C2A26] border border-[#D97757]/60 text-[#F2A88D] font-semibold transition-colors"
+
+            {/* Sleek 3-Tab Switcher: ✨ Overview & Matches (default) | 🔍 Clues & Charts | 🛡️ AI Check & DevTools */}
+            <div
+              role="tablist"
+              aria-label="Results panel sub-tabs"
+              data-testid="results-dashboard-subtabs"
+              className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[#141311] border border-[#312F2B]"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeResultsSubTab === 'overview'}
+                data-testid="results-subtab-overview"
+                onClick={() => setActiveResultsSubTab('overview')}
+                className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  activeResultsSubTab === 'overview'
+                    ? 'bg-[#D97757] text-[#141311] font-semibold shadow-sm'
+                    : 'text-[#A6A29A] hover:text-[#ECEAE4]'
+                }`}
               >
-                1. Raw Visual Matches ({rawVisualMatchesRanked.length})
-              </a>
-              <a
-                href="#identified-source-report"
-                className="px-2 py-0.5 rounded bg-[#141311] hover:bg-[#2C2A26] border border-[#312F2B] text-[#ECEAE4] transition-colors"
+                ✨ Overview &amp; Matches ({unifiedDeduplicatedMatches.length})
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeResultsSubTab === 'clues'}
+                data-testid="results-subtab-clues"
+                onClick={() => setActiveResultsSubTab('clues')}
+                className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  activeResultsSubTab === 'clues'
+                    ? 'bg-[#D97757] text-[#141311] font-semibold shadow-sm'
+                    : 'text-[#A6A29A] hover:text-[#ECEAE4]'
+                }`}
               >
-                2. Identified Source
-              </a>
-              <a
-                href="#visual-matches-panel"
-                className="px-2 py-0.5 rounded bg-[#141311] hover:bg-[#2C2A26] border border-[#312F2B] text-[#ECEAE4] transition-colors"
+                🔍 Clues &amp; Charts ({clickableClueChips.length})
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeResultsSubTab === 'devtools'}
+                data-testid="results-subtab-devtools"
+                onClick={() => setActiveResultsSubTab('devtools')}
+                className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  activeResultsSubTab === 'devtools'
+                    ? 'bg-[#D97757] text-[#141311] font-semibold shadow-sm'
+                    : 'text-[#A6A29A] hover:text-[#ECEAE4]'
+                }`}
               >
-                3. Filtered Matches ({lensMatches.length})
-              </a>
-              {showDevToolsMode && (
-                <a
-                  href="#engine-comparison-section"
-                  className="px-2 py-0.5 rounded bg-[#141311] hover:bg-[#2C2A26] border border-[#D4A853]/50 text-[#D4A853] transition-colors"
-                >
-                  3. Engine Comparison (DevTools)
-                </a>
-              )}
-              <a
-                href="#forensic-anomaly-section"
-                className="px-2 py-0.5 rounded bg-[#141311] hover:bg-[#2C2A26] border border-rose-500/40 text-rose-200 transition-colors"
-              >
-                {showDevToolsMode ? '4.' : '3.'} AI Detector ({syntheticAnomalyScan.flaggedFramesCount} Flagged)
-              </a>
+                🛡️ AI Check &amp; DevTools ({syntheticAnomalyScan.flaggedFramesCount} Flagged)
+              </button>
             </div>
           </div>
 
@@ -1582,44 +1671,43 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
           )}
         </div>
 
-        {/* Manual Fallback Links Row */}
-        <div className="pt-2.5 border-t border-[#2A2824] flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[#A6A29A] mr-1">
-              External Reverse Image Lookup:
+        {/* Clean 1-Click External Lookup Bar (Google Lens ↗, Yandex Images ↗, TinEye ↗) */}
+        {activeResultsSubTab === 'overview' && (
+          <div className="pt-2.5 border-t border-[#2A2824] flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[#A6A29A] mr-1">
+                External Reverse Image Lookup:
+              </span>
+              <a
+                href="https://lens.google.com/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] rounded transition-colors whitespace-nowrap"
+              >
+                <span>Google Lens ↗</span>
+              </a>
+              <a
+                href="https://yandex.com/images/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] rounded transition-colors whitespace-nowrap"
+              >
+                <span>Yandex Images ↗</span>
+              </a>
+              <a
+                href="https://tineye.com/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] rounded transition-colors whitespace-nowrap"
+              >
+                <span>TinEye ↗</span>
+              </a>
+            </div>
+            <span className="text-[11px] font-mono text-[#A6A29A]">
+              Showing identified source &amp; {unifiedDeduplicatedMatches.length} deduplicated matched sources for <strong className="text-[#ECEAE4]">{videoFilename}</strong>
             </span>
-            <a
-              href="https://lens.google.com/"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] rounded transition-colors whitespace-nowrap"
-            >
-              <span>Google Lens</span>
-              <ExternalLink className="w-3 h-3 text-[#A6A29A]" />
-            </a>
-            <a
-              href="https://yandex.com/images/"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] rounded transition-colors whitespace-nowrap"
-            >
-              <span>Yandex Images</span>
-              <ExternalLink className="w-3 h-3 text-[#A6A29A]" />
-            </a>
-            <a
-              href="https://tineye.com/"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] rounded transition-colors whitespace-nowrap"
-            >
-              <span>TinEye</span>
-              <ExternalLink className="w-3 h-3 text-[#A6A29A]" />
-            </a>
           </div>
-          <span className="text-[11px] font-mono text-[#A6A29A]">
-            Showing identified source &amp; {lensMatches.length} visual matches for <strong className="text-[#ECEAE4]">{videoFilename}</strong>
-          </span>
-        </div>
+        )}
       </div>
 
       {/* PDF Report Exported Confirmation Banner */}
@@ -1757,7 +1845,8 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
         </div>
       )}
 
-      {/* Dedicated, Unfiltered Section: Raw Visual Matches (Google Lens & Yandex) Ranked by Frame Hit Count */}
+      {/* Dedicated, Unfiltered Section: Raw Visual Matches (DevTools Debug View Only — main Overview shows unified deduplicated Matched Sources grid) */}
+      {showDevToolsMode && activeResultsSubTab === 'devtools' && (
       <section
         id="raw-visual-matches-section"
         data-testid="raw-visual-matches-section"
@@ -1965,14 +2054,17 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
           )}
         </div>
       </section>
+      )}
 
-      {/* Top Panel: Primary Identified Video Source */}
-      {geminiReport && (
+      {/* Top Panel: Primary Identified Video Source (Overview shows concise source card; Clues shows forensic clues & bookmarks) */}
+      {geminiReport && (activeResultsSubTab === 'overview' || activeResultsSubTab === 'clues') && (
         <section
           id="identified-source-report"
           aria-label="Identified Video Source Report"
           className="bg-[#22211E] border border-[#312F2B] rounded-lg overflow-hidden"
         >
+          {activeResultsSubTab === 'overview' && (
+            <>
           {/* DeepSearch Priority Telemetry Strip when DeepSearch is active */}
           {isDeepSearchActive && (
             <div
@@ -2205,7 +2297,11 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
               </div>
             )}
           </div>
+            </>
+          )}
 
+          {activeResultsSubTab === 'clues' && (
+            <>
           {/* DeepSearch All Results Included: Complete Matches, Partial Matches, and Edited Versions */}
           {(isDeepSearchActive ||
             (geminiReport.matchVariants && geminiReport.matchVariants.length > 0)) && (
@@ -2896,31 +2992,51 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
               </p>
             )}
           </div>
+            </>
+          )}
         </section>
       )}
 
-      {/* Primary Section 2: Ranked Google Lens Visual Matches + Match Distribution */}
-      <div id="visual-matches-panel" className="space-y-6">
-        {/* Visual Match Type Distribution Summary Card (Recharts Donut Chart: Complete, Partial, Edited) */}
-        <MatchTypeDistributionCard
-          lensMatches={platformFilteredMatches}
-          activeMatchType={activeMatchType}
-          onSelectMatchType={(mt) => setActiveMatchType(mt)}
-        />
+      {/* Tab 2 (🔍 Clues & Charts): Visual Match Type Distribution Donut Chart & D3 Timeline Match Distribution */}
+      {activeResultsSubTab === 'clues' && (
+        <div data-testid="clues-and-charts-visualizations" className="space-y-6">
+          <MatchTypeDistributionCard
+            lensMatches={platformFilteredMatches}
+            activeMatchType={activeMatchType}
+            onSelectMatchType={(mt) => setActiveMatchType(mt)}
+          />
 
-        {/* Main Panel: Ranked Visual Matches + Mini D3.js Timeline Chart */}
+          <section
+            aria-label="Timeline Match Distribution"
+            className="bg-[#22211E] border border-[#312F2B] rounded-lg overflow-hidden"
+          >
+            <D3TimelineChart
+              matches={filteredMatches}
+              frames={frames}
+              videoDuration={videoDuration}
+              onSeekToTimestamp={onSeekToTimestamp}
+              anomalyHeatmap={anomalyTimelineHeatmap}
+            />
+          </section>
+        </div>
+      )}
+
+      {/* Tab 1 (✨ Overview & Matches): Single Deduplicated "Matched Sources" Grid Combining Raw Visual Matches & Grounded Web Sources */}
+      {activeResultsSubTab === 'overview' && (
+      <div id="visual-matches-panel" className="space-y-6">
         <section
           aria-label="Matched Web and Video Sources"
+          data-testid="unified-matched-sources-section"
           className="bg-[#22211E] border border-[#312F2B] rounded-lg overflow-hidden"
         >
           <div className="px-6 py-4 border-b border-[#312F2B] flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
                 <h2 className="text-base font-serif-editorial font-semibold text-[#ECEAE4] tracking-tight">
-                  Matched Web &amp; Video Sources
+                  Matched Sources ({filteredMatches.length})
                 </h2>
                 <p className="text-xs font-mono text-[#A6A29A]">
-                  Complete matches, partial clips &amp; re-edited versions found across platforms ({totalSelectedFrames} keyframes searched)
+                  Deduplicated visual &amp; web matches across platforms ({totalSelectedFrames} keyframes searched)
                 </p>
               </div>
 
@@ -2984,17 +3100,8 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
             </div>
           </div>
 
-          {/* Mini D3.js Timeline Match Distribution Chart with AI Anomaly Hotspot Overlay */}
-          <D3TimelineChart
-            matches={filteredMatches}
-            frames={frames}
-            videoDuration={videoDuration}
-            onSeekToTimestamp={onSeekToTimestamp}
-            anomalyHeatmap={anomalyTimelineHeatmap}
-          />
-
           {/* Visual Match Notice if no matches yet */}
-          {lensError && lensMatches.length === 0 && (
+          {lensError && unifiedDeduplicatedMatches.length === 0 && (
             <div
               role="alert"
               className="mx-6 mt-5 p-4 rounded-md bg-[#D97757]/10 border border-[#D97757]/40 flex flex-wrap items-center justify-between gap-4"
@@ -3188,12 +3295,12 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
             ) : (
               <div className="py-10 px-4 rounded-md bg-[#1A1917] border border-[#312F2B] text-center space-y-1.5">
                 <p className="text-sm font-medium text-[#ECEAE4]">
-                  {lensMatches.length === 0
+                  {unifiedDeduplicatedMatches.length === 0
                     ? 'No Visual Matches Loaded Yet'
                     : `No matches in "${activePlatform}" / "${activeMatchType}"`}
                 </p>
                 <p className="text-xs text-[#A6A29A] max-w-md mx-auto">
-                  {lensMatches.length === 0
+                  {unifiedDeduplicatedMatches.length === 0
                     ? 'Click Find Video Source above to search your selected keyframes across the web.'
                     : 'Reset the platform or match coverage filter above to view all complete, partial, and edited matches.'}
                 </p>
@@ -3202,9 +3309,10 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
           </div>
         </section>
       </div>
+      )}
 
-      {/* DevTools Unlocked Section: Side-by-Side Engine Comparison & Conflict Detection View */}
-      {showDevToolsMode && engineComparison && activeComparisonFrame && (
+      {/* Tab 3 (🛡️ AI Check & DevTools): Side-by-Side Engine Comparison & Conflict Detection View */}
+      {activeResultsSubTab === 'devtools' && engineComparison && activeComparisonFrame && (
         <section
           id="engine-comparison-section"
           aria-label="Side-by-Side Engine Results Comparison and Conflict Detection"
@@ -3459,7 +3567,8 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
         </section>
       )}
 
-      {/* Section 3: Simple AI Detection Tool */}
+      {/* Tab 3 (🛡️ AI Check & DevTools): Simple AI Detection Tool & Gemini API Quota Status */}
+      {activeResultsSubTab === 'devtools' && (
       <div id="forensic-anomaly-section" className="space-y-6 pt-2 border-t border-[#2A2824]">
         {/* Unified Simple AI Detection Tool Card */}
         <section
@@ -3790,24 +3899,23 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
           </div>
         </section>
 
-        {/* DevTools Unlocked Section: Real-Time Gemini API Quota Status & Search Task Queue Dashboard Card */}
-        {showDevToolsMode && (
-          <GeminiQuotaStatusCard
-            quota={resolvedQuota}
-            taskQueue={taskQueue}
-            retryState={resolvedRetryState}
-            isSearching={isSearching}
-            activeTaskLabel={searchStepText}
-            onRemoveQueuedTask={onRemoveQueuedTask || (() => {})}
-            onClearQueue={onClearQueue || (() => {})}
-            onEnqueueCurrentSelection={onEnqueueCurrentSelection}
-            onResetQuotaCounters={onResetQuotaCounters}
-            canEnqueueSelection={totalSelectedFrames > 0}
-            streamingTelemetry={effectivePipelineTelemetry}
-            hybridSearchMode={hybridSearchMode}
-          />
-        )}
+        {/* Real-Time Gemini API Quota Status & Search Task Queue Dashboard Card */}
+        <GeminiQuotaStatusCard
+          quota={resolvedQuota}
+          taskQueue={taskQueue}
+          retryState={resolvedRetryState}
+          isSearching={isSearching}
+          activeTaskLabel={searchStepText}
+          onRemoveQueuedTask={onRemoveQueuedTask || (() => {})}
+          onClearQueue={onClearQueue || (() => {})}
+          onEnqueueCurrentSelection={onEnqueueCurrentSelection}
+          onResetQuotaCounters={onResetQuotaCounters}
+          canEnqueueSelection={totalSelectedFrames > 0}
+          streamingTelemetry={effectivePipelineTelemetry}
+          hybridSearchMode={hybridSearchMode}
+        />
       </div>
+      )}
     </div>
   );
 };

@@ -422,6 +422,47 @@ export interface DescriptionQueryHistorySnapshot {
   candidateEntities?: DescriptionCandidateEntity[];
 }
 
+export interface FileToolsScanFileSummary {
+  id: string;
+  name: string;
+  relativePath: string;
+  width: number;
+  height: number;
+  megapixels: number;
+  sizeBytes: number;
+  sharpnessScore: number;
+  sharpnessTier: 'Razor Sharp' | 'Clear' | 'Soft' | 'Blurry';
+  sha256: string;
+  dHashHex: string;
+  dHashBinary?: string;
+  dHash256?: string;
+  centerDHash?: string;
+  colorHist?: number[];
+  isBest: boolean;
+  keep: boolean;
+  thumbnailDataUrl: string; // Tiny compressed JPEG preview (maxWidth 200px, quality 0.5)
+}
+
+export interface FileToolsClusterSnapshot {
+  groupId: string;
+  maxSimilarityPercent: number;
+  isExactByteMatch: boolean;
+  savableBytes: number;
+  items: FileToolsScanFileSummary[];
+}
+
+export interface FileToolsScanHistorySnapshot {
+  sourceType: 'filetools';
+  title: string;
+  fileCount: number;
+  totalSizeBytes: number;
+  duplicatesFound: number;
+  savableBytes: number;
+  timestamp: string;
+  clusterSnapshots: FileToolsClusterSnapshot[]; // up to 12 duplicate clusters
+  topQualityFiles: FileToolsScanFileSummary[]; // top 12 sharpest/blurriest summaries
+}
+
 export interface SearchHistoryItem {
   id: string;
   videoFilename: string;
@@ -431,6 +472,7 @@ export interface SearchHistoryItem {
   likelyTitle: string;
   searchMode?: SearchMode;
   mediaType?: 'video' | 'image' | 'description';
+  sourceType?: 'filetools';
   videoObjectUrl?: string;
   previewImageUrl?: string;
   topLinks: {
@@ -445,6 +487,7 @@ export interface SearchHistoryItem {
   videoDuration?: number;
   standaloneImageSnapshot?: StandaloneImageHistorySnapshot;
   descriptionQuerySnapshot?: DescriptionQueryHistorySnapshot;
+  fileToolsScanSnapshot?: FileToolsScanHistorySnapshot;
 }
 
 export interface CropRect {

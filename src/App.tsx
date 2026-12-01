@@ -42,6 +42,7 @@ import {
   DescriptionQueryHistorySnapshot,
   ExponentialBackoffRetryState,
   ExtractedFrame,
+  FileToolsScanHistorySnapshot,
   FilmstripFilterMode,
   ForensicZoomSnapshot,
   FrameCountOption,
@@ -104,6 +105,10 @@ import {
   lookupLocalFingerprintIndex,
   saveTraceToLocalFingerprintIndex,
 } from './utils/localSearchCache';
+import {
+  clearAllHdFileScanSnapshots,
+  deleteHdFileScanSnapshot,
+} from './utils/fileScanStorage';
 import { exportInvestigationToPdf } from './utils/pdfExporter';
 import {
   autoExtractSmartKeyframes,
@@ -124,6 +129,7 @@ import { DescriptionSearchPanel } from './components/DescriptionSearchPanel';
 import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal';
 import { StudioMiniPlayerOverlay, StudioMusicPlayerPanel } from './components/StudioMusicPlayerPanel';
 import { GoogleQuickTab } from './components/GoogleQuickTab';
+import { FileToolsTab } from './components/filetools/FileToolsTab';
 import {
   LOCAL_STORAGE_AUDIO_VOLUME_KEY,
   readPersistedAudioVolume,
@@ -552,20 +558,14 @@ export default function App() {
   // Settings, Codebase Telemetry, DevTools, Startup Screen, Workstation Mode, Audio Volume & History
   const [showStartupScreen, setShowStartupScreen] = useState<boolean>(false);
   const [studioWorkstationMode, setStudioWorkstationMode] = useState<
-    'dual' | 'video' | 'image' | 'describe' | 'songs' | 'google'
+    'dual' | 'video' | 'image' | 'describe' | 'songs' | 'google' | 'filetools'
   >('video');
   const [audioVolume, setAudioVolume] = useState<number>(() => readPersistedAudioVolume(0.9));
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [isCodebaseViewOpen, setIsCodebaseViewOpen] = useState<boolean>(false);
   const liveCodebaseTelemetry = computeLiveCodebaseTelemetry();
   const [settingsInitialTab, setSettingsInitialTab] = useState<'general' | 'devtools'>('general');
-  const [showDevTelemetry, setShowDevTelemetry] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY) === 'true';
-    } catch {
-      return false;
-    }
-  });
+  const [showDevTelemetry, setShowDevTelemetry] = useState<boolean>(false);
   const [isCompareMode, setIsCompareMode] = useState<boolean>(false);
   const [isAnomalyFlaggingEnabled, setIsAnomalyFlaggingEnabled] = useState<boolean>(() => {
     try {
@@ -621,6 +621,11 @@ export default function App() {
     geminiReport: GeminiDetectiveReport | null;
     lensMatches: AggregatedLensMatch[];
   } | null>(null);
+  const [restoredFileToolsScan, setRestoredFileToolsScan] = useState<{
+    token: number;
+    scanId?: string;
+    snapshot: FileToolsScanHistorySnapshot;
+  } | null>(null);
   const [lastShortcutTriggered, setLastShortcutTriggered] = useState<string | null>(null);
   const [isReadOnlySharedView, setIsReadOnlySharedView] = useState<boolean>(false);
   const [sharedTraceTimestamp, setSharedTraceTimestamp] = useState<string | null>(null);
@@ -642,13 +647,7 @@ export default function App() {
   const [trimEndTime, setTrimEndTime] = useState<number>(115.0);
   const [trimFeedbackNotice, setTrimFeedbackNotice] = useState<string | null>(null);
   const [isShortcutsModalOpen, setIsShortcutsModalOpen] = useState<boolean>(false);
-  const [isDevToolsUnlocked, setIsDevToolsUnlocked] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY) === 'true';
-    } catch {
-      return false;
-    }
-  });
+  const [isDevToolsUnlocked, setIsDevToolsUnlocked] = useState<boolean>(false);
   const [rememberDevToolsUnlock, setRememberDevToolsUnlock] = useState<boolean>(true);
   const [isDevToolsPasswordModalOpen, setIsDevToolsPasswordModalOpen] = useState<boolean>(false);
   const [devToolsPasswordInput, setDevToolsPasswordInput] = useState<string>('');
@@ -878,7 +877,6 @@ export default function App() {
               setEnableLensEngine(restored.settings.enableLensEngine);
               setAnalyzeFullVideoAudio(restored.settings.analyzeFullVideoAudio);
               setIsHighContrast(restored.settings.isHighContrast);
-              setShowDevTelemetry(restored.settings.showDevTelemetry);
               setIsCompareMode(restored.settings.isCompareMode);
               setResolutionDisplayMode(restored.settings.resolutionDisplayMode);
               setIsSnapToNearestKeyframe(restored.settings.isSnapToNearestKeyframe);
@@ -1115,7 +1113,12 @@ export default function App() {
           isCompareMode,
           resolutionDisplayMode,
           isSnapToNearestKeyframe,
-          studioWorkstationMode: studioWorkstationMode === 'songs' || studioWorkstationMode === 'google' ? 'video' : studioWorkstationMode,
+          studioWorkstationMode:
+            studioWorkstationMode === 'songs' ||
+            studioWorkstationMode === 'google' ||
+            studioWorkstationMode === 'filetools'
+              ? 'video'
+              : studioWorkstationMode,
           retentionPolicy,
           isTrimEnabled,
           trimStartTime,
@@ -1567,6 +1570,22 @@ export default function App() {
   };
 
   const handleSelectHistoryItem = (item: SearchHistoryItem) => {
+    if (
+      item.sourceType === 'filetools' ||
+      item.fileToolsScanSnapshot
+    ) {
+      setActiveHistoryId(item.id);
+      if (item.fileToolsScanSnapshot) {
+        setRestoredFileToolsScan({
+          token: Date.now(),
+          scanId: item.id,
+          snapshot: item.fileToolsScanSnapshot,
+        });
+      }
+      setStudioWorkstationMode('filetools');
+      return;
+    }
+
     const restored = restorePastTraceResult({
       item,
       currentFrames: frames,
@@ -3793,6 +3812,7 @@ export default function App() {
           onToggleCollapse={() => setIsSidebarCollapsed((prev) => !prev)}
           onSelectHistoryItem={handleSelectHistoryItem}
           onDeleteHistoryItem={(idToDelete) => {
+            void deleteHdFileScanSnapshot(idToDelete);
             setHistory((prev) => {
               const next = prev.filter((item) => item.id !== idToDelete);
               if (activeHistoryId === idToDelete) {
@@ -3807,6 +3827,7 @@ export default function App() {
             });
           }}
           onClearHistory={() => {
+            void clearAllHdFileScanSnapshots();
             setHistory([]);
             setActiveHistoryId(null);
             setRestoredHistoryNotice(null);
@@ -4124,6 +4145,21 @@ export default function App() {
                   <Globe className="w-3.5 h-3.5 shrink-0" />
                   <span className="truncate">Google</span>
                 </button>
+                <button
+                  type="button"
+                  role="tab"
+                  data-testid="workstation-mode-filetools-btn"
+                  aria-selected={studioWorkstationMode === 'filetools'}
+                  onClick={() => setStudioWorkstationMode('filetools')}
+                  className={`inline-flex items-center justify-center sm:justify-start gap-1.5 px-2.5 sm:px-3.5 py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
+                    studioWorkstationMode === 'filetools'
+                      ? 'bg-[#D4A853] text-[#141311] font-semibold'
+                      : 'text-[#A6A29A] hover:text-[#D4A853]'
+                  }`}
+                >
+                  <Wrench className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">File Tools</span>
+                </button>
                 {isDevToolsUnlocked && (
                   <button
                     type="button"
@@ -4145,7 +4181,8 @@ export default function App() {
               {studioWorkstationMode !== 'image' &&
                 studioWorkstationMode !== 'describe' &&
                 studioWorkstationMode !== 'songs' &&
-                studioWorkstationMode !== 'google' && (
+                studioWorkstationMode !== 'google' &&
+                studioWorkstationMode !== 'filetools' && (
                   <div className="flex items-center gap-3">
                     <a
                       href="#results-dashboard"
@@ -4249,13 +4286,59 @@ export default function App() {
             />
           )}
 
+          {/* Local 100% Client-Side File Tools Tab */}
+          {studioWorkstationMode === 'filetools' && (
+            <FileToolsTab
+              restoredSnapshot={restoredFileToolsScan}
+              onRecordHistoryScan={(scanSnapshot, scanId, sidebarThumbUrl) => {
+                const previewThumb =
+                  sidebarThumbUrl ||
+                  scanSnapshot.clusterSnapshots?.[0]?.items?.[0]?.thumbnailDataUrl ||
+                  scanSnapshot.topQualityFiles?.[0]?.thumbnailDataUrl ||
+                  '/sample/frames/doomsday_1.jpg';
+                const totalMb = (scanSnapshot.totalSizeBytes / (1024 * 1024)).toFixed(1);
+                const savableMb = (scanSnapshot.savableBytes / (1024 * 1024)).toFixed(2);
+                const newItem: SearchHistoryItem = {
+                  id: scanId || `filescan_${Date.now()}`,
+                  videoFilename: scanSnapshot.title,
+                  searchedAt: scanSnapshot.timestamp,
+                  frameCount: scanSnapshot.fileCount,
+                  sourceType: 'filetools',
+                  previewImageUrl: previewThumb,
+                  likelyTitle: scanSnapshot.title,
+                  summary: `Scanned ${scanSnapshot.fileCount} files (${totalMb} MB) · ${scanSnapshot.duplicatesFound} duplicates found (${savableMb} MB savable).`,
+                  topLinks: [],
+                  geminiReport: null,
+                  lensMatches: [],
+                  fileToolsScanSnapshot: scanSnapshot,
+                };
+                setHistory((prev) => {
+                  const merged = [newItem, ...prev.filter((i) => i.id !== newItem.id)];
+                  const updated = enforceHistoryRetentionPolicy(merged, retentionPolicy);
+                  try {
+                    if (retentionPolicy === 'clear_on_close') {
+                      localStorage.removeItem(LOCAL_STORAGE_HISTORY_KEY);
+                    } else {
+                      localStorage.setItem(LOCAL_STORAGE_HISTORY_KEY, JSON.stringify(updated));
+                    }
+                  } catch {
+                    // ignore quota errors
+                  }
+                  return updated;
+                });
+                setActiveHistoryId(newItem.id);
+              }}
+            />
+          )}
+
           {/* Section 1: Unified Studio Monitor & Pipeline Control Deck */}
           <div
             className={
               studioWorkstationMode === 'image' ||
               studioWorkstationMode === 'describe' ||
               studioWorkstationMode === 'songs' ||
-              studioWorkstationMode === 'google'
+              studioWorkstationMode === 'google' ||
+              studioWorkstationMode === 'filetools'
                 ? 'hidden'
                 : 'space-y-6'
             }
@@ -5833,19 +5916,21 @@ export default function App() {
                 )}
               </div>
 
-              {/* D3-Based Visual Similarity Heatmap directly under the Video Scrubber */}
-              <D3ScrubberHeatmap
-                videoDuration={videoDuration}
-                currentPlayerTime={currentPlayerTime}
-                lensMatches={lensMatches}
-                frames={frames}
-                onSeekToTimestamp={(ts) => {
-                  setCurrentPlayerTime(ts);
-                  if (videoRef.current) {
-                    videoRef.current.currentTime = ts;
-                  }
-                }}
-              />
+              {/* D3-Based Visual Similarity Heatmap directly under the Video Scrubber (Shown only when DevTools is toggled ON) */}
+              {(isDevToolsUnlocked || showDevTelemetry) && (
+                <D3ScrubberHeatmap
+                  videoDuration={videoDuration}
+                  currentPlayerTime={currentPlayerTime}
+                  lensMatches={lensMatches}
+                  frames={frames}
+                  onSeekToTimestamp={(ts) => {
+                    setCurrentPlayerTime(ts);
+                    if (videoRef.current) {
+                      videoRef.current.currentTime = ts;
+                    }
+                  }}
+                />
+              )}
             </div>
 
             {/* Right 5 Columns: Clear Step-by-Step Reverse Video Search Control Deck */}

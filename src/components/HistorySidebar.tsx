@@ -11,6 +11,10 @@ import {
 } from 'lucide-react';
 import { HistoryRetentionPolicy, SearchHistoryItem } from '../types/frametrace';
 import { filterHistoryItems } from '../utils/frameMath';
+import {
+  clearAllHdFileScanSnapshots,
+  deleteHdFileScanSnapshot,
+} from '../utils/fileScanStorage';
 
 interface HistorySidebarProps {
   history: SearchHistoryItem[];
@@ -172,19 +176,27 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
                   }
                 };
 
+                const isFileToolsScan =
+                  item.sourceType === 'filetools' ||
+                  Boolean(item.fileToolsScanSnapshot);
+                const fileToolsSnap = item.fileToolsScanSnapshot;
+
                 const traceThumbnailUrl =
                   item.previewImageUrl ||
+                  fileToolsSnap?.clusterSnapshots?.[0]?.items?.[0]?.thumbnailDataUrl ||
+                  fileToolsSnap?.topQualityFiles?.[0]?.thumbnailDataUrl ||
                   item.framesSnapshot?.[0]?.dataUrl ||
                   item.lensMatches?.[0]?.thumbnail ||
                   '/sample/frames/doomsday_1.jpg';
-                const traceMediaType =
-                  item.mediaType ||
-                  (item.standaloneImageSnapshot
-                    ? 'image'
-                    : /\.(jpe?g|png|webp|gif|avif|bmp)$/i.test(item.videoFilename) &&
-                      item.frameCount <= 1
-                    ? 'image'
-                    : 'video');
+                const traceMediaType = isFileToolsScan
+                  ? 'FILE SCAN'
+                  : item.mediaType ||
+                    (item.standaloneImageSnapshot
+                      ? 'image'
+                      : /\.(jpe?g|png|webp|gif|avif|bmp)$/i.test(item.videoFilename) &&
+                        item.frameCount <= 1
+                      ? 'image'
+                      : 'video');
 
                 return (
                   <div
@@ -219,7 +231,11 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
                           />
                           <span
                             data-testid={`history-trace-media-type-${itemIdx}`}
-                            className="absolute bottom-0.5 right-0.5 px-1 py-0.2 rounded bg-black/80 text-[8px] font-mono font-semibold text-[#ECEAE4] uppercase"
+                            className={`absolute bottom-0.5 right-0.5 px-1 py-0.2 rounded text-[8px] font-mono font-semibold uppercase ${
+                              isFileToolsScan
+                                ? 'bg-[#D4A853] text-[#0B0C0E] font-bold'
+                                : 'bg-black/80 text-[#ECEAE4]'
+                            }`}
                           >
                             {traceMediaType}
                           </span>
@@ -233,6 +249,14 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
                                   className="px-1 py-0.2 rounded bg-[#E5A93C]/20 border border-[#E5A93C]/45 text-[9px] font-mono font-semibold text-[#E5A93C] shrink-0"
                                 >
                                   EXAMPLE
+                                </span>
+                              )}
+                              {isFileToolsScan && (
+                                <span
+                                  data-testid={`history-filescan-badge-${itemIdx}`}
+                                  className="px-1 py-0.2 rounded bg-[#D4A853]/20 border border-[#D4A853]/50 text-[9px] font-mono font-bold text-[#D4A853] shrink-0"
+                                >
+                                  FILE SCAN
                                 </span>
                               )}
                               <span className="truncate max-w-[115px] text-[#ECEAE4]">
@@ -254,17 +278,25 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
 
                     <div className="pt-2 flex items-center justify-between gap-2">
                       <span className="text-[10px] font-mono text-[#A6A29A]">
-                        {item.frameCount} {item.frameCount === 1 ? 'frame' : 'frames'}
+                        {isFileToolsScan && fileToolsSnap
+                          ? `${fileToolsSnap.fileCount} files · ${(fileToolsSnap.totalSizeBytes / (1024 * 1024)).toFixed(1)} MB`
+                          : `${item.frameCount} ${item.frameCount === 1 ? 'frame' : 'frames'}`}
                       </span>
                       <div className="flex items-center gap-1.5">
                         <span
                           className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold ${
                             isActive
                               ? 'bg-[#D97757]/20 border border-[#D97757]/50 text-[#D97757]'
-                              : 'bg-[#1A1917] border border-[#312F2B] text-[#ECEAE4]'
+                              : isFileToolsScan
+                                ? 'bg-[#D4A853]/15 border border-[#D4A853]/45 text-[#D4A853]'
+                                : 'bg-[#1A1917] border border-[#312F2B] text-[#ECEAE4]'
                           }`}
                         >
-                          {isActive ? 'Active Result' : 'View Search Result →'}
+                          {isActive
+                            ? 'Active Result'
+                            : isFileToolsScan
+                              ? 'View Scan Result →'
+                              : 'View Search Result →'}
                         </span>
                         {onDeleteHistoryItem && (
                           <button
@@ -274,6 +306,9 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
                             title="Delete this trace from history"
                             onClick={(e) => {
                               e.stopPropagation();
+                              if (isFileToolsScan) {
+                                void deleteHdFileScanSnapshot(item.id);
+                              }
                               onDeleteHistoryItem(item.id);
                             }}
                             className="p-1 rounded bg-[#1A1917] hover:bg-rose-500/15 border border-[#312F2B] hover:border-rose-500/40 text-[#A6A29A] hover:text-rose-300 transition-colors cursor-pointer"
@@ -322,7 +357,10 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
             {history.length > 0 && (
               <button
                 type="button"
-                onClick={onClearHistory}
+                onClick={() => {
+                  void clearAllHdFileScanSnapshots();
+                  onClearHistory();
+                }}
                 className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#A6A29A] hover:text-rose-300 bg-[#1A1917] hover:bg-[#22211E] border border-[#2A2824] rounded-md transition-colors whitespace-nowrap"
               >
                 <Trash2 className="w-3.5 h-3.5" />

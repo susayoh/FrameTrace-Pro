@@ -556,6 +556,14 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
     }, 2200);
   };
 
+  const [expandedToolsFrameIds, setExpandedToolsFrameIds] = React.useState<Record<string, boolean>>({});
+  const toggleFrameTools = (frameId: string) => {
+    setExpandedToolsFrameIds((prev) => ({
+      ...prev,
+      [frameId]: !prev[frameId],
+    }));
+  };
+
   const comparedFrames =
     compareFrameIds.length >= 2
       ? compareFrameIds
@@ -2373,29 +2381,6 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                           Cropped
                         </span>
                       )}
-                      {/* Per-Keyframe 'Compare' Toggle (reveals floating 'Inspect' badge on thumbnail) */}
-                      <button
-                        type="button"
-                        data-testid={`frame-compare-toggle-btn-${index}`}
-                        aria-pressed={isSourceCompareToggled}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setSourceCompareToggleIds((prev) =>
-                            prev.includes(frame.id)
-                              ? prev.filter((id) => id !== frame.id)
-                              : [...prev, frame.id]
-                          );
-                        }}
-                        title="Toggle Compare on this keyframe to display the floating Inspect badge for side-by-side verification with the original source frame"
-                        className={`inline-flex items-center gap-1 px-1.5 py-1 rounded border text-[10px] font-mono transition-colors cursor-pointer whitespace-nowrap ${
-                          isSourceCompareToggled
-                            ? 'bg-[#D97757] border-[#D97757] text-[#141311] font-bold shadow'
-                            : 'bg-[#141311]/90 hover:bg-[#141311] border-[#3E3B36] hover:border-[#D97757] text-[#ECEAE4]'
-                        }`}
-                      >
-                        <Columns2 className="w-3 h-3 shrink-0" />
-                        <span>Compare</span>
-                      </button>
                       <button
                         type="button"
                         data-testid={`frame-info-badge-${index}`}
@@ -2413,119 +2398,96 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                     </div>
                   </div>
 
-                  {/* Bottom Overlay: AI Similarity Score Badge (vs Source/Reference Frame), Timecode, Match Score & Size */}
-                  <div className="absolute bottom-2 left-2.5 right-2.5 space-y-1 text-xs font-mono">
-                    {refSimilarity && (
-                      <div className="flex items-center justify-between gap-1.5">
-                        <span
-                          data-testid={`frame-ai-similarity-badge-${index}`}
-                          data-ai-similarity-score={refSimilarity.aiSimilarityScore}
-                          data-pixel-diff-percent={refSimilarity.pixelDiffPercentage}
-                          title={`AI Similarity Score: ${refSimilarity.aiSimilarityScore}% visually similar to Source Reference Frame #${refSimilarity.referenceFrameNumber} (TC ${refSimilarity.referenceFormattedTime}) · ${refSimilarity.diagnosticNote}`}
-                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-mono font-semibold min-w-0 truncate ${
-                            refSimilarity.isReferenceFrame
-                              ? 'bg-sky-500/95 border-sky-300 text-[#141311] font-bold shadow-sm'
-                              : refSimilarity.modificationStatus === 'Slight Modification' ||
-                                  refSimilarity.modificationStatus === 'Identical / Unmodified'
-                                ? 'bg-sky-950/92 border-sky-400/70 text-sky-200'
-                                : 'bg-[#141311]/92 border-[#D97757]/70 text-[#ECEAE4]'
-                          }`}
-                        >
-                          <Crosshair className="w-2.5 h-2.5 shrink-0" />
-                          <span className="truncate">
-                            {refSimilarity.isReferenceFrame
-                              ? `100% Sim (Source Ref #${refSimilarity.referenceFrameNumber})`
-                              : `Sim: ${refSimilarity.aiSimilarityScore}% vs Ref #${refSimilarity.referenceFrameNumber} (Δ${refSimilarity.pixelDiffPercentage}%)`}
-                          </span>
-                        </span>
-
-                        {!refSimilarity.isReferenceFrame && (
-                          <button
-                            type="button"
-                            data-testid={`frame-set-reference-btn-${index}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setReferenceFrameId(frame.id);
-                            }}
-                            title="Set this keyframe as the Timeline Reference / Source Frame for AI Similarity pixel-difference analysis"
-                            className="pointer-events-auto px-1.5 py-0.5 rounded bg-[#141311]/90 hover:bg-sky-500 hover:text-[#141311] border border-sky-500/50 text-sky-300 text-[9px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                          >
-                            Set as Ref
-                          </button>
-                        )}
-                      </div>
-                    )}
-
-                    <div className="flex items-center justify-between gap-1.5 pointer-events-none">
-                      <div className="flex items-center gap-1 min-w-0">
-                        <span className="text-[#ECEAE4] font-medium whitespace-nowrap text-[11px]">
-                          TC {frame.formattedTime}
-                        </span>
-                        <span
-                          data-testid={`frame-similarity-badge-${index}`}
-                          data-similarity-score={simScore}
-                          className={`px-1.5 py-0.5 rounded border text-[10px] font-mono font-semibold whitespace-nowrap shrink-0 ${
-                            isBelowThreshold
-                              ? 'bg-amber-950/90 border-amber-500/70 text-amber-300 animate-ai-anomaly-badge-pulse'
-                              : 'bg-emerald-950/90 border-emerald-500/60 text-emerald-300'
-                          }`}
-                        >
-                          {simScore}% {isBelowThreshold ? 'Anomaly' : 'Match'}
-                        </span>
-                        {isFlaggedByAnomalyToggle && anomalyAssessment && (
-                          <span
-                            data-testid={`frame-bottom-ai-anomaly-badge-${index}`}
-                            data-ai-anomaly-badge="true"
-                            data-anomaly-pulse="active"
-                            title={`AI Anomaly (${anomalyAssessment.combinedAnomalyRiskScore}% risk)`}
-                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-600/95 border border-rose-300/80 text-white text-[10px] font-mono font-bold whitespace-nowrap shrink-0 ${anomalyBadgePulse.cssAnimationClass}`}
-                          >
-                            <AlertTriangle className="w-2.5 h-2.5 text-amber-200 shrink-0 animate-pulse" />
-                            <span>AI Anomaly</span>
-                          </span>
-                        )}
-                        {frame.label && frame.label.trim() && (
-                          <span className="px-1.5 py-0.5 rounded bg-[#D97757]/90 text-[#141311] font-sans font-semibold text-[10px] truncate max-w-[95px]">
-                            {frame.label.trim()}
-                          </span>
-                        )}
-                      </div>
-                      <span className="text-[#ECEAE4]/90 whitespace-nowrap shrink-0 text-[11px]">
-                        {kbSize} KB
+                  {/* Clean Bottom Overlay: Timestamp Only (+ optional AI Anomaly badge when AI Detector toggle is enabled) */}
+                  <div className="absolute bottom-2 left-2.5 right-2.5 flex items-center justify-between gap-1.5 text-xs font-mono pointer-events-none">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="px-2 py-0.5 rounded bg-[#141311]/90 border border-[#312F2B] text-[#ECEAE4] font-medium whitespace-nowrap text-[11px]">
+                        TC {frame.formattedTime}
                       </span>
+                      {isFlaggedByAnomalyToggle && anomalyAssessment && (
+                        <span
+                          data-testid={`frame-bottom-ai-anomaly-badge-${index}`}
+                          data-ai-anomaly-badge="true"
+                          data-anomaly-pulse="active"
+                          title={`AI Anomaly (${anomalyAssessment.combinedAnomalyRiskScore}% risk)`}
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-600/95 border border-rose-300/80 text-white text-[10px] font-mono font-bold whitespace-nowrap shrink-0 ${anomalyBadgePulse.cssAnimationClass}`}
+                        >
+                          <AlertTriangle className="w-2.5 h-2.5 text-amber-200 shrink-0 animate-pulse" />
+                          <span>AI Anomaly</span>
+                        </span>
+                      )}
+                      {frame.label && frame.label.trim() && (
+                        <span className="px-1.5 py-0.5 rounded bg-[#D97757]/90 text-[#141311] font-sans font-semibold text-[10px] truncate max-w-[110px]">
+                          {frame.label.trim()}
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
 
-                {/* Card Footer: Optional DevTools Telemetry + Label Input + Action Menu */}
-                <div className="p-3 bg-[#1A1917] border-t border-[#312F2B] space-y-2.5">
-                  {showDevTelemetry && (
-                    <div className="flex items-center justify-between gap-2 text-xs font-mono text-[#A6A29A]">
-                      <span className="truncate">
-                        Orig {origW}×{origH}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span className="whitespace-nowrap shrink-0">
-                        Edge {frame.sharpnessScore}
-                      </span>
-                    </div>
-                  )}
+                {/* Clean Card Footer: Primary Actions (Crop, Compare, Delete) + Expandable ⋯ Tools Toggle */}
+                <div className="p-2.5 bg-[#1A1917] border-t border-[#312F2B] space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onOpenCrop(frame)}
+                      aria-label={`Crop frame at ${frame.formattedTime}`}
+                      className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1 text-[11px] font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <Crop className="w-3 h-3 text-[#A6A29A] shrink-0" />
+                      <span>Crop</span>
+                    </button>
 
-                  {/* Keyframe Annotation / Label Input Field */}
-                  <div className="relative flex items-center">
-                    <Tag className="w-3 h-3 text-[#D97757] absolute left-2.5 pointer-events-none" />
-                    <input
-                      type="text"
-                      data-testid={`frame-label-input-${index}`}
-                      aria-label={`Label or annotate keyframe ${index + 1} at ${frame.formattedTime}`}
-                      value={frame.label || ''}
-                      onChange={(e) => onUpdateFrameLabel?.(frame.id, e.target.value)}
-                      placeholder="Label frame (e.g., Doomsday Face Reveal)..."
-                      className="w-full pl-7 pr-2.5 py-1.5 text-xs bg-[#141311] border border-[#312F2B] focus:border-[#D97757] rounded text-[#ECEAE4] placeholder:text-[#6E6A63] focus:outline-none transition-colors"
-                    />
+                    <button
+                      type="button"
+                      data-testid={`frame-compare-toggle-btn-${index}`}
+                      aria-pressed={isSourceCompareToggled}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSourceCompareToggleIds((prev) =>
+                          prev.includes(frame.id)
+                            ? prev.filter((id) => id !== frame.id)
+                            : [...prev, frame.id]
+                        );
+                      }}
+                      title="Toggle Compare on this keyframe to display the floating Inspect badge for side-by-side verification with the original source frame"
+                      className={`flex-1 inline-flex items-center justify-center gap-1 px-2 py-1 rounded border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                        isSourceCompareToggled
+                          ? 'bg-[#D97757] border-[#D97757] text-[#141311] font-bold shadow'
+                          : 'bg-[#22211E] hover:bg-[#2C2A26] border-[#312F2B] hover:border-[#D97757] text-[#ECEAE4]'
+                      }`}
+                    >
+                      <Columns2 className="w-3 h-3 shrink-0" />
+                      <span>Compare</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onDeleteFrame(frame.id)}
+                      aria-label={`Delete frame at ${frame.formattedTime}`}
+                      className="inline-flex items-center justify-center gap-1 px-2 py-1 text-[11px] font-medium text-[#A6A29A] hover:text-rose-400 bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded transition-colors shrink-0 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid={`frame-tools-toggle-${index}`}
+                      aria-expanded={Boolean(expandedToolsFrameIds[frame.id])}
+                      onClick={() => toggleFrameTools(frame.id)}
+                      title="Expand forensic tools (Sim %, Edge sharpness, Label, Annotate, Rename, Set as Ref, Download, Copy Markdown)"
+                      className={`inline-flex items-center justify-center gap-1 px-2 py-1 text-[11px] font-mono rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        expandedToolsFrameIds[frame.id]
+                          ? 'bg-[#2C2A26] border-[#D97757] text-[#D97757] font-semibold'
+                          : 'bg-[#141311] hover:bg-[#22211E] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
+                      }`}
+                    >
+                      <span>⋯ Tools</span>
+                    </button>
                   </div>
 
-                  {/* Persistent Saved Magnifier Zoom Snapshots Gallery on Keyframe Card */}
+                  {/* Persistent Saved Magnifier Zoom Snapshots Gallery on Keyframe Card (shown if snapshots exist) */}
                   {frameZoomSnapshots.length > 0 && (
                     <div
                       data-testid={`frame-zoom-snapshots-gallery-${index}`}
@@ -2576,95 +2538,144 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                     </div>
                   )}
 
-                  {/* Individual Keyframe Action Menu: Annotate (Canvas ROI), Crop, Rename, Download Frame (Original Resolution), Export to Markdown, Delete */}
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-1">
-                      <button
-                        type="button"
-                        data-testid={`annotate-frame-btn-${index}`}
-                        onClick={() => setAnnotatingFrameId(frame.id)}
-                        aria-label={`Annotate bounding boxes or highlight regions on frame at ${frame.formattedTime}`}
-                        className={`flex-1 inline-flex items-center justify-center gap-1 px-1.5 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap cursor-pointer ${
-                          frameAnnotations.length > 0
-                            ? 'bg-[#2C2A26] border-[#D97757] text-[#ECEAE4] font-semibold'
-                            : 'bg-[#22211E] hover:bg-[#2C2A26] border-[#312F2B] hover:border-[#D97757]/60 text-[#ECEAE4]'
-                        }`}
-                      >
-                        <Square className="w-3 h-3 text-[#D97757] shrink-0" />
-                        <span>
-                          Annotate{frameAnnotations.length > 0 ? ` (${frameAnnotations.length})` : ''}
-                        </span>
-                      </button>
+                  {/* Expandable ⋯ Tools Drawer: Sim % / Edge telemetry, Label input, Annotate, Rename, Set as Ref, Download, Copy Markdown */}
+                  {Boolean(expandedToolsFrameIds[frame.id]) && (
+                    <div
+                      data-testid={`frame-tools-drawer-${index}`}
+                      className="pt-2 border-t border-[#2A2824] space-y-2"
+                    >
+                      {/* Sim % & Edge Telemetry Row + Set as Ref */}
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] font-mono text-[#A6A29A]">
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                          <span
+                            data-testid={`frame-similarity-badge-${index}`}
+                            data-similarity-score={simScore}
+                            className={`px-1.5 py-0.5 rounded border text-[10px] font-mono font-semibold whitespace-nowrap ${
+                              isBelowThreshold
+                                ? 'bg-amber-950/90 border-amber-500/70 text-amber-300'
+                                : 'bg-emerald-950/90 border-emerald-500/60 text-emerald-300'
+                            }`}
+                          >
+                            {simScore}% {isBelowThreshold ? 'Anomaly' : 'Match'}
+                          </span>
+                          {refSimilarity && (
+                            <span
+                              data-testid={`frame-ai-similarity-badge-${index}`}
+                              data-ai-similarity-score={refSimilarity.aiSimilarityScore}
+                              data-pixel-diff-percent={refSimilarity.pixelDiffPercentage}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-[10px] font-mono text-sky-300 truncate"
+                            >
+                              <Crosshair className="w-2.5 h-2.5 shrink-0" />
+                              <span className="truncate">
+                                {refSimilarity.isReferenceFrame
+                                  ? `Ref #${refSimilarity.referenceFrameNumber}`
+                                  : `Sim ${refSimilarity.aiSimilarityScore}% (Δ${refSimilarity.pixelDiffPercentage}%)`}
+                              </span>
+                            </span>
+                          )}
+                          <span className="text-[10px] text-[#A6A29A]">
+                            Edge {frame.sharpnessScore} · {origW}×{origH} · {kbSize} KB
+                          </span>
+                        </div>
 
-                      <button
-                        type="button"
-                        onClick={() => onOpenCrop(frame)}
-                        aria-label={`Crop frame at ${frame.formattedTime}`}
-                        className="flex-1 inline-flex items-center justify-center gap-1 px-1.5 py-1 text-[11px] font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded transition-colors whitespace-nowrap"
-                      >
-                        <Crop className="w-3 h-3 text-[#A6A29A] shrink-0" />
-                        <span>Crop</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        data-testid={`rename-frame-btn-${index}`}
-                        onClick={() => handleOpenRenameForFrame(frame)}
-                        aria-label={`Rename or bulk pattern rename frame at ${frame.formattedTime}`}
-                        className="flex-1 inline-flex items-center justify-center gap-1 px-1.5 py-1 text-[11px] font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] hover:border-[#D97757]/60 rounded transition-colors whitespace-nowrap"
-                      >
-                        <PencilLine className="w-3 h-3 text-[#D97757] shrink-0" />
-                        <span>Rename</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => onDeleteFrame(frame.id)}
-                        aria-label={`Delete frame at ${frame.formattedTime}`}
-                        className="p-1 text-[#A6A29A] hover:text-rose-400 bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded transition-colors shrink-0"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <button
-                        type="button"
-                        data-testid={`download-frame-btn-${index}`}
-                        onClick={() => handleDownloadOriginalFrame(frame)}
-                        title={`Download frame in original resolution (${origW}×${origH} px)`}
-                        aria-label={`Download Frame at ${frame.formattedTime} in original resolution (${origW}×${origH} px)`}
-                        className="inline-flex items-center justify-center gap-1 px-1.5 py-1.5 text-[11px] font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] hover:border-[#D97757]/60 rounded transition-colors whitespace-nowrap"
-                      >
-                        {downloadedFrameId === frame.id ? (
-                          <Check className="w-3 h-3 text-emerald-400 shrink-0" />
-                        ) : (
-                          <Download className="w-3 h-3 text-[#D97757] shrink-0" />
+                        {refSimilarity && !refSimilarity.isReferenceFrame && (
+                          <button
+                            type="button"
+                            data-testid={`frame-set-reference-btn-${index}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setReferenceFrameId(frame.id);
+                            }}
+                            title="Set this keyframe as the Timeline Reference / Source Frame for AI Similarity pixel-difference analysis"
+                            className="px-1.5 py-0.5 rounded bg-[#141311] hover:bg-sky-500 hover:text-[#141311] border border-sky-500/50 text-sky-300 text-[10px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            Set as Ref
+                          </button>
                         )}
-                        <span className="truncate">Download Frame</span>
-                      </button>
+                      </div>
 
-                      <button
-                        type="button"
-                        data-testid={`export-frame-markdown-btn-${index}`}
-                        onClick={() => handleExportSingleFrameMarkdown(frame, index + 1)}
-                        aria-label={`Export to Markdown for frame at ${frame.formattedTime}`}
-                        className="inline-flex items-center justify-center gap-1 px-1.5 py-1.5 text-[11px] font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] hover:border-[#D97757]/60 rounded transition-colors whitespace-nowrap"
-                      >
-                        {isMarkdownCopied ? (
-                          <>
+                      {/* Keyframe Annotation / Label Input Field */}
+                      <div className="relative flex items-center">
+                        <Tag className="w-3 h-3 text-[#D97757] absolute left-2.5 pointer-events-none" />
+                        <input
+                          type="text"
+                          data-testid={`frame-label-input-${index}`}
+                          aria-label={`Label or annotate keyframe ${index + 1} at ${frame.formattedTime}`}
+                          value={frame.label || ''}
+                          onChange={(e) => onUpdateFrameLabel?.(frame.id, e.target.value)}
+                          placeholder="Label frame (e.g., Doomsday Face Reveal)..."
+                          className="w-full pl-7 pr-2.5 py-1.5 text-xs bg-[#141311] border border-[#312F2B] focus:border-[#D97757] rounded text-[#ECEAE4] placeholder:text-[#6E6A63] focus:outline-none transition-colors"
+                        />
+                      </div>
+
+                      {/* Secondary Forensic Actions: Annotate, Rename, Download, Copy Markdown */}
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          data-testid={`annotate-frame-btn-${index}`}
+                          onClick={() => setAnnotatingFrameId(frame.id)}
+                          aria-label={`Annotate bounding boxes or highlight regions on frame at ${frame.formattedTime}`}
+                          className={`inline-flex items-center justify-center gap-1 px-1.5 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap cursor-pointer ${
+                            frameAnnotations.length > 0
+                              ? 'bg-[#2C2A26] border-[#D97757] text-[#ECEAE4] font-semibold'
+                              : 'bg-[#22211E] hover:bg-[#2C2A26] border-[#312F2B] hover:border-[#D97757]/60 text-[#ECEAE4]'
+                          }`}
+                        >
+                          <Square className="w-3 h-3 text-[#D97757] shrink-0" />
+                          <span>
+                            Annotate{frameAnnotations.length > 0 ? ` (${frameAnnotations.length})` : ''}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          data-testid={`rename-frame-btn-${index}`}
+                          onClick={() => handleOpenRenameForFrame(frame)}
+                          aria-label={`Rename or bulk pattern rename frame at ${frame.formattedTime}`}
+                          className="inline-flex items-center justify-center gap-1 px-1.5 py-1 text-[11px] font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] hover:border-[#D97757]/60 rounded transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          <PencilLine className="w-3 h-3 text-[#D97757] shrink-0" />
+                          <span>Rename</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          data-testid={`download-frame-btn-${index}`}
+                          onClick={() => handleDownloadOriginalFrame(frame)}
+                          title={`Download frame in original resolution (${origW}×${origH} px)`}
+                          aria-label={`Download Frame at ${frame.formattedTime} in original resolution (${origW}×${origH} px)`}
+                          className="inline-flex items-center justify-center gap-1 px-1.5 py-1 text-[11px] font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] hover:border-[#D97757]/60 rounded transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          {downloadedFrameId === frame.id ? (
                             <Check className="w-3 h-3 text-emerald-400 shrink-0" />
-                            <span className="text-emerald-300 truncate">Copied MD</span>
-                          </>
-                        ) : (
-                          <>
-                            <FileText className="w-3 h-3 text-[#D97757] shrink-0" />
-                            <span className="truncate">Copy Markdown</span>
-                          </>
-                        )}
-                      </button>
+                          ) : (
+                            <Download className="w-3 h-3 text-[#D97757] shrink-0" />
+                          )}
+                          <span className="truncate">Download</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          data-testid={`export-frame-markdown-btn-${index}`}
+                          onClick={() => handleExportSingleFrameMarkdown(frame, index + 1)}
+                          aria-label={`Export to Markdown for frame at ${frame.formattedTime}`}
+                          className="inline-flex items-center justify-center gap-1 px-1.5 py-1 text-[11px] font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] hover:border-[#D97757]/60 rounded transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          {isMarkdownCopied ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-400 shrink-0" />
+                              <span className="text-emerald-300 truncate">Copied MD</span>
+                            </>
+                          ) : (
+                            <>
+                              <FileText className="w-3 h-3 text-[#D97757] shrink-0" />
+                              <span className="truncate">Copy Markdown</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
                     </div>
-                  </div>
+                  )}
                 </div>
               </motion.div>
             );
