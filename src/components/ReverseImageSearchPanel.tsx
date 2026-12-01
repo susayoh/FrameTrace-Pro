@@ -94,9 +94,9 @@ const SAMPLE_FORENSIC_STILLS: Array<{
 }> = [
   {
     id: 'still_gargantua_horizon',
-    label: 'Gargantua Accretion Disk (IMAX 70mm)',
-    filename: 'gargantua_accretion_disk_imax_70mm.jpeg',
-    url: '/assets/aistudio/gargantua_accretion_horizon.jpg',
+    label: 'Interstellar Gargantua',
+    filename: 'gargantua.jpg',
+    url: '/sample/gargantua.jpg',
     report: {
       likelyTitle:
         'Interstellar (2014) — Gargantua Black Hole Relativistic Accretion Disk (IMAX 70mm Still)',
@@ -142,7 +142,7 @@ const SAMPLE_FORENSIC_STILLS: Array<{
         title: 'How Building a Black Hole for Interstellar Led to a Scientific Discovery | WIRED',
         domain: 'wired.com',
         platform: 'News & Web',
-        thumbnail: '/assets/aistudio/gargantua_accretion_horizon.jpg',
+        thumbnail: '/sample/gargantua.jpg',
         hits: 1,
         totalFrames: 1,
         matchedTimestamps: ['Still Image'],
@@ -157,7 +157,7 @@ const SAMPLE_FORENSIC_STILLS: Array<{
         title: 'Gravitational Lensing by Spinning Black Holes in Astrophysics (IOPscience)',
         domain: 'iopscience.iop.org',
         platform: 'News & Web',
-        thumbnail: '/assets/aistudio/gargantua_accretion_horizon.jpg',
+        thumbnail: '/sample/gargantua.jpg',
         hits: 1,
         totalFrames: 1,
         matchedTimestamps: ['Still Image'],
@@ -259,10 +259,6 @@ const SAMPLE_FORENSIC_STILLS: Array<{
   },
 ];
 
-const INITIAL_STANDALONE_IMAGE_REPORT: GeminiDetectiveReport = SAMPLE_FORENSIC_STILLS[0].report;
-
-const INITIAL_STANDALONE_LENS_MATCHES: AggregatedLensMatch[] = SAMPLE_FORENSIC_STILLS[0].matches;
-
 export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = ({
   serpApiKey,
   onOpenSettings,
@@ -271,19 +267,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
   restoredHistoryTrace = null,
   showDevToolsMode = false,
 }) => {
-  const [imageAsset, setImageAsset] = useState<StandaloneImageAsset>({
-    filename: SAMPLE_FORENSIC_STILLS[0].filename,
-    dataUrl: SAMPLE_FORENSIC_STILLS[0].url,
-    originalDataUrl: SAMPLE_FORENSIC_STILLS[0].url,
-    width: 1280,
-    height: 720,
-    originalWidth: 1280,
-    originalHeight: 720,
-    sizeBytes: 48920,
-    sharpnessScore: 86.4,
-    isCropped: false,
-    activeRatio: 'original',
-  });
+  const [loadedImage, setLoadedImage] = useState<StandaloneImageAsset | null>(null);
 
   const [imageUrlInput, setImageUrlInput] = useState<string>('');
   const [isUrlInputOpen, setIsUrlInputOpen] = useState<boolean>(false);
@@ -317,12 +301,8 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
   const [imageSearchStep, setImageSearchStep] = useState<string>('');
   const [imageProgressPercent, setImageProgressPercent] = useState<number>(0);
   const [imageRemainingSeconds, setImageRemainingSeconds] = useState<number>(0);
-  const [imageGeminiReport, setImageGeminiReport] = useState<GeminiDetectiveReport | null>(
-    INITIAL_STANDALONE_IMAGE_REPORT
-  );
-  const [imageLensMatches, setImageLensMatches] = useState<AggregatedLensMatch[]>(
-    INITIAL_STANDALONE_LENS_MATCHES
-  );
+  const [imageGeminiReport, setImageGeminiReport] = useState<GeminiDetectiveReport | null>(null);
+  const [imageLensMatches, setImageLensMatches] = useState<AggregatedLensMatch[]>([]);
   const [imageGeminiError, setImageGeminiError] = useState<string | null>(null);
   const [imageLensError, setImageLensError] = useState<string | null>(null);
   const [imageMarkdownCopied, setImageMarkdownCopied] = useState<boolean>(false);
@@ -333,6 +313,13 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
   const loupeCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const dropZoneRef = useRef<HTMLDivElement | null>(null);
   const dragDepthRef = useRef<number>(0);
+  const [rateLimitRetryMessage, setRateLimitRetryMessage] = useState<string | null>(null);
+  const [isGeminiCooldownFallback, setIsGeminiCooldownFallback] = useState<boolean>(false);
+
+  useEffect(() => {
+    setRateLimitRetryMessage(null);
+    setIsGeminiCooldownFallback(false);
+  }, [loadedImage]);
 
   useEffect(() => {
     if (!isImageSearching) return;
@@ -369,8 +356,8 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
       const resolvedUrl =
         snap.dataUrl ||
         restoredHistoryTrace.previewImageUrl ||
-        SAMPLE_FORENSIC_STILLS[0].url;
-      setImageAsset({
+        '/sample/gargantua.jpg';
+      setLoadedImage({
         filename: snap.filename || restoredHistoryTrace.filename,
         dataUrl: resolvedUrl,
         originalDataUrl: snap.originalDataUrl || resolvedUrl,
@@ -385,18 +372,30 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
       });
       showNotice(`Restored past trace image: ${snap.filename || restoredHistoryTrace.filename}`);
     } else if (restoredHistoryTrace.previewImageUrl) {
-      setImageAsset((prev) => ({
-        ...prev,
-        filename: restoredHistoryTrace.filename || prev.filename,
-        dataUrl: restoredHistoryTrace.previewImageUrl || prev.dataUrl,
-        originalDataUrl: restoredHistoryTrace.previewImageUrl || prev.originalDataUrl,
+      setLoadedImage((prev) => ({
+        filename: restoredHistoryTrace.filename || prev?.filename || 'restored_image.jpg',
+        dataUrl: restoredHistoryTrace.previewImageUrl || prev?.dataUrl || '',
+        originalDataUrl:
+          restoredHistoryTrace.previewImageUrl || prev?.originalDataUrl || '',
+        width: prev?.width || 1280,
+        height: prev?.height || 720,
+        originalWidth: prev?.originalWidth || 1280,
+        originalHeight: prev?.originalHeight || 720,
+        sizeBytes: prev?.sizeBytes || 48920,
+        sharpnessScore: prev?.sharpnessScore || 85,
+        isCropped: false,
+        activeRatio: 'original',
       }));
       showNotice(`Restored past trace image: ${restoredHistoryTrace.filename}`);
     } else if (restoredHistoryTrace.filename) {
-      setImageAsset((prev) => ({
-        ...prev,
-        filename: restoredHistoryTrace.filename,
-      }));
+      setLoadedImage((prev) =>
+        prev
+          ? {
+              ...prev,
+              filename: restoredHistoryTrace.filename,
+            }
+          : prev
+      );
     }
   }, [restoredHistoryTrace]);
 
@@ -404,18 +403,14 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
    * Normalizes any loaded image source (File, Blob, URL, or Data URL) into a JPEG canvas dataUrl
    * under 450 KB and computes its Laplacian edge sharpness score.
    */
-  const ingestImageSource = async (
-    sourceUrl: string,
-    filename: string,
-    isInitialSampleMount = false
-  ) => {
+  const ingestImageSource = async (sourceUrl: string, filename: string) => {
     try {
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      await new Promise<void>((resolve, reject) => {
-        img.onload = () => resolve();
-        img.onerror = () => reject(new Error(`Could not decode image: ${filename}`));
-        img.src = sourceUrl;
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.crossOrigin = 'anonymous';
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error(`Could not decode image: ${filename}`));
+        el.src = sourceUrl;
       });
 
       const origW = img.naturalWidth || 1146;
@@ -442,7 +437,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
       }
 
       const compressed = compressCanvasToJpegUnder450KB(canvas);
-      setImageAsset({
+      setLoadedImage({
         filename,
         dataUrl: compressed.dataUrl,
         originalDataUrl: compressed.dataUrl,
@@ -457,17 +452,8 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
       });
       setImageGeminiError(null);
       setImageLensError(null);
-
-      // Clear stale sample visual matches whenever the user loads a custom image, or load the matching sample report/matches
-      const matchedSampleStill = SAMPLE_FORENSIC_STILLS.find(
-        (s) => s.url === sourceUrl || s.filename === filename
-      );
-      if (!isInitialSampleMount && !matchedSampleStill) {
-        setImageLensMatches([]);
-      } else if (matchedSampleStill && !isInitialSampleMount) {
-        setImageGeminiReport(matchedSampleStill.report);
-        setImageLensMatches(matchedSampleStill.matches);
-      }
+      setImageGeminiReport(null);
+      setImageLensMatches([]);
 
       showNotice(`Loaded ${filename} (${origW}×${origH} px)`);
     } catch (err: unknown) {
@@ -477,14 +463,19 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
     }
   };
 
-  // Normalize the initial bundled still into a base64 dataUrl on mount so it's ready for instant Gemini/Lens API submission
-  useEffect(() => {
-    ingestImageSource(
-      SAMPLE_FORENSIC_STILLS[0].url,
-      SAMPLE_FORENSIC_STILLS[0].filename,
-      true
-    ).catch(() => {});
-  }, []);
+  const handleLoadDemoGargantua = () => {
+    void ingestImageSource('/sample/gargantua.jpg', 'gargantua.jpg');
+  };
+
+  const handleClearLoadedImage = () => {
+    setLoadedImage(null);
+    setImageGeminiReport(null);
+    setImageLensMatches([]);
+    setImageGeminiError(null);
+    setImageLensError(null);
+    setIsLoupeActive(false);
+    setStatusNotice(null);
+  };
 
   const handleImageFileSelected = async (file: File) => {
     if (!file.type.startsWith('image/') && !/\.(jpe?g|png|webp|gif|avif|bmp)$/i.test(file.name)) {
@@ -529,53 +520,66 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
   };
 
   const handleApplyAspectCrop = async (ratio: BatchCropAspectRatio) => {
+    if (!loadedImage) return;
     if (ratio === 'original') {
-      setImageAsset((prev) => ({
-        ...prev,
-        dataUrl: prev.originalDataUrl,
-        width: prev.originalWidth > 1280 ? 1280 : prev.originalWidth,
-        height:
-          prev.originalWidth > 1280
-            ? Math.round(prev.originalHeight * (1280 / prev.originalWidth))
-            : prev.originalHeight,
-        isCropped: false,
-        activeRatio: 'original',
-      }));
+      setLoadedImage((prev) =>
+        prev
+          ? {
+              ...prev,
+              dataUrl: prev.originalDataUrl,
+              width: prev.originalWidth > 1280 ? 1280 : prev.originalWidth,
+              height:
+                prev.originalWidth > 1280
+                  ? Math.round(prev.originalHeight * (1280 / prev.originalWidth))
+                  : prev.originalHeight,
+              isCropped: false,
+              activeRatio: 'original',
+            }
+          : prev
+      );
       showNotice('Restored original image geometry');
       return;
     }
 
     const spec = computeAspectRatioCropRect({
-      sourceWidth: imageAsset.originalWidth,
-      sourceHeight: imageAsset.originalHeight,
+      sourceWidth: loadedImage.originalWidth,
+      sourceHeight: loadedImage.originalHeight,
       aspectRatio: ratio,
     });
 
     try {
-      const cropped = await cropFrameDataUrl(imageAsset.originalDataUrl, spec.rect);
-      setImageAsset((prev) => ({
-        ...prev,
-        dataUrl: cropped.dataUrl,
-        width: cropped.width,
-        height: cropped.height,
-        sizeBytes: cropped.sizeBytes,
-        isCropped: true,
-        activeRatio: ratio,
-      }));
+      const cropped = await cropFrameDataUrl(loadedImage.originalDataUrl, spec.rect);
+      setLoadedImage((prev) =>
+        prev
+          ? {
+              ...prev,
+              dataUrl: cropped.dataUrl,
+              width: cropped.width,
+              height: cropped.height,
+              sizeBytes: cropped.sizeBytes,
+              isCropped: true,
+              activeRatio: ratio,
+            }
+          : prev
+      );
       showNotice(`Cropped image to ${ratio} (${cropped.width}×${cropped.height} px)`);
     } catch {
-      setImageAsset((prev) => ({
-        ...prev,
-        width: spec.targetWidth,
-        height: spec.targetHeight,
-        isCropped: true,
-        activeRatio: ratio,
-      }));
+      setLoadedImage((prev) =>
+        prev
+          ? {
+              ...prev,
+              width: spec.targetWidth,
+              height: spec.targetHeight,
+              isCropped: true,
+              activeRatio: ratio,
+            }
+          : prev
+      );
     }
   };
 
   const handleImportFromVideoKeyframe = (frame: ExtractedFrame, index: number) => {
-    setImageAsset({
+    setLoadedImage({
       filename: `video_keyframe_${String(index + 1).padStart(2, '0')}_${frame.formattedTime.replace(/[:.]/g, '-')}.jpg`,
       dataUrl: frame.dataUrl,
       originalDataUrl: frame.originalDataUrl || frame.dataUrl,
@@ -595,6 +599,10 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
   };
 
   const handleRunStandaloneImageSearch = async () => {
+    if (!loadedImage) {
+      setImageGeminiError('Please upload, paste, or load a photo before running a search.');
+      return;
+    }
     if (!enableImageGemini && !enableImageLens) {
       setImageGeminiError('Please enable at least one search engine (Engine A or Engine B).');
       return;
@@ -606,7 +614,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
     setImageGeminiError(null);
     setImageLensError(null);
 
-    let activeDataUrl = imageAsset.dataUrl;
+    let activeDataUrl = loadedImage.dataUrl;
     // Ensure we send a base64 dataUrl if the asset is still a relative path
     if (!activeDataUrl.startsWith('data:')) {
       try {
@@ -623,6 +631,9 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
       }
     }
 
+    setRateLimitRetryMessage(null);
+    setIsGeminiCooldownFallback(false);
+
     let nextReport: GeminiDetectiveReport | null = null;
     let nextMatches: AggregatedLensMatch[] = [];
 
@@ -631,35 +642,84 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
         setImageProgressPercent(28);
         setImageRemainingSeconds(5);
         setImageSearchStep(
-          `Analyzing image "${imageAsset.filename}" (${imageAsset.width}×${imageAsset.height} px)...`
+          `Analyzing image "${loadedImage.filename}" (${loadedImage.width}×${loadedImage.height} px)...`
         );
 
-        const resp = await fetch('/api/search/gemini', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            frames: [
-              {
-                id: 'standalone_image_1',
-                timestamp: 0,
-                formattedTime: '00:00.0',
-                dataUrl: activeDataUrl,
-              },
-            ],
-            videoFilename: imageAsset.filename,
-            searchMode: 'standard',
-            videoDurationSeconds: 1,
-          }),
-        });
+        const callGeminiImageSearch = async (): Promise<{
+          ok: boolean;
+          status: number;
+          data: { report?: GeminiDetectiveReport; error?: string } | null;
+          errorText: string;
+          isRateLimit: boolean;
+        }> => {
+          const resp = await fetch('/api/search/gemini', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              frames: [
+                {
+                  id: 'standalone_image_1',
+                  timestamp: 0,
+                  formattedTime: '00:00.0',
+                  dataUrl: activeDataUrl,
+                },
+              ],
+              videoFilename: loadedImage.filename,
+              searchMode: 'standard',
+              videoDurationSeconds: 1,
+            }),
+          });
 
-        const data = await resp.json();
-        if (!resp.ok || data.error) {
-          setImageGeminiError(data.error || `Image search returned status ${resp.status}`);
-        } else if (data.report) {
-          nextReport = data.report;
-          setImageGeminiReport(data.report);
+          const rawText = await resp.text();
+          let data: { report?: GeminiDetectiveReport; error?: string } | null = null;
+          if (rawText) {
+            try {
+              data = JSON.parse(rawText) as { report?: GeminiDetectiveReport; error?: string };
+            } catch {
+              data = null;
+            }
+          }
+          const errorText =
+            data?.error || (!resp.ok ? rawText || `Image search returned status ${resp.status}` : '');
+          const isRateLimit =
+            resp.status === 429 ||
+            /429|RESOURCE_EXHAUSTED|rate[\s_-]*limit/i.test(errorText);
 
-          const synthesized = synthesizeVisualMatchesFromGeminiReport(data.report, [
+          return {
+            ok: resp.ok && !data?.error,
+            status: resp.status,
+            data,
+            errorText,
+            isRateLimit,
+          };
+        };
+
+        let geminiAttempt = await callGeminiImageSearch();
+        if (!geminiAttempt.ok && geminiAttempt.isRateLimit) {
+          setRateLimitRetryMessage('Rate limit reached — retrying in 2s...');
+          setImageSearchStep('Rate limit reached — retrying in 2s...');
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          setRateLimitRetryMessage('Rate limit reached — retrying in 1s...');
+          setImageSearchStep('Rate limit reached — retrying in 1s...');
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          setRateLimitRetryMessage(null);
+          geminiAttempt = await callGeminiImageSearch();
+        }
+
+        if (!geminiAttempt.ok) {
+          if (geminiAttempt.isRateLimit) {
+            setImageGeminiError(null);
+            setIsGeminiCooldownFallback(true);
+          } else {
+            setImageGeminiError(
+              geminiAttempt.errorText || `Image search returned status ${geminiAttempt.status}`
+            );
+          }
+        } else if (geminiAttempt.data?.report) {
+          nextReport = geminiAttempt.data.report;
+          setImageGeminiReport(geminiAttempt.data.report);
+
+          const synthesized = synthesizeVisualMatchesFromGeminiReport(geminiAttempt.data.report, [
             {
               id: 'standalone_image_1',
               timestamp: 0,
@@ -678,7 +738,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
         setImageProgressPercent(78);
         setImageRemainingSeconds(2);
         setImageSearchStep(
-          `Finding matching web & video sources for "${imageAsset.filename}"...`
+          `Finding matching web & video sources for "${loadedImage.filename}"...`
         );
 
         const lensResp = await fetch('/api/search/lens-frame', {
@@ -716,27 +776,28 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
       }
 
       onRecordHistoryTrace?.(
-        imageAsset.filename,
+        loadedImage.filename,
         nextReport || imageGeminiReport,
         nextMatches,
         {
-          filename: imageAsset.filename,
-          dataUrl: activeDataUrl || imageAsset.dataUrl,
-          originalDataUrl: imageAsset.originalDataUrl || activeDataUrl || imageAsset.dataUrl,
-          width: imageAsset.width,
-          height: imageAsset.height,
-          originalWidth: imageAsset.originalWidth,
-          originalHeight: imageAsset.originalHeight,
-          sizeBytes: imageAsset.sizeBytes,
-          sharpnessScore: imageAsset.sharpnessScore,
-          isCropped: imageAsset.isCropped,
-          activeRatio: imageAsset.activeRatio,
+          filename: loadedImage.filename,
+          dataUrl: activeDataUrl || loadedImage.dataUrl,
+          originalDataUrl: loadedImage.originalDataUrl || activeDataUrl || loadedImage.dataUrl,
+          width: loadedImage.width,
+          height: loadedImage.height,
+          originalWidth: loadedImage.originalWidth,
+          originalHeight: loadedImage.originalHeight,
+          sizeBytes: loadedImage.sizeBytes,
+          sharpnessScore: loadedImage.sharpnessScore,
+          isCropped: loadedImage.isCropped,
+          activeRatio: loadedImage.activeRatio,
         }
       );
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Unexpected network error during reverse image search.';
       setImageGeminiError(msg);
     } finally {
+      setRateLimitRetryMessage(null);
       setImageProgressPercent(100);
       setImageRemainingSeconds(0);
       setIsImageSearching(false);
@@ -745,13 +806,14 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
   };
 
   const handleCopyImageMarkdown = async () => {
+    if (!loadedImage) return;
     const md = buildStandaloneImageForensicMarkdown({
-      imageFilename: imageAsset.filename,
-      width: imageAsset.width,
-      height: imageAsset.height,
-      sizeBytes: imageAsset.sizeBytes,
-      sharpnessScore: imageAsset.sharpnessScore,
-      isCropped: imageAsset.isCropped,
+      imageFilename: loadedImage.filename,
+      width: loadedImage.width,
+      height: loadedImage.height,
+      sizeBytes: loadedImage.sizeBytes,
+      sharpnessScore: loadedImage.sharpnessScore,
+      isCropped: loadedImage.isCropped,
       geminiReport: imageGeminiReport,
       lensMatches: imageLensMatches,
     });
@@ -771,10 +833,11 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
   };
 
   const handleDownloadStill = () => {
+    if (!loadedImage) return;
     const link = document.createElement('a');
-    link.href = imageAsset.dataUrl;
-    const baseName = imageAsset.filename.replace(/\.[^/.]+$/, '');
-    link.download = `${baseName}_${imageAsset.width}x${imageAsset.height}.jpg`;
+    link.href = loadedImage.dataUrl;
+    const baseName = loadedImage.filename.replace(/\.[^/.]+$/, '');
+    link.download = `${baseName}_${loadedImage.width}x${loadedImage.height}.jpg`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -800,7 +863,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
     syncViewportSize();
     window.addEventListener('resize', syncViewportSize);
     return () => window.removeEventListener('resize', syncViewportSize);
-  }, [isLoupeActive, imageAsset.dataUrl]);
+  }, [isLoupeActive, loadedImage?.dataUrl]);
 
   useEffect(() => {
     const el = dropZoneRef.current;
@@ -848,7 +911,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
 
   // High-precision HTML5 Canvas Optical Loupe renderer accounting for object-contain letterbox/pillarbox geometry
   useEffect(() => {
-    if (!isLoupeActive) return;
+    if (!isLoupeActive || !loadedImage) return;
     const canvas = loupeCanvasRef.current;
     const imgEl = previewImgRef.current;
     if (!canvas || !imgEl || !imgEl.complete || imgEl.naturalWidth === 0 || imgEl.naturalHeight === 0) {
@@ -933,8 +996,8 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
       const toHex = (n: number) => n.toString(16).padStart(2, '0').toUpperCase();
       setLoupeSampledHex(`#${toHex(pixel[0])}${toHex(pixel[1])}${toHex(pixel[2])}`);
       setLoupeSampledCoords({
-        x: Math.round(imgNormX * imageAsset.width),
-        y: Math.round(imgNormY * imageAsset.height),
+        x: Math.round(imgNormX * (loadedImage?.width || 1)),
+        y: Math.round(imgNormY * (loadedImage?.height || 1)),
       });
     } catch {
       // Fallback if cross-origin taint occurs
@@ -943,9 +1006,9 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
     isLoupeActive,
     loupeZoomFactor,
     isLoupePixelated,
-    imageAsset.dataUrl,
-    imageAsset.width,
-    imageAsset.height,
+    loadedImage?.dataUrl,
+    loadedImage?.width,
+    loadedImage?.height,
     loupePointer.viewportWidth,
     loupePointer.viewportHeight,
     loupeTransform.clampedNormX,
@@ -953,11 +1016,13 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
     loupeTransform.lensSizePx,
   ]);
 
-  const aspectLabel = formatImageAspectRatioLabel(imageAsset.width, imageAsset.height);
-  const kbSize = (imageAsset.sizeBytes / 1024).toFixed(1);
-  const activeExampleStill = SAMPLE_FORENSIC_STILLS.find(
-    (still) => still.filename === imageAsset.filename
-  );
+  const aspectLabel = loadedImage
+    ? formatImageAspectRatioLabel(loadedImage.width, loadedImage.height)
+    : '—';
+  const kbSize = loadedImage ? (loadedImage.sizeBytes / 1024).toFixed(1) : '0.0';
+  const activeExampleStill = loadedImage
+    ? SAMPLE_FORENSIC_STILLS.find((still) => still.filename === loadedImage.filename)
+    : undefined;
 
   return (
     <section
@@ -994,28 +1059,164 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
             </span>
           )}
 
-          <button
-            type="button"
-            onClick={handleCopyImageMarkdown}
-            data-testid="copy-image-markdown-btn"
-            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap"
-          >
-            {imageMarkdownCopied ? (
-              <>
-                <Check className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Copied Image Dossier</span>
-              </>
-            ) : (
-              <>
-                <Copy className="w-3.5 h-3.5 text-[#D97757]" />
-                <span>Copy Image Dossier</span>
-              </>
-            )}
-          </button>
+          {loadedImage && (
+            <button
+              type="button"
+              onClick={handleCopyImageMarkdown}
+              data-testid="copy-image-markdown-btn"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap"
+            >
+              {imageMarkdownCopied ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Copied Image Dossier</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5 text-[#D97757]" />
+                  <span>Copy Image Dossier</span>
+                </>
+              )}
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Explicit Example Photo Demo Callout Banner when a preloaded example photo is active */}
+      {/* Shared hidden file input for Upload Photo */}
+      <input
+        ref={imageFileInputRef}
+        type="file"
+        accept="image/jpeg,image/png,image/webp,image/gif,image/avif,.jpg,.jpeg,.png,.webp,.gif,.avif"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) handleImageFileSelected(f);
+          e.target.value = '';
+        }}
+        className="hidden"
+        id="standalone-image-upload-input"
+      />
+
+      {!loadedImage ? (
+        /* Clean, Spacious Empty Dropzone Only (Cropping Canvas, Image Info Card & Forensic Dossier Hidden) */
+        <div className="p-5 sm:p-8 space-y-4">
+          <div
+            ref={dropZoneRef}
+            data-testid="standalone-image-drop-zone"
+            onDragEnter={(e) => {
+              e.preventDefault();
+              dragDepthRef.current += 1;
+              setIsDraggingImage(true);
+            }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (!isDraggingImage) setIsDraggingImage(true);
+            }}
+            onDragLeave={(e) => {
+              e.preventDefault();
+              dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+              if (dragDepthRef.current === 0) setIsDraggingImage(false);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              dragDepthRef.current = 0;
+              setIsDraggingImage(false);
+              const file = e.dataTransfer.files?.[0];
+              if (file) handleImageFileSelected(file);
+            }}
+            className={`relative rounded-xl border-2 border-dashed p-8 sm:p-12 flex flex-col items-center justify-center text-center gap-4 transition-colors select-none ${
+              isDraggingImage
+                ? 'border-[#D97757] bg-[#D97757]/10'
+                : 'border-[#383530] bg-[#0B0C0E] hover:border-[#D97757]/65'
+            }`}
+          >
+            <div className="w-14 h-14 rounded-2xl bg-[#D97757]/15 border border-[#D97757]/40 flex items-center justify-center text-[#D97757]">
+              <Upload className="w-6 h-6" />
+            </div>
+            <div className="space-y-1.5 max-w-lg">
+              <p className="text-base sm:text-lg font-serif-editorial font-semibold text-[#ECEAE4]">
+                Drop any photo or screenshot here
+              </p>
+              <p className="text-xs text-[#A6A29A] leading-relaxed">
+                Supports JPEG, PNG, WebP, GIF, and AVIF. Upload a local file, paste from clipboard, or load an image URL to trace its original web source.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+              <label
+                htmlFor="standalone-image-upload-input"
+                data-testid="standalone-image-upload-label"
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#141311] bg-[#D97757] hover:bg-[#E28769] rounded-md cursor-pointer transition-colors whitespace-nowrap shadow"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Upload Image (.jpg, .png, .webp)</span>
+              </label>
+
+              <button
+                type="button"
+                onClick={handlePasteFromClipboard}
+                data-testid="standalone-image-paste-btn"
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-[#ECEAE4] bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <ClipboardPaste className="w-3.5 h-3.5 text-[#D97757]" />
+                <span>Paste Clipboard</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsUrlInputOpen((prev) => !prev)}
+                data-testid="standalone-image-url-toggle-btn"
+                className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
+                  isUrlInputOpen
+                    ? 'bg-[#2C2A26] border-[#D97757] text-[#ECEAE4]'
+                    : 'bg-[#1A1917] hover:bg-[#2C2A26] border-[#312F2B] text-[#ECEAE4]'
+                }`}
+              >
+                <Link2 className="w-3.5 h-3.5 text-[#D97757]" />
+                <span>Image URL</span>
+              </button>
+            </div>
+
+            {isUrlInputOpen && (
+              <div className="w-full max-w-lg flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2">
+                <input
+                  type="url"
+                  value={imageUrlInput}
+                  onChange={(e) => setImageUrlInput(e.target.value)}
+                  placeholder="Paste direct image URL or data:image/... URI"
+                  data-testid="standalone-image-url-input"
+                  className="flex-1 px-3 py-1.5 text-xs font-mono bg-[#141311] border border-[#312F2B] focus:border-[#D97757] rounded-md text-[#ECEAE4] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  data-testid="standalone-image-url-load-btn"
+                  onClick={() => {
+                    if (!imageUrlInput.trim()) return;
+                    const slug =
+                      imageUrlInput.split('/').pop()?.split('?')[0] || 'remote_image.jpg';
+                    void ingestImageSource(imageUrlInput.trim(), slug);
+                  }}
+                  className="px-3 py-1.5 text-xs font-semibold text-[#141311] bg-[#D97757] hover:bg-[#E28769] rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  Load Image URL
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center justify-center">
+            <button
+              type="button"
+              data-testid="try-demo-photo-gargantua-btn"
+              onClick={handleLoadDemoGargantua}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#141311] hover:bg-[#2C2A26] border border-[#D4A853]/45 text-xs font-mono text-[#E5A93C] hover:text-[#ECEAE4] transition-colors cursor-pointer"
+            >
+              <span>✨ Try Demo Photo: Interstellar Gargantua</span>
+            </button>
+          </div>
+        </div>
+      ) : (
+      <>
+      {/* Explicit Example Photo Demo Callout Banner when a demo photo is active */}
       {activeExampleStill && (
         <div
           data-testid="example-photo-demo-banner"
@@ -1023,14 +1224,14 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
         >
           <div className="flex flex-wrap items-center gap-2 text-xs text-[#ECEAE4] min-w-0">
             <span className="px-2 py-0.5 rounded font-mono text-[10px] font-semibold uppercase tracking-wider bg-[#E5A93C]/20 text-[#E5A93C] border border-[#E5A93C]/40">
-              EXAMPLE PHOTO (PRELOADED DEMO)
+              DEMO PHOTO
             </span>
             <span className="text-[#C7C4BC]">
-              Currently viewing a preloaded example photo:{' '}
+              Viewing demo photo:{' '}
               <strong className="text-[#ECEAE4]">
                 Interstellar (2014) — {activeExampleStill.label}
               </strong>
-              . Upload or paste your own picture below to run a fresh reverse image search.
+              . Click Find Image Source or upload your own photo.
             </span>
           </div>
           <label
@@ -1055,15 +1256,15 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                   data-testid="example-photo-toolbar-badge"
                   className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-[#E5A93C]/20 text-[#E5A93C] border border-[#E5A93C]/40"
                 >
-                  EXAMPLE PHOTO
+                  DEMO PHOTO
                 </span>
               )}
               <span className="text-[#ECEAE4] font-semibold truncate max-w-[140px] sm:max-w-[240px]">
-                {imageAsset.filename}
+                {loadedImage.filename}
               </span>
               <span aria-hidden="true" className="text-[#6E6A63]">·</span>
               <span data-testid="standalone-image-dimensions" className="text-[#D97757]">
-                {imageAsset.width}×{imageAsset.height} px ({aspectLabel})
+                {loadedImage.width}×{loadedImage.height} px ({aspectLabel})
               </span>
               <span aria-hidden="true" className="text-[#6E6A63]">·</span>
               <span className="text-[#A6A29A]">{kbSize} KB</span>
@@ -1160,6 +1361,15 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                 <Download className="w-3 h-3 text-[#D97757]" />
                 <span className="hidden sm:inline">Save Still</span>
               </button>
+
+              <button
+                type="button"
+                onClick={handleClearLoadedImage}
+                data-testid="standalone-image-clear-btn"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-mono bg-[#1A1917] hover:bg-rose-950/40 border border-[#312F2B] hover:border-rose-500/40 text-[#A6A29A] hover:text-rose-300 transition-colors cursor-pointer"
+              >
+                <span>Clear</span>
+              </button>
             </div>
           </div>
 
@@ -1218,7 +1428,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
           >
             {/* Ambient Color-Matched Blurred Backdrop so non-16:9 or letterboxed stills have darkroom depth */}
             <img
-              src={imageAsset.dataUrl}
+              src={loadedImage.dataUrl}
               alt=""
               aria-hidden="true"
               referrerPolicy="no-referrer"
@@ -1232,8 +1442,8 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
             {/* Primary Forensic Still Image */}
             <img
               ref={previewImgRef}
-              src={imageAsset.dataUrl}
-              alt={`Forensic still ${imageAsset.filename}`}
+              src={loadedImage.dataUrl}
+              alt={`Forensic still ${loadedImage.filename}`}
               data-testid="standalone-image-preview"
               referrerPolicy="no-referrer"
               style={{ filter: getHighContrastVideoFilter(isHighContrastStill) }}
@@ -1246,49 +1456,42 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                 data-testid="standalone-image-optical-reticle-hud"
                 className="absolute inset-0 z-20 pointer-events-none"
               >
-                {/* Clean Photo Crop Frame & 3x3 Rule-of-Thirds Grid */}
                 <div
                   data-testid="standalone-image-photo-lens-grid"
                   className="absolute inset-2.5 sm:inset-3 border border-white/75"
                 >
-                  {/* Vertical Rule-of-Thirds Grid Lines (33.333% & 66.667%) */}
                   <div className="absolute inset-y-0 left-1/3 w-px bg-white/75 shadow-[0_0_2px_rgba(0,0,0,0.45)]" />
                   <div className="absolute inset-y-0 left-2/3 w-px bg-white/75 shadow-[0_0_2px_rgba(0,0,0,0.45)]" />
-
-                  {/* Horizontal Rule-of-Thirds Grid Lines (33.333% & 66.667%) */}
                   <div className="absolute inset-x-0 top-1/3 h-px bg-white/75 shadow-[0_0_2px_rgba(0,0,0,0.45)]" />
                   <div className="absolute inset-x-0 top-2/3 h-px bg-white/75 shadow-[0_0_2px_rgba(0,0,0,0.45)]" />
 
-                  {/* Thick White Corner L-Handles */}
                   <div className="absolute -top-[2px] -left-[2px] w-4 h-4 sm:w-5 sm:h-5 border-t-[3px] border-l-[3px] border-white rounded-tl-[1px]" />
                   <div className="absolute -top-[2px] -right-[2px] w-4 h-4 sm:w-5 sm:h-5 border-t-[3px] border-r-[3px] border-white rounded-tr-[1px]" />
                   <div className="absolute -bottom-[2px] -left-[2px] w-4 h-4 sm:w-5 sm:h-5 border-b-[3px] border-l-[3px] border-white rounded-bl-[1px]" />
                   <div className="absolute -bottom-[2px] -right-[2px] w-4 h-4 sm:w-5 sm:h-5 border-b-[3px] border-r-[3px] border-white rounded-br-[1px]" />
 
-                  {/* Thick White Midpoint Edge Handles (Top, Bottom, Left, Right) */}
                   <div className="absolute -top-[2px] left-1/2 -translate-x-1/2 w-6 sm:w-8 h-[3px] bg-white rounded-full" />
                   <div className="absolute -bottom-[2px] left-1/2 -translate-x-1/2 w-6 sm:w-8 h-[3px] bg-white rounded-full" />
                   <div className="absolute -left-[2px] top-1/2 -translate-y-1/2 h-6 sm:h-8 w-[3px] bg-white rounded-full" />
                   <div className="absolute -right-[2px] top-1/2 -translate-y-1/2 h-6 sm:h-8 w-[3px] bg-white rounded-full" />
                 </div>
 
-                {/* Top-Left Aspect Ratio & Resolution HUD Badge */}
                 <div className="absolute top-4 left-4 sm:top-5 sm:left-5">
                   <div
                     data-testid="reticle-hud-aspect-ratio-badge"
                     className="px-2 py-0.5 rounded bg-[#141311]/85 backdrop-blur-xs border border-white/30 text-[10px] font-mono text-[#ECEAE4] inline-flex items-center gap-1.5 shadow-md"
                   >
                     <span className="text-white font-semibold">
-                      {imageAsset.isCropped ? `${imageAsset.activeRatio} CROP` : aspectLabel}
+                      {loadedImage.isCropped ? `${loadedImage.activeRatio} CROP` : aspectLabel}
                     </span>
                     <span aria-hidden="true" className="text-[#6E6A63]">·</span>
-                    <span className="text-[#A6A29A]">{imageAsset.width}×{imageAsset.height}</span>
+                    <span className="text-[#A6A29A]">{loadedImage.width}×{loadedImage.height}</span>
                   </div>
                 </div>
               </div>
             )}
 
-            {/* Floating Optical Loupe on Standalone Image (HTML5 Canvas pixel-accurate zoom, compact on mobile) */}
+            {/* Floating Optical Loupe on Standalone Image */}
             {isLoupeActive && (
               <div
                 data-testid="standalone-image-magnifying-glass"
@@ -1298,7 +1501,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                   width: `${loupeTransform.lensSizePx}px`,
                   height: `${loupeTransform.lensSizePx}px`,
                   filter: getHighContrastVideoFilter(isHighContrastStill),
-                  backgroundImage: `url(${imageAsset.dataUrl})`,
+                  backgroundImage: `url(${loadedImage.dataUrl})`,
                   backgroundSize: `${loupeTransform.bgSizePercent}%`,
                   backgroundPosition: `${loupeTransform.bgPosXPercent}% ${loupeTransform.bgPosYPercent}%`,
                   backgroundRepeat: 'no-repeat',
@@ -1312,9 +1515,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                   data-testid="standalone-image-loupe-canvas"
                   className="w-full h-full block"
                 />
-                {/* Subtle Perimeter Optical Bezel Ring (unobstructed center view) */}
                 <div className="absolute inset-1.5 rounded-full border border-[#D97757]/25 pointer-events-none" />
-                {/* Bottom Telemetry Readout Pill with Live Sampled Hex Swatch */}
                 <div className="absolute bottom-1.5 sm:bottom-2 inset-x-0 flex justify-center pointer-events-none">
                   <span
                     data-testid="standalone-image-loupe-readout"
@@ -1365,7 +1566,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
               </div>
               <div className="grid grid-cols-5 gap-1.5 w-full max-w-md">
                 {(['original', '16:9', '4:3', '1:1', '9:16'] as BatchCropAspectRatio[]).map((ratio) => {
-                  const active = imageAsset.activeRatio === ratio;
+                  const active = loadedImage.activeRatio === ratio;
                   return (
                     <button
                       key={ratio}
@@ -1388,17 +1589,6 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
             {/* Primary Image Upload / Paste / URL Controls */}
             <div className="flex flex-wrap items-center justify-center sm:justify-between gap-2">
               <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto">
-                <input
-                  ref={imageFileInputRef}
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp,image/gif,image/avif,.jpg,.jpeg,.png,.webp,.gif,.avif"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) handleImageFileSelected(f);
-                  }}
-                  className="hidden"
-                  id="standalone-image-upload-input"
-                />
                 <label
                   htmlFor="standalone-image-upload-input"
                   data-testid="standalone-image-upload-label"
@@ -1452,7 +1642,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                     if (!imageUrlInput.trim()) return;
                     const slug =
                       imageUrlInput.split('/').pop()?.split('?')[0] || 'remote_image.jpg';
-                    ingestImageSource(imageUrlInput.trim(), slug);
+                    void ingestImageSource(imageUrlInput.trim(), slug);
                   }}
                   className="px-3 py-1.5 text-xs font-semibold text-[#141311] bg-[#D97757] hover:bg-[#E28769] rounded-md transition-colors whitespace-nowrap"
                 >
@@ -1461,27 +1651,21 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
               </div>
             )}
 
-            {/* Explicitly Badged Example Photos Switcher (Isolated from Reverse Video Search) */}
+            {/* Compact Clickable Demo Pill below dropzone */}
             <div className="pt-2 border-t border-[#2A2824] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
               <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
-                <span className="px-1.5 py-0.5 rounded bg-[#E5A93C]/15 border border-[#E5A93C]/35 text-[#E5A93C] text-[10px] font-semibold">
-                  Example Photos (Demo):
-                </span>
-                {SAMPLE_FORENSIC_STILLS.map((still, idx) => (
-                  <button
-                    key={still.id}
-                    type="button"
-                    data-testid={`sample-still-btn-${still.id}`}
-                    onClick={() => ingestImageSource(still.url, still.filename)}
-                    className={`px-2 py-0.5 rounded border transition-colors max-w-full truncate ${
-                      imageAsset.filename === still.filename
-                        ? 'bg-[#2C2A26] border-[#D97757] text-[#ECEAE4] font-semibold'
-                        : 'bg-[#141311] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
-                    }`}
-                  >
-                    Example Photo #{idx + 1}: {still.label}
-                  </button>
-                ))}
+                <button
+                  type="button"
+                  data-testid="try-demo-photo-gargantua-btn"
+                  onClick={handleLoadDemoGargantua}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border transition-colors cursor-pointer ${
+                    loadedImage.filename === 'gargantua.jpg'
+                      ? 'bg-[#D4A853]/20 border-[#D4A853] text-[#F5D68B] font-semibold'
+                      : 'bg-[#141311] hover:bg-[#2C2A26] border-[#D4A853]/45 text-[#E5A93C] hover:text-[#ECEAE4]'
+                  }`}
+                >
+                  <span>✨ Try Demo Photo: Interstellar Gargantua</span>
+                </button>
               </div>
               <span className="text-[10px] text-[#6E6A63]">
                 Isolated from Reverse Video Search
@@ -1498,7 +1682,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                 Loaded Image Summary
               </span>
               <span className="text-[11px] font-mono text-[#D97757]">
-                {imageAsset.isCropped ? `${imageAsset.activeRatio} CROP` : 'FULL IMAGE'}
+                {loadedImage.isCropped ? `${loadedImage.activeRatio} CROP` : 'FULL IMAGE'}
               </span>
             </div>
 
@@ -1506,7 +1690,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
               <div className="p-2 rounded bg-[#141311] border border-[#2A2824]">
                 <span className="block text-[10px] font-mono text-[#A6A29A]">DIMENSIONS</span>
                 <span className="text-xs font-mono font-semibold text-[#ECEAE4]">
-                  {imageAsset.width}×{imageAsset.height}
+                  {loadedImage.width}×{loadedImage.height}
                 </span>
               </div>
               <div className="p-2 rounded bg-[#141311] border border-[#2A2824]">
@@ -1572,29 +1756,56 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
               </p>
             )}
 
+            {/* Graceful Rate-Limit Cooldown Banner */}
+            {isGeminiCooldownFallback && (
+              <div
+                role="status"
+                data-testid="gemini-cooldown-banner"
+                className="mt-2 p-3 rounded-md bg-amber-500/10 border border-amber-400/50 flex items-start gap-2 text-xs shadow-[0_0_16px_rgba(245,158,11,0.12)]"
+              >
+                <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                <p className="text-amber-100 leading-relaxed font-medium">
+                  Gemini AI temporarily busy (60s cooldown). Use instant visual matchers below.
+                </p>
+              </div>
+            )}
+
             {/* External 1-Click Reverse Image Search Links */}
             <div className="pt-2 space-y-1.5">
-              <span className="text-[11px] font-mono text-[#A6A29A] block">
+              <span
+                className={`text-[11px] font-mono block transition-colors ${
+                  isGeminiCooldownFallback ? 'text-amber-300 font-semibold' : 'text-[#A6A29A]'
+                }`}
+              >
                 EXTERNAL REVERSE IMAGE LOOKUP
               </span>
               <div className="flex flex-wrap items-center gap-1.5">
                 {[
-                  { name: 'Google Lens', url: 'https://lens.google.com/' },
-                  { name: 'Yandex Images', url: 'https://yandex.com/images/' },
-                  { name: 'TinEye', url: 'https://tineye.com/' },
-                  { name: 'Bing Visual', url: 'https://www.bing.com/visualsearch' },
-                ].map((ext) => (
-                  <a
-                    key={ext.name}
-                    href={ext.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] rounded transition-colors whitespace-nowrap"
-                  >
-                    <span>{ext.name}</span>
-                    <ExternalLink className="w-3 h-3 text-[#A6A29A]" />
-                  </a>
-                ))}
+                  { name: 'Google Lens', url: 'https://lens.google.com/', isPivotFallback: true },
+                  { name: 'Yandex Images', url: 'https://yandex.com/images/', isPivotFallback: true },
+                  { name: 'TinEye', url: 'https://tineye.com/', isPivotFallback: true },
+                  { name: 'Bing Visual', url: 'https://www.bing.com/visualsearch', isPivotFallback: false },
+                ].map((ext) => {
+                  const highlighted = isGeminiCooldownFallback && ext.isPivotFallback;
+                  return (
+                    <a
+                      key={ext.name}
+                      href={ext.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded transition-all whitespace-nowrap ${
+                        highlighted
+                          ? 'font-semibold text-amber-100 hover:text-white bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400 shadow-[0_0_14px_rgba(245,158,11,0.28)] ring-1 ring-amber-400/40'
+                          : 'font-medium text-[#ECEAE4] hover:text-white bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B]'
+                      }`}
+                    >
+                      <span>{ext.name}</span>
+                      <ExternalLink
+                        className={`w-3 h-3 ${highlighted ? 'text-amber-300' : 'text-[#A6A29A]'}`}
+                      />
+                    </a>
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -1619,11 +1830,21 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                 <>
                   <Search className="w-3.5 h-3.5 shrink-0" />
                   <span>
-                    Find Image Source ({imageAsset.isCropped ? `${imageAsset.activeRatio} Crop` : 'Full Image'})
+                    Find Image Source ({loadedImage.isCropped ? `${loadedImage.activeRatio} Crop` : 'Full Image'})
                   </span>
                 </>
               )}
             </button>
+
+            {rateLimitRetryMessage && (
+              <p
+                role="status"
+                data-testid="rate-limit-retry-countdown"
+                className="text-[11px] font-mono text-amber-300/95 text-center animate-pulse"
+              >
+                {rateLimitRetryMessage}
+              </p>
+            )}
 
             {isImageSearching && (() => {
               const imgStepInfo = computeSearchProgressStepInfo({
@@ -1721,6 +1942,8 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
           </div>
         </div>
       </div>
+      </>
+      )}
 
       {/* Error Alerts if any */}
       {imageGeminiError && (
@@ -1738,8 +1961,8 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
         </div>
       )}
 
-      {/* Standalone Image Forensic Findings & Visual Matches Grid */}
-      {imageGeminiReport && (
+      {/* Standalone Image Forensic Findings & Visual Matches Grid (hidden completely when loadedImage === null) */}
+      {loadedImage && imageGeminiReport && (
         <div
           data-testid="standalone-image-report-card"
           className="divide-y divide-[#312F2B]"
@@ -1905,7 +2128,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                         {
                           id: 'standalone_image',
                           formattedTime: 'Still Image',
-                          dataUrl: imageAsset.dataUrl,
+                          dataUrl: loadedImage.dataUrl,
                         },
                       ],
                       idx
@@ -1927,8 +2150,8 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                             referrerPolicy="no-referrer"
                             onError={(e) => {
                               const imgEl = e.currentTarget;
-                              if (imgEl.src !== imageAsset.dataUrl) {
-                                imgEl.src = imageAsset.dataUrl;
+                              if (imgEl.src !== loadedImage.dataUrl) {
+                                imgEl.src = loadedImage.dataUrl;
                               }
                             }}
                             className="w-full h-full object-cover"

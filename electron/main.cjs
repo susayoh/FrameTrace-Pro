@@ -1,4 +1,27 @@
-const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
+let electronApi = null;
+try {
+  electronApi = require('electron');
+} catch {
+  electronApi = null;
+}
+
+if ((!electronApi || typeof electronApi === 'string' || !electronApi.app) && process.env.ELECTRON_RUN_AS_NODE) {
+  const { spawn: respawnElectron } = require('node:child_process');
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.ELECTRON_RUN_AS_NODE;
+  const electronBin = typeof electronApi === 'string' ? electronApi : process.execPath;
+  const relaunched = respawnElectron(electronBin, process.argv.slice(1), {
+    env: cleanEnv,
+    stdio: 'inherit',
+    windowsHide: false,
+  });
+  relaunched.on('exit', (code) => {
+    process.exit(code ?? 0);
+  });
+  return;
+}
+
+const { app, BrowserWindow, dialog, ipcMain, shell } = electronApi;
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -28,6 +51,102 @@ const MEDIA_MIME_BY_EXT = {
 
 const MAX_IPC_FILE_BYTES = 512 * 1024 * 1024; // 512 MB safety cap per file read
 const FOLDER_READ_CONCURRENCY = 8;
+const HEALTH_POLL_INTERVAL_MS = 80;
+const HEALTH_POLL_TIMEOUT_MS = 15000;
+
+const SPLASH_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FrameTrace Pro</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #0B0C0E;
+      color: #ECEAE4;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      user-select: none;
+    }
+    .splash {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 20px;
+      animation: fadeIn 180ms ease-out;
+    }
+    .spinner-wrap {
+      position: relative;
+      width: 54px;
+      height: 54px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .spinner-ring {
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      border: 2.5px solid rgba(212, 168, 83, 0.16);
+      border-top-color: #D4A853;
+      border-right-color: rgba(212, 168, 83, 0.65);
+      animation: spin 0.78s linear infinite;
+      box-shadow: 0 0 24px rgba(212, 168, 83, 0.14);
+    }
+    .spinner-core {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #D4A853;
+      box-shadow: 0 0 12px rgba(212, 168, 83, 0.7);
+      animation: pulse 1.2s ease-in-out infinite;
+    }
+    .title {
+      font-size: 18px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      color: #ECEAE4;
+    }
+    .subtitle {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #D4A853;
+      opacity: 0.85;
+    }
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+    @keyframes pulse {
+      0%, 100% { transform: scale(0.85); opacity: 0.65; }
+      50% { transform: scale(1.1); opacity: 1; }
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+  </style>
+</head>
+<body>
+  <div class="splash">
+    <div class="spinner-wrap" aria-hidden="true">
+      <div class="spinner-ring"></div>
+      <div class="spinner-core"></div>
+    </div>
+    <div class="title">FrameTrace Pro Starting...</div>
+    <div class="subtitle">Initializing Local Forensic Engine</div>
+  </div>
+</body>
+</html>`;
+
+const SPLASH_DATA_URL = `data:text/html;charset=utf-8,${encodeURIComponent(SPLASH_HTML)}`;
 
 let mainWindow = null;
 let serverProcess = null;
@@ -65,7 +184,7 @@ function findFreePort() {
 function checkHealth(port) {
   return new Promise((resolve) => {
     const req = http.get(
-      { host: '127.0.0.1', port, path: '/api/health', timeout: 800 },
+      { host: '127.0.0.1', port, path: '/api/health', timeout: 300 },
       (res) => {
         let body = '';
         res.on('data', (chunk) => {
@@ -93,7 +212,12 @@ function checkHealth(port) {
   });
 }
 
-function waitForServerReady(port, childProc, getLogs, timeoutMs = 20000) {
+function waitForServerReady(
+  port,
+  childProc,
+  getLogs,
+  timeoutMs = HEALTH_POLL_TIMEOUT_MS
+) {
   const startedAt = Date.now();
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -112,6 +236,12 @@ function waitForServerReady(port, childProc, getLogs, timeoutMs = 20000) {
 
     const poll = async () => {
       while (!settled) {
+        if (isQuitting) {
+          settled = true;
+          childProc.removeListener('exit', onEarlyExit);
+          resolve();
+          return;
+        }
         const healthy = await checkHealth(port);
         if (settled) return;
         if (healthy) {
@@ -130,7 +260,7 @@ function waitForServerReady(port, childProc, getLogs, timeoutMs = 20000) {
           );
           return;
         }
-        await new Promise((r) => setTimeout(r, 100));
+        await new Promise((r) => setTimeout(r, HEALTH_POLL_INTERVAL_MS));
       }
     };
 
@@ -203,7 +333,7 @@ async function startBackendServer() {
   return port;
 }
 
-function attachSecondaryWindowGuards(win, localOrigin) {
+function attachSecondaryWindowGuards(win) {
   win.setAutoHideMenuBar(true);
   win.webContents.setWindowOpenHandler((details) => {
     if (COMPANION_WINDOW_NAMES.has(details.frameName) && isSafeHttpUrl(details.url)) {
@@ -232,18 +362,18 @@ function attachSecondaryWindowGuards(win, localOrigin) {
   });
 
   win.webContents.on('will-navigate', (event, targetUrl) => {
-    if (win === mainWindow && !targetUrl.startsWith(localOrigin)) {
-      event.preventDefault();
-      if (isSafeHttpUrl(targetUrl)) {
-        void shell.openExternal(targetUrl);
-      }
+    if (win !== mainWindow) return;
+    if (targetUrl.startsWith('data:text/html')) return;
+    if (serverPort && targetUrl.startsWith(`http://127.0.0.1:${serverPort}`)) return;
+
+    event.preventDefault();
+    if (isSafeHttpUrl(targetUrl)) {
+      void shell.openExternal(targetUrl);
     }
   });
 }
 
-function createMainWindow(port) {
-  const localOrigin = `http://127.0.0.1:${port}`;
-
+function createMainWindow(initialUrl = SPLASH_DATA_URL) {
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
@@ -252,7 +382,7 @@ function createMainWindow(port) {
     title: 'FrameTrace Pro',
     backgroundColor: '#0B0C0E',
     autoHideMenuBar: true,
-    show: false,
+    show: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -261,23 +391,17 @@ function createMainWindow(port) {
     },
   });
 
-  attachSecondaryWindowGuards(mainWindow, localOrigin);
+  attachSecondaryWindowGuards(mainWindow);
 
   mainWindow.webContents.on('did-create-window', (childWindow) => {
-    attachSecondaryWindowGuards(childWindow, localOrigin);
-  });
-
-  mainWindow.once('ready-to-show', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.show();
-    }
+    attachSecondaryWindowGuards(childWindow);
   });
 
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
 
-  void mainWindow.loadURL(localOrigin);
+  void mainWindow.loadURL(initialUrl);
 }
 
 async function collectMediaEntriesRecursively(rootDir) {
@@ -469,22 +593,35 @@ process.on('exit', () => {
   stopServerProcess();
 });
 
+const PROCESS_START_MS = Date.now();
+
 app.whenReady().then(async () => {
   registerIpcHandlers();
+  createMainWindow(SPLASH_DATA_URL);
+  console.log(`[FrameTrace] Splash window created in ${Date.now() - PROCESS_START_MS}ms`);
+
+  app.on('activate', () => {
+    if (!isQuitting && BrowserWindow.getAllWindows().length === 0) {
+      createMainWindow(
+        serverPort ? `http://127.0.0.1:${serverPort}` : SPLASH_DATA_URL
+      );
+    }
+  });
 
   try {
     const port = await startBackendServer();
-    createMainWindow(port);
-
-    app.on('activate', () => {
-      if (!isQuitting && BrowserWindow.getAllWindows().length === 0 && serverPort) {
-        createMainWindow(serverPort);
-      }
-    });
+    console.log(
+      `[FrameTrace] Backend ready on http://127.0.0.1:${port} in ${Date.now() - PROCESS_START_MS}ms`
+    );
+    if (!isQuitting && mainWindow && !mainWindow.isDestroyed()) {
+      void mainWindow.loadURL(`http://127.0.0.1:${port}`);
+    }
   } catch (err) {
     stopServerProcess();
-    const message = err instanceof Error ? err.message : String(err);
-    dialog.showErrorBox('FrameTrace Pro Failed to Start', message);
-    app.quit();
+    if (!isQuitting) {
+      const message = err instanceof Error ? err.message : String(err);
+      dialog.showErrorBox('FrameTrace Pro Failed to Start', message);
+      app.quit();
+    }
   }
 });

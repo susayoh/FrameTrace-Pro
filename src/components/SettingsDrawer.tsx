@@ -31,6 +31,7 @@ interface SettingsDrawerProps {
   retentionPolicy: HistoryRetentionPolicy;
   onChangeRetentionPolicy: (policy: HistoryRetentionPolicy) => void;
   // DevTools & Extra Features Props
+  isDevUnlocked?: boolean;
   initialTab?: 'general' | 'devtools';
   isHighContrast?: boolean;
   onToggleHighContrast?: () => void;
@@ -87,6 +88,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   hasGeminiKey,
   retentionPolicy,
   onChangeRetentionPolicy,
+  isDevUnlocked = false,
   initialTab = 'general',
   isHighContrast = false,
   onToggleHighContrast,
@@ -95,7 +97,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   isCompareMode = false,
   onToggleCompareMode,
   loadedVideoMetadata,
-  videoFilename = 'marvel_doomsday_trailer.mp4',
+  videoFilename = '',
   videoSizeBytes = 0,
   selectedFramesCount = 0,
   totalFramesCount = 0,
@@ -113,7 +115,15 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
 }) => {
   const [draftKey, setDraftKey] = useState(serpApiKey);
   const [savedNotice, setSavedNotice] = useState(false);
-  const [activeTab, setActiveTab] = useState<'general' | 'devtools'>(initialTab);
+  const [activeTab, setActiveTab] = useState<'general' | 'devtools'>(
+    isDevUnlocked ? initialTab : 'general'
+  );
+
+  React.useEffect(() => {
+    if (isOpen) {
+      setActiveTab(isDevUnlocked ? initialTab : 'general');
+    }
+  }, [isOpen, initialTab, isDevUnlocked]);
 
   // SERPER_API_KEY (Serper.dev Google Web, Videos & Lens) saved in localStorage
   const [serperApiKey, setSerperApiKey] = useState<string>(() => {
@@ -559,7 +569,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 id="settings-drawer-title"
                 className="text-base font-serif-editorial font-semibold text-[#ECEAE4]"
               >
-                Settings &amp; DevTools
+                {isDevUnlocked ? 'Studio Settings & DevTools' : 'Studio Settings'}
               </h2>
             </div>
             <button
@@ -572,45 +582,47 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             </button>
           </div>
 
-          {/* Navigation Tabs: General & API Keys vs DevTools */}
-          <div
-            role="tablist"
-            aria-label="Settings sections"
-            className="grid grid-cols-2 gap-1.5 p-1 bg-[#141311] border border-[#312F2B] rounded-md"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'general'}
-              data-testid="settings-tab-general"
-              onClick={() => setActiveTab('general')}
-              className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xs text-xs font-medium transition-colors ${
-                activeTab === 'general'
-                  ? 'bg-[#2C2A26] text-[#ECEAE4] font-semibold'
-                  : 'text-[#A6A29A] hover:text-[#ECEAE4]'
-              }`}
+          {/* Navigation Tabs: General & API Keys vs DevTools (DevTools tab hidden unless isDevUnlocked) */}
+          {isDevUnlocked && (
+            <div
+              role="tablist"
+              aria-label="Settings sections"
+              className="grid grid-cols-2 gap-1.5 p-1 bg-[#141311] border border-[#312F2B] rounded-md"
             >
-              <KeyRound className="w-3.5 h-3.5 text-[#D97757]" />
-              <span>API Keys &amp; Privacy</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'devtools'}
-              data-testid="settings-tab-devtools"
-              onClick={() => setActiveTab('devtools')}
-              className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xs text-xs font-medium transition-colors ${
-                activeTab === 'devtools'
-                  ? 'bg-[#D97757] text-[#141311] font-semibold'
-                  : 'text-[#A6A29A] hover:text-[#ECEAE4]'
-              }`}
-            >
-              <Wrench className="w-3.5 h-3.5" />
-              <span>DevTools</span>
-            </button>
-          </div>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'general'}
+                data-testid="settings-tab-general"
+                onClick={() => setActiveTab('general')}
+                className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xs text-xs font-medium transition-colors ${
+                  activeTab === 'general'
+                    ? 'bg-[#2C2A26] text-[#ECEAE4] font-semibold'
+                    : 'text-[#A6A29A] hover:text-[#ECEAE4]'
+                }`}
+              >
+                <KeyRound className="w-3.5 h-3.5 text-[#D97757]" />
+                <span>API Keys &amp; Privacy</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'devtools'}
+                data-testid="settings-tab-devtools"
+                onClick={() => setActiveTab('devtools')}
+                className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xs text-xs font-medium transition-colors ${
+                  activeTab === 'devtools'
+                    ? 'bg-[#D97757] text-[#141311] font-semibold'
+                    : 'text-[#A6A29A] hover:text-[#ECEAE4]'
+                }`}
+              >
+                <Wrench className="w-3.5 h-3.5" />
+                <span>DevTools</span>
+              </button>
+            </div>
+          )}
 
-          {activeTab === 'general' && (
+          {(activeTab === 'general' || !isDevUnlocked) && (
             <div className="space-y-6">
               {/* Clean FrameTrace Engine Status Summary */}
               <div className="space-y-2.5">
@@ -1252,7 +1264,8 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             </div>
           )}
 
-          {/* DevTools Section */}
+          {/* DevTools Section (Only revealed when isDevUnlocked is true) */}
+          {isDevUnlocked && (
           <div
             data-testid="settings-devtools-section"
             className={`space-y-5 ${activeTab === 'devtools' ? 'block' : 'pt-5 border-t border-[#312F2B]'}`}
@@ -1477,6 +1490,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
               </div>
             </div>
           </div>
+          )}
         </div>
 
         <div className="pt-4 mt-6 border-t border-[#312F2B] flex justify-end">

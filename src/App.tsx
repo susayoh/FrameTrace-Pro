@@ -472,19 +472,19 @@ const INITIAL_SAMPLE_LENS_MATCHES: AggregatedLensMatch[] = [
 ];
 
 export default function App() {
-  // Video & Upload State (initialized with the live-action Marvel Doomsday MP4 trailer)
+  // Video & Upload State (starts empty with a clean dropzone; demo trailer loads on demand)
   const [videoFile, setVideoFile] = useState<File | null>(null);
-  const [videoObjectUrl, setVideoObjectUrl] = useState<string | null>(DEFAULT_SAMPLE_VIDEO_URL);
-  const [videoFilename, setVideoFilename] = useState<string>(DEFAULT_SAMPLE_FILENAME);
-  const [videoSizeBytes, setVideoSizeBytes] = useState<number>(DEFAULT_SAMPLE_SIZE_BYTES);
-  const [videoDuration, setVideoDuration] = useState<number>(150.92);
-  const [currentPlayerTime, setCurrentPlayerTime] = useState<number>(28.0);
+  const [videoObjectUrl, setVideoObjectUrl] = useState<string | null>(null);
+  const [videoFilename, setVideoFilename] = useState<string>('');
+  const [videoSizeBytes, setVideoSizeBytes] = useState<number>(0);
+  const [videoDuration, setVideoDuration] = useState<number>(0);
+  const [currentPlayerTime, setCurrentPlayerTime] = useState<number>(0);
   const [isDraggingUpload, setIsDraggingUpload] = useState<boolean>(false);
   const [isHighContrast, setIsHighContrast] = useState<boolean>(false);
   const [loadedVideoMetadata, setLoadedVideoMetadata] = useState<LoadedVideoMetadata>({
-    width: 1146,
-    height: 480,
-    frameRate: 24,
+    width: 0,
+    height: 0,
+    frameRate: 0,
     mimeType: 'video/mp4',
   });
 
@@ -497,7 +497,7 @@ export default function App() {
   );
   const [localCacheMatch, setLocalCacheMatch] = useState<LocalFingerprintMatchResult | null>(null);
   const [autoLabelOnDeepSearch, setAutoLabelOnDeepSearch] = useState<boolean>(true);
-  const [searchesPerformedCount, setSearchesPerformedCount] = useState<number>(1);
+  const [searchesPerformedCount, setSearchesPerformedCount] = useState<number>(0);
   const [frameCountOption, setFrameCountOption] = useState<FrameCountOption>(6);
   const [frames, setFrames] = useState<ExtractedFrame[]>([]);
   const [isExtracting, setIsExtracting] = useState<boolean>(false);
@@ -543,12 +543,8 @@ export default function App() {
   const [rateLimitHits429, setRateLimitHits429] = useState<number>(0);
   const [totalRetriesExecuted, setTotalRetriesExecuted] = useState<number>(0);
   const [quotaClockNowMs, setQuotaClockNowMs] = useState<number>(() => Date.now());
-  const [geminiReport, setGeminiReport] = useState<GeminiDetectiveReport | null>(
-    INITIAL_SAMPLE_REPORT
-  );
-  const [lensMatches, setLensMatches] = useState<AggregatedLensMatch[]>(
-    INITIAL_SAMPLE_LENS_MATCHES
-  );
+  const [geminiReport, setGeminiReport] = useState<GeminiDetectiveReport | null>(null);
+  const [lensMatches, setLensMatches] = useState<AggregatedLensMatch[]>([]);
   const [geminiError, setGeminiError] = useState<string | null>(null);
   const [lensError, setLensError] = useState<string | null>(null);
   const [markdownCopied, setMarkdownCopied] = useState<boolean>(false);
@@ -593,9 +589,7 @@ export default function App() {
   const [isVideoPlayerHeatmapOverlayEnabled, setIsVideoPlayerHeatmapOverlayEnabled] =
     useState<boolean>(true);
   const [filmstripFilterMode, setFilmstripFilterMode] = useState<FilmstripFilterMode>('all');
-  const [activeTracePreviewImageUrl, setActiveTracePreviewImageUrl] = useState<string>(
-    '/sample/frames/doomsday_1.jpg'
-  );
+  const [activeTracePreviewImageUrl, setActiveTracePreviewImageUrl] = useState<string>('');
   const [activeTraceMediaType, setActiveTraceMediaType] = useState<'video' | 'image'>('video');
   const [serpApiKey, setSerpApiKey] = useState<string>('');
   const [hasServerSerpApiKey, setHasServerSerpApiKey] = useState<boolean>(false);
@@ -629,7 +623,7 @@ export default function App() {
   const [lastShortcutTriggered, setLastShortcutTriggered] = useState<string | null>(null);
   const [isReadOnlySharedView, setIsReadOnlySharedView] = useState<boolean>(false);
   const [sharedTraceTimestamp, setSharedTraceTimestamp] = useState<string | null>(null);
-  const [bookmarks, setBookmarks] = useState<VideoBookmark[]>(INITIAL_SAMPLE_BOOKMARKS);
+  const [bookmarks, setBookmarks] = useState<VideoBookmark[]>([]);
   const [bookmarkAddedNotice, setBookmarkAddedNotice] = useState<string | null>(null);
   const [hoveredBookmarkId, setHoveredBookmarkId] = useState<string | null>(null);
   const [resolutionDisplayMode, setResolutionDisplayMode] =
@@ -647,11 +641,25 @@ export default function App() {
   const [trimEndTime, setTrimEndTime] = useState<number>(115.0);
   const [trimFeedbackNotice, setTrimFeedbackNotice] = useState<string | null>(null);
   const [isShortcutsModalOpen, setIsShortcutsModalOpen] = useState<boolean>(false);
-  const [isDevToolsUnlocked, setIsDevToolsUnlocked] = useState<boolean>(false);
+  const [developerPassword, setDeveloperPassword] = useState<string>('frametrace2026');
+  const [isDevToolsUnlocked, setIsDevToolsUnlocked] = useState<boolean>(() => {
+    try {
+      return (
+        localStorage.getItem(LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY) === 'true' ||
+        sessionStorage.getItem(LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY) === 'true'
+      );
+    } catch {
+      return false;
+    }
+  });
+  const isDevUnlocked = isDevToolsUnlocked;
   const [rememberDevToolsUnlock, setRememberDevToolsUnlock] = useState<boolean>(true);
   const [isDevToolsPasswordModalOpen, setIsDevToolsPasswordModalOpen] = useState<boolean>(false);
   const [devToolsPasswordInput, setDevToolsPasswordInput] = useState<string>('');
   const [devToolsPasswordError, setDevToolsPasswordError] = useState<string | null>(null);
+  const [isHoldingLogo, setIsHoldingLogo] = useState<boolean>(false);
+  const logoHoldTimerRef = useRef<number | null>(null);
+  const logoHoldTriggeredRef = useRef<boolean>(false);
   const [metadataExportFormat, setMetadataExportFormat] = useState<MetadataExportFormat>('csv');
   const [metadataExportNotice, setMetadataExportNotice] = useState<string | null>(null);
   const [magnifierSnapshotNotice, setMagnifierSnapshotNotice] = useState<string | null>(null);
@@ -702,6 +710,59 @@ export default function App() {
     return true;
   });
   const [lastAutoSavedAt, setLastAutoSavedAt] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (logoHoldTimerRef.current !== null) {
+        window.clearTimeout(logoHoldTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleLockStudio = () => {
+    setIsDevToolsUnlocked(false);
+    setShowDevTelemetry(false);
+    setIsCompareMode(false);
+    setIsCodebaseViewOpen(false);
+    if (studioWorkstationMode === 'songs') {
+      setStudioWorkstationMode('video');
+    }
+    try {
+      localStorage.removeItem(LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY);
+      sessionStorage.removeItem(LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const startLogoLongPress = () => {
+    if (logoHoldTimerRef.current !== null) {
+      window.clearTimeout(logoHoldTimerRef.current);
+    }
+    logoHoldTriggeredRef.current = false;
+    setIsHoldingLogo(true);
+    logoHoldTimerRef.current = window.setTimeout(() => {
+      logoHoldTimerRef.current = null;
+      logoHoldTriggeredRef.current = true;
+      setIsHoldingLogo(false);
+      if (isDevUnlocked) {
+        setSettingsInitialTab('devtools');
+        setIsSettingsOpen(true);
+      } else {
+        setDevToolsPasswordInput('');
+        setDevToolsPasswordError(null);
+        setIsDevToolsPasswordModalOpen(true);
+      }
+    }, 2000);
+  };
+
+  const cancelLogoLongPress = () => {
+    if (logoHoldTimerRef.current !== null) {
+      window.clearTimeout(logoHoldTimerRef.current);
+      logoHoldTimerRef.current = null;
+    }
+    setIsHoldingLogo(false);
+  };
 
   const handleChangeAudioVolume = (nextVolume: number) => {
     if (!Number.isFinite(nextVolume)) return;
@@ -857,9 +918,13 @@ export default function App() {
         const rawAutoSaved = localStorage.getItem(LOCAL_STORAGE_AUTOSAVE_SESSION_KEY);
         if (rawAutoSaved) {
           const restored = deserializeAutoSavedSessionSnapshot(rawAutoSaved);
-          if (restored) {
+          if (
+            restored &&
+            restored.videoFilename &&
+            restored.videoFilename !== DEFAULT_SAMPLE_FILENAME
+          ) {
             setLastAutoSavedAt(restored.savedAt);
-            setVideoFilename(restored.videoFilename || DEFAULT_SAMPLE_FILENAME);
+            setVideoFilename(restored.videoFilename);
             if (restored.videoSizeBytes > 0) {
               setVideoSizeBytes(restored.videoSizeBytes);
             }
@@ -922,7 +987,7 @@ export default function App() {
       }
     }
 
-    if (!hydratedFromShareUrl && !restoredAutoSaveFrames) {
+    if (hydratedFromShareUrl && !restoredAutoSaveFrames) {
       try {
         const savedBookmarks = localStorage.getItem(LOCAL_STORAGE_BOOKMARKS_KEY);
         if (savedBookmarks) {
@@ -934,11 +999,6 @@ export default function App() {
       } catch {
         // ignore storage errors
       }
-    }
-
-    // Extract real keyframes across the full Marvel Doomsday trailer on initial load unless restored from auto-save
-    if (!restoredAutoSaveFrames) {
-      runSmartAutoExtraction(DEFAULT_SAMPLE_VIDEO_URL, 6, !hydratedFromShareUrl);
     }
 
     try {
@@ -1819,6 +1879,10 @@ export default function App() {
     setVideoObjectUrl(DEFAULT_SAMPLE_VIDEO_URL);
     setVideoFilename(DEFAULT_SAMPLE_FILENAME);
     setVideoSizeBytes(DEFAULT_SAMPLE_SIZE_BYTES);
+    setVideoDuration(150.92);
+    setCurrentPlayerTime(28.0);
+    setActiveTracePreviewImageUrl('/sample/frames/doomsday_1.jpg');
+    setBookmarks(INITIAL_SAMPLE_BOOKMARKS);
     setLoadedVideoMetadata({
       width: 1146,
       height: 480,
@@ -1943,8 +2007,6 @@ export default function App() {
         loadedVideoMetadata.mimeType,
         modeOverride
       );
-    } else {
-      setFrames(generateForensicSampleKeyframes(newCount));
     }
   };
 
@@ -3240,7 +3302,7 @@ export default function App() {
     loadedVideoMetadata,
     activeFrame: activeFrameForResolution,
     activeFrameIndex: activeFrameIndexForResolution,
-    showDevTelemetry,
+    showDevTelemetry: isDevUnlocked && showDevTelemetry,
   });
 
   const handleSeekToNearestKeyframe = () => {
@@ -3514,26 +3576,57 @@ export default function App() {
 
       {/* Top Bar Contract: 3 Zones separated by responsive gap */}
       <header className="h-14 px-3 sm:px-6 border-b border-[#2A2824] bg-[#141311] flex items-center justify-between gap-2 sm:gap-8 shrink-0">
-        {/* Zone 1: Brand Emblem + Single text element wordmark */}
-        <a
-          href="#workspace"
-          onClick={(e) => {
-            if (e.shiftKey) {
-              e.preventDefault();
-              setShowStartupScreen(true);
-            }
-          }}
-          title="FrameTrace — Reverse Video Search & Keyframe Forensics"
-          className="inline-flex items-center gap-2 text-base sm:text-lg font-serif-editorial font-semibold tracking-tight text-[#ECEAE4] whitespace-nowrap shrink-0 group"
-        >
-          <BrandLogoMark
-            size={20}
-            spin={isSearching}
-          />
-          <span>FrameTrace</span>
-        </a>
+        {/* Zone 1: Brand Emblem + Single text element wordmark (2s Long-Press Easter Egg unlocks Developer & Pro Studio) */}
+        <div className="flex items-center gap-2 shrink-0">
+          <a
+            href="#workspace"
+            data-testid="topbar-brand-logo-trigger"
+            onMouseDown={startLogoLongPress}
+            onMouseUp={cancelLogoLongPress}
+            onMouseLeave={cancelLogoLongPress}
+            onTouchStart={startLogoLongPress}
+            onTouchEnd={cancelLogoLongPress}
+            onTouchCancel={cancelLogoLongPress}
+            onClick={(e) => {
+              if (logoHoldTriggeredRef.current) {
+                e.preventDefault();
+                logoHoldTriggeredRef.current = false;
+                return;
+              }
+              if (e.shiftKey) {
+                e.preventDefault();
+                setShowStartupScreen(true);
+              }
+            }}
+            title="FrameTrace — Reverse Video Search & Keyframe Forensics"
+            className={`inline-flex items-center gap-2 text-base sm:text-lg font-serif-editorial font-semibold tracking-tight text-[#ECEAE4] whitespace-nowrap shrink-0 group select-none rounded-md transition-all duration-200 ${
+              isHoldingLogo
+                ? 'px-2 py-1 -mx-2 -my-1 bg-[#D4A853]/15 ring-1 ring-[#D4A853]/75 shadow-[0_0_20px_rgba(212,168,83,0.45)] animate-pulse text-[#F5D68B]'
+                : ''
+            }`}
+          >
+            <BrandLogoMark
+              size={20}
+              spin={isSearching}
+            />
+            <span>FrameTrace</span>
+          </a>
 
-        {/* Zone 2: 4 concise single-line text navigation links */}
+          {isDevUnlocked && (
+            <button
+              type="button"
+              onClick={handleLockStudio}
+              data-testid="topbar-lock-studio-btn"
+              title="Developer & Pro Studio Unlocked — Click to Lock Studio"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#D4A853]/15 hover:bg-rose-500/15 border border-[#D4A853]/50 hover:border-rose-400/60 text-[10px] font-mono text-[#D4A853] hover:text-rose-300 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <Unlock className="w-3 h-3" />
+              <span>Lock Studio</span>
+            </button>
+          )}
+        </div>
+
+        {/* Zone 2: Concise single-line text navigation links */}
         <nav
           aria-label="Primary Workspace Navigation"
           className="hidden lg:flex items-center gap-4 xl:gap-6 text-xs font-medium text-[#A6A29A]"
@@ -3568,9 +3661,23 @@ export default function App() {
           >
             Search Results
           </a>
+          {isDevUnlocked && (
+            <button
+              type="button"
+              onClick={() => setStudioWorkstationMode('songs')}
+              data-testid="topbar-nav-songs-btn"
+              className={`inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                studioWorkstationMode === 'songs'
+                  ? 'text-[#1DB954] font-semibold underline underline-offset-4'
+                  : 'text-[#A6A29A] hover:text-[#1ed760]'
+              }`}
+            >
+              <span>🎵 Songs</span>
+            </button>
+          )}
         </nav>
 
-        {/* Zone 3: Mobile History Trigger, Save Session JSON & Primary Search Action */}
+        {/* Zone 3: Mobile History Trigger, Studio Settings, Save Session JSON & Primary Search Action */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
@@ -3583,7 +3690,7 @@ export default function App() {
             <span className="text-[11px] font-mono">{history.length}</span>
           </button>
 
-          {isDevToolsUnlocked && (
+          {isDevUnlocked && (
             <button
               type="button"
               onClick={() => setIsCodebaseViewOpen(true)}
@@ -3602,61 +3709,16 @@ export default function App() {
           <button
             type="button"
             onClick={() => {
-              if (isDevToolsUnlocked) {
-                setSettingsInitialTab('devtools');
-                setIsSettingsOpen(true);
-              } else {
-                setDevToolsPasswordInput('');
-                setDevToolsPasswordError(null);
-                setIsDevToolsPasswordModalOpen(true);
-              }
+              setSettingsInitialTab('general');
+              setIsSettingsOpen(true);
             }}
-            data-testid="topbar-devtools-btn"
-            aria-label={
-              isDevToolsUnlocked
-                ? 'Open unlocked DevTools and Engine Controls'
-                : 'Enter password to unlock DevTools'
-            }
-            className={`inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              isDevToolsUnlocked
-                ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/50 text-emerald-300'
-                : 'bg-[#22211E] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
-            }`}
+            data-testid="topbar-studio-settings-btn"
+            aria-label="Open Studio Settings"
+            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            {isDevToolsUnlocked ? (
-              <Unlock className="w-3.5 h-3.5 text-emerald-400" />
-            ) : (
-              <Lock className="w-3.5 h-3.5 text-[#D97757]" />
-            )}
-            <Wrench className="w-3.5 h-3.5 text-[#D97757]" />
-            <span className="hidden sm:inline">
-              {isDevToolsUnlocked ? 'DevTools' : 'DevTools'}
-            </span>
+            <Settings className="w-3.5 h-3.5 text-[#D97757]" />
+            <span className="hidden sm:inline">Studio Settings</span>
           </button>
-
-          {isDevToolsUnlocked && (
-            <button
-              type="button"
-              onClick={() => {
-                setIsDevToolsUnlocked(false);
-                setShowDevTelemetry(false);
-                if (studioWorkstationMode === 'songs') {
-                  setStudioWorkstationMode('video');
-                }
-                try {
-                  localStorage.removeItem(LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY);
-                } catch {
-                  // ignore storage errors
-                }
-              }}
-              data-testid="topbar-lock-devtools-btn"
-              title="Lock DevTools and forget saved unlock session"
-              className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-mono text-[#A6A29A] hover:text-[#ECEAE4] bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Lock className="w-3 h-3 text-[#D4A853]" />
-              <span className="hidden md:inline">Lock</span>
-            </button>
-          )}
 
           <button
             type="button"
@@ -4034,7 +4096,7 @@ export default function App() {
                   <div className="min-w-0">
                     <p className="text-xs font-semibold text-[#ECEAE4]">Load or Preview Video</p>
                     <p className="text-[11px] text-[#A6A29A] leading-snug mt-0.5">
-                      Upload an <code className="font-mono text-[#ECEAE4]">.mp4/.mov/.webm</code> clip or scrub the preloaded trailer below.
+                      Upload an <code className="font-mono text-[#ECEAE4]">.mp4/.mov/.webm</code> clip or try the demo trailer below.
                     </p>
                   </div>
                 </a>
@@ -4160,7 +4222,7 @@ export default function App() {
                   <Wrench className="w-3.5 h-3.5 shrink-0" />
                   <span className="truncate">File Tools</span>
                 </button>
-                {isDevToolsUnlocked && (
+                {isDevUnlocked && (
                   <button
                     type="button"
                     role="tab"
@@ -4173,7 +4235,7 @@ export default function App() {
                         : 'text-[#A6A29A] hover:text-[#1ed760]'
                     }`}
                   >
-                    <span>Songs</span>
+                    <span>🎵 Songs</span>
                   </button>
                 )}
               </div>
@@ -4399,10 +4461,16 @@ export default function App() {
                     )}
                     <span
                       data-testid="source-monitor-metadata"
-                      title={sourceMonitorResolution.detailText}
+                      title={
+                        videoObjectUrl || frames.length > 0
+                          ? sourceMonitorResolution.detailText
+                          : 'No video loaded'
+                      }
                       className="px-2 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-xs font-mono text-[#ECEAE4] truncate max-w-full sm:max-w-[340px]"
                     >
-                      {sourceMonitorResolution.detailText}
+                      {videoObjectUrl || frames.length > 0
+                        ? sourceMonitorResolution.detailText
+                        : 'No video loaded'}
                     </span>
                   </div>
 
@@ -4410,11 +4478,11 @@ export default function App() {
                     {videoObjectUrl !== DEFAULT_SAMPLE_VIDEO_URL && (
                       <button
                         type="button"
+                        data-testid="try-demo-trailer-header-pill"
                         onClick={handleLoadBundledSampleVideo}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#E5A93C] hover:text-[#ECEAE4] bg-[#1A1917] hover:bg-[#2C2A26] border border-[#E5A93C]/35 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#E5A93C] hover:text-[#ECEAE4] bg-[#1A1917] hover:bg-[#2C2A26] border border-[#D4A853]/45 rounded-full transition-colors whitespace-nowrap cursor-pointer"
                       >
-                        <Film className="w-3.5 h-3.5 text-[#E5A93C]" />
-                        <span>Load Example Trailer (Demo)</span>
+                        <span>🎬 Try Demo Trailer: Avengers Doomsday</span>
                       </button>
                     )}
                     <input
@@ -4439,6 +4507,7 @@ export default function App() {
                 </div>
 
                 {/* Auto-Tagged Video Content Category & Genre Bucket Strip in Video Metadata Panel */}
+                {(videoObjectUrl || frames.length > 0) && (
                 <div
                   data-testid="video-auto-tag-panel"
                   title={videoAutoTags.rationale}
@@ -4477,6 +4546,7 @@ export default function App() {
                       : 'AI Content Tag'}
                   </span>
                 </div>
+                )}
 
                 {/* Row 2: Secondary Inspection & Export Tools */}
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#2A2824]">
@@ -4819,6 +4889,7 @@ export default function App() {
                 }`}
               >
                 {/* Absolute-Positioned Live Frame Timestamp Overlay on the Video Player Area */}
+                {(videoObjectUrl || frames.length > 0) && (
                 <div
                   data-testid="video-timestamp-overlay"
                   className="absolute top-2 left-2 sm:top-3 sm:left-3 z-20 pointer-events-none flex items-center gap-1.5 sm:gap-2 px-2 sm:px-2.5 py-0.5 sm:py-1 rounded bg-[#141311]/88 border border-[#3E3B36] backdrop-blur-xs text-[10px] sm:text-xs font-mono text-[#ECEAE4] shadow-lg max-w-[54%] sm:max-w-none truncate"
@@ -4849,9 +4920,10 @@ export default function App() {
                     </>
                   )}
                 </div>
+                )}
 
                 {/* Simple AI Detection Badge Overlay on Video Player */}
-                {isVideoPlayerHeatmapOverlayEnabled && (
+                {isVideoPlayerHeatmapOverlayEnabled && (videoObjectUrl || frames.length > 0) && (
                   <div
                     data-testid="video-player-anomaly-heatmap-overlay"
                     data-active-anomaly={
@@ -5087,30 +5159,62 @@ export default function App() {
                     }}
                     className="w-full aspect-video max-h-[340px] object-contain bg-black transition-[filter] duration-150"
                   />
-                ) : (
+                ) : frames[0] || activeTracePreviewImageUrl ? (
                   <div className="relative aspect-video max-h-[340px] w-full bg-black flex flex-col justify-between overflow-hidden">
-                    {(frames[0] || activeTracePreviewImageUrl) && (
-                      <img
-                        src={
-                          frames.find(
-                            (f) => Math.abs(f.timestamp - currentPlayerTime) < 2.5
-                          )?.dataUrl ||
-                          frames[0]?.dataUrl ||
-                          activeTracePreviewImageUrl
-                        }
-                        alt={`Active preview for ${videoFilename}`}
-                        data-testid="source-monitor-restored-media-preview"
-                        referrerPolicy="no-referrer"
-                        style={{ filter: getHighContrastVideoFilter(isHighContrast) }}
-                        className="w-full h-full object-contain transition-[filter] duration-150"
-                      />
-                    )}
+                    <img
+                      src={
+                        frames.find(
+                          (f) => Math.abs(f.timestamp - currentPlayerTime) < 2.5
+                        )?.dataUrl ||
+                        frames[0]?.dataUrl ||
+                        activeTracePreviewImageUrl
+                      }
+                      alt={`Active preview for ${videoFilename}`}
+                      data-testid="source-monitor-restored-media-preview"
+                      referrerPolicy="no-referrer"
+                      style={{ filter: getHighContrastVideoFilter(isHighContrast) }}
+                      className="w-full h-full object-contain transition-[filter] duration-150"
+                    />
+                  </div>
+                ) : (
+                  <div
+                    data-testid="empty-video-dropzone"
+                    className="relative aspect-video max-h-[340px] w-full bg-[#0B0C0E] flex flex-col items-center justify-center text-center p-6 sm:p-8 gap-3.5 border-2 border-dashed border-[#383530] hover:border-[#D97757]/65 transition-colors"
+                  >
+                    <div className="w-12 h-12 rounded-2xl bg-[#D97757]/15 border border-[#D97757]/40 flex items-center justify-center text-[#D97757]">
+                      <Film className="w-5 h-5" />
+                    </div>
+                    <div className="space-y-1 max-w-md">
+                      <p className="text-sm sm:text-base font-serif-editorial font-semibold text-[#ECEAE4]">
+                        Drop a video clip here to inspect keyframes
+                      </p>
+                      <p className="text-xs text-[#A6A29A]">
+                        Supports .mp4, .mov, and .webm · 100% local HTML5 keyframe extraction &amp; reverse video search.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2.5">
+                      <label
+                        htmlFor="video-upload-input"
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#141311] bg-[#D97757] hover:bg-[#E28769] rounded-md cursor-pointer transition-colors shadow"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>Upload Video (.mp4, .mov, .webm)</span>
+                      </label>
+                      <button
+                        type="button"
+                        data-testid="try-demo-trailer-pill"
+                        onClick={handleLoadBundledSampleVideo}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-mono font-medium text-[#E5A93C] hover:text-[#ECEAE4] bg-[#141311] hover:bg-[#22211E] border border-[#D4A853]/45 rounded-full transition-colors cursor-pointer"
+                      >
+                        <span>🎬 Try Demo Trailer: Avengers Doomsday</span>
+                      </button>
+                    </div>
                   </div>
                 )}
               </motion.div>
 
               {/* Simple AI Check Strip below Video Player when AI Check is enabled */}
-              {isVideoPlayerHeatmapOverlayEnabled && (
+              {isVideoPlayerHeatmapOverlayEnabled && (videoObjectUrl || frames.length > 0) && (
                 <div
                   data-testid="video-player-points-of-concern-bar"
                   className={`px-4 sm:px-5 py-2.5 border-t flex flex-wrap items-center justify-between gap-2 text-xs ${
@@ -5916,8 +6020,8 @@ export default function App() {
                 )}
               </div>
 
-              {/* D3-Based Visual Similarity Heatmap directly under the Video Scrubber (Shown only when DevTools is toggled ON) */}
-              {(isDevToolsUnlocked || showDevTelemetry) && (
+              {/* D3-Based Visual Similarity Heatmap directly under the Video Scrubber (Shown only when DevTools unlocked & telemetry enabled) */}
+              {isDevUnlocked && showDevTelemetry && (
                 <D3ScrubberHeatmap
                   videoDuration={videoDuration}
                   currentPlayerTime={currentPlayerTime}
@@ -6356,9 +6460,11 @@ export default function App() {
             onUpdateFrameAnnotations={handleUpdateFrameAnnotations}
             onDeleteZoomSnapshot={handleDeleteZoomSnapshot}
             onBatchApplyCrop={handleBatchApplyCrop}
-            isCompareMode={isCompareMode}
-            onToggleCompareMode={() => setIsCompareMode((prev) => !prev)}
-            showDevTelemetry={showDevTelemetry}
+            isCompareMode={isDevUnlocked ? isCompareMode : false}
+            onToggleCompareMode={
+              isDevUnlocked ? () => setIsCompareMode((prev) => !prev) : undefined
+            }
+            showDevTelemetry={isDevUnlocked && showDevTelemetry}
             highlightedFrameId={activeHighlightedFrameId}
             isAnomalyFlaggingEnabled={isAnomalyFlaggingEnabled}
             onToggleAnomalyFlagging={handleToggleGlobalAnomalyDetection}
@@ -6487,7 +6593,7 @@ export default function App() {
             <span className="font-mono text-[11px]">
               Reverse Image Search · Isolated Still-Image Workspace
             </span>
-          ) : (
+          ) : videoObjectUrl || frames.length > 0 ? (
             <>
               <span className="font-mono text-[11px]">
                 {loadedVideoMetadata.width}×{loadedVideoMetadata.height} px · {loadedVideoMetadata.frameRate} fps ·{' '}
@@ -6500,6 +6606,10 @@ export default function App() {
                 {frames.length} Keyframes ({selectedFramesCount} Selected)
               </span>
             </>
+          ) : (
+            <span className="font-mono text-[11px]">
+              Ready · Drop a video or image to begin
+            </span>
           )}
         </div>
 
@@ -6550,7 +6660,7 @@ export default function App() {
         onClose={() => setIsShortcutsModalOpen(false)}
       />
 
-      {/* Settings Drawer for SerpApi Key, Data Hygiene & DevTools */}
+      {/* Studio Settings Drawer (DevTools tab gated behind isDevUnlocked) */}
       <SettingsDrawer
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
@@ -6560,12 +6670,13 @@ export default function App() {
         hasGeminiKey={hasGeminiKey}
         retentionPolicy={retentionPolicy}
         onChangeRetentionPolicy={handleChangeRetentionPolicy}
-        initialTab={settingsInitialTab}
+        isDevUnlocked={isDevUnlocked}
+        initialTab={isDevUnlocked ? settingsInitialTab : 'general'}
         isHighContrast={isHighContrast}
         onToggleHighContrast={() => setIsHighContrast((prev) => !prev)}
-        showDevTelemetry={showDevTelemetry}
+        showDevTelemetry={isDevUnlocked && showDevTelemetry}
         onToggleDevTelemetry={() => setShowDevTelemetry((prev) => !prev)}
-        isCompareMode={isCompareMode}
+        isCompareMode={isDevUnlocked && isCompareMode}
         onToggleCompareMode={() => setIsCompareMode((prev) => !prev)}
         loadedVideoMetadata={loadedVideoMetadata}
         videoFilename={videoFilename}
@@ -6585,12 +6696,14 @@ export default function App() {
       />
 
       {/* Live Codebase Metrics & 7-Section Executive Architectural Dossier Modal */}
-      <CodebaseDetailsView
-        isOpen={isCodebaseViewOpen}
-        onClose={() => setIsCodebaseViewOpen(false)}
-      />
+      {isDevUnlocked && (
+        <CodebaseDetailsView
+          isOpen={isCodebaseViewOpen}
+          onClose={() => setIsCodebaseViewOpen(false)}
+        />
+      )}
 
-      {/* Password-Protected DevTools Modal (Password: 'Near') */}
+      {/* Secret Developer & Pro Studio Unlock Modal */}
       {isDevToolsPasswordModalOpen && (
         <div
           role="dialog"
@@ -6599,21 +6712,21 @@ export default function App() {
           data-testid="devtools-password-modal"
           className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
         >
-          <div className="w-full max-w-md rounded-lg bg-[#22211E] border border-[#D97757]/60 shadow-2xl overflow-hidden">
+          <div className="w-full max-w-md rounded-lg bg-[#22211E] border border-[#D4A853]/60 shadow-2xl overflow-hidden">
             <div className="px-5 py-4 bg-[#1A1917] border-b border-[#312F2B] flex items-center justify-between gap-3">
               <div className="flex items-center gap-2">
-                <Lock className="w-4 h-4 text-[#D97757]" />
+                <Lock className="w-4 h-4 text-[#D4A853]" />
                 <h2
                   id="devtools-password-modal-title"
                   className="text-sm font-serif-editorial font-semibold text-[#ECEAE4]"
                 >
-                  Unlock Developer Tools &amp; Engine Controls
+                  Unlock Developer &amp; Pro Studio
                 </h2>
               </div>
               <button
                 type="button"
                 onClick={() => setIsDevToolsPasswordModalOpen(false)}
-                aria-label="Close DevTools password prompt"
+                aria-label="Close developer unlock prompt"
                 className="p-1 text-[#A6A29A] hover:text-[#ECEAE4] rounded cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -6623,10 +6736,11 @@ export default function App() {
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                if (devToolsPasswordInput.trim() === 'Near') {
+                if (devToolsPasswordInput.trim() === developerPassword) {
                   setIsDevToolsUnlocked(true);
                   setShowDevTelemetry(true);
                   try {
+                    sessionStorage.setItem(LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY, 'true');
                     if (rememberDevToolsUnlock) {
                       localStorage.setItem(LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY, 'true');
                     } else {
@@ -6637,16 +6751,15 @@ export default function App() {
                   }
                   setIsDevToolsPasswordModalOpen(false);
                   setDevToolsPasswordError(null);
-                  setSettingsInitialTab('devtools');
-                  setIsSettingsOpen(true);
+                  setDevToolsPasswordInput('');
                 } else {
-                  setDevToolsPasswordError('Incorrect DevTools password. Please try again.');
+                  setDevToolsPasswordError('Incorrect developer password. Please try again.');
                 }
               }}
               className="p-5 space-y-4"
             >
               <p className="text-xs text-[#A6A29A] leading-relaxed">
-                Enter the developer password to unlock DevTools, Engine A / Engine B controls, Side-by-Side Engine Comparison, API Quota Telemetry, and Codebase Metrics.
+                Enter the developer password to unlock the 🎵 Songs music studio, Engine A / Engine B controls, side-by-side comparison tools, raw telemetry, and DevTools diagnostics.
               </p>
 
               <div className="space-y-1.5">
@@ -6654,7 +6767,7 @@ export default function App() {
                   htmlFor="devtools-password-input"
                   className="block text-xs font-mono text-[#ECEAE4]"
                 >
-                  DEVTOOLS PASSWORD
+                  DEVELOPER PASSWORD
                 </label>
                 <input
                   id="devtools-password-input"
@@ -6667,7 +6780,7 @@ export default function App() {
                     if (devToolsPasswordError) setDevToolsPasswordError(null);
                   }}
                   placeholder="Enter password..."
-                  className="w-full px-3 py-2 rounded-md bg-[#141311] border border-[#312F2B] focus:border-[#D97757] text-xs font-mono text-[#ECEAE4] focus:outline-none"
+                  className="w-full px-3 py-2 rounded-md bg-[#141311] border border-[#312F2B] focus:border-[#D4A853] text-xs font-mono text-[#ECEAE4] focus:outline-none"
                 />
                 {devToolsPasswordError && (
                   <p
@@ -6685,9 +6798,9 @@ export default function App() {
                   checked={rememberDevToolsUnlock}
                   onChange={(e) => setRememberDevToolsUnlock(e.target.checked)}
                   data-testid="devtools-remember-me-checkbox"
-                  className="rounded border-[#312F2B] bg-[#141311] accent-[#D97757] cursor-pointer"
+                  className="rounded border-[#312F2B] bg-[#141311] accent-[#D4A853] cursor-pointer"
                 />
-                <span>Remember me on this device (keep DevTools unlocked)</span>
+                <span>Remember me on this device (keep Studio unlocked)</span>
               </label>
 
               <div className="flex items-center justify-end gap-2 pt-1">
@@ -6701,10 +6814,10 @@ export default function App() {
                 <button
                   type="submit"
                   data-testid="devtools-password-submit-btn"
-                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-[#D97757] hover:bg-[#E28769] text-xs font-semibold text-[#141311] transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-[#D4A853] hover:bg-[#E0B765] text-xs font-semibold text-[#0B0C0E] transition-colors cursor-pointer"
                 >
                   <Unlock className="w-3.5 h-3.5" />
-                  <span>Unlock DevTools</span>
+                  <span>Unlock Studio</span>
                 </button>
               </div>
             </form>
