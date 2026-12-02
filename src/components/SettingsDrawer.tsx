@@ -21,6 +21,7 @@ import {
 import { HistoryRetentionPolicy } from '../types/frametrace';
 import { LoadedVideoMetadata, formatVideoMetadataSummary } from '../utils/frameMath';
 import { useGlobalSafeMode } from '../utils/safeModeStore';
+import { computeLiveCodebaseTelemetry } from './CodebaseDetailsView';
 
 interface SettingsDrawerProps {
   isOpen: boolean;
@@ -209,8 +210,20 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     }
   });
 
-  // Collapsed-by-default accordion for Advanced / Developer Engine Overrides
-  const [showAdvancedOverrides, setShowAdvancedOverrides] = useState<boolean>(false);
+  // Public Advanced / Developer Engine Overrides Accordion (open by default so users can configure keys and overrides directly)
+  const [showAdvancedOverrides, setShowAdvancedOverrides] = useState<boolean>(true);
+
+  // Lightweight system core telemetry summary (fetched gracefully when Settings drawer opens)
+  const [systemCoreSummary, setSystemCoreSummary] = useState<{
+    totalLines: number;
+    totalModules: number;
+  }>(() => {
+    const initialSnap = computeLiveCodebaseTelemetry();
+    return {
+      totalLines: initialSnap.totalLines,
+      totalModules: initialSnap.totalFiles,
+    };
+  });
 
   // Custom Domain Preferences (per-category Boosted Domains + permanent Blocked Domains) saved in localStorage
   const [customBoostDomainsByCat, setCustomBoostDomainsByCat] = useState<Record<string, string>>(
@@ -403,6 +416,29 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
         }
       })
       .catch(() => {});
+    fetch('/api/codebase/telemetry?mode=VITE_RAW_GLOB')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        const snap = computeLiveCodebaseTelemetry();
+        if (data && typeof data.totalLines === 'number' && typeof data.totalFiles === 'number') {
+          setSystemCoreSummary({
+            totalLines: Math.max(snap.totalLines, data.totalLines),
+            totalModules: Math.max(snap.totalFiles, data.totalFiles),
+          });
+        } else {
+          setSystemCoreSummary({
+            totalLines: snap.totalLines,
+            totalModules: snap.totalFiles,
+          });
+        }
+      })
+      .catch(() => {
+        const snap = computeLiveCodebaseTelemetry();
+        setSystemCoreSummary({
+          totalLines: snap.totalLines,
+          totalModules: snap.totalFiles,
+        });
+      });
   }, [isOpen]);
 
   if (!isOpen) return null;
@@ -1512,14 +1548,24 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
           )}
         </div>
 
-        <div className="pt-4 mt-6 border-t border-[#312F2B] flex justify-end">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors"
+        <div className="pt-4 mt-6 border-t border-[#312F2B] space-y-3">
+          <p
+            data-testid="settings-system-core-telemetry-footer"
+            className="text-[11px] font-mono text-[#7E7A72] text-center select-none pointer-events-none"
           >
-            Close
-          </button>
+            FrameTrace Engine v1.0 — System Core:{' '}
+            {systemCoreSummary.totalLines.toLocaleString()} Lines,{' '}
+            {systemCoreSummary.totalModules.toLocaleString()} Modules.
+          </p>
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors"
+            >
+              Close
+            </button>
+          </div>
         </div>
       </div>
     </div>

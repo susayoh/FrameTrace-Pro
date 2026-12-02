@@ -138,7 +138,7 @@ import { ResultsDashboard } from './components/ResultsDashboard';
 import { SettingsDrawer } from './components/SettingsDrawer';
 import { HistorySidebar } from './components/HistorySidebar';
 import { D3ScrubberHeatmap } from './components/D3ScrubberHeatmap';
-import { CodebaseDetailsView, computeLiveCodebaseTelemetry } from './components/CodebaseDetailsView';
+import { CodebaseDetailsView } from './components/CodebaseDetailsView';
 import { BrandLogoMark, StartupSplashScreen } from './components/StartupSplashScreen';
 import { ReverseImageSearchPanel } from './components/ReverseImageSearchPanel';
 import { DescriptionSearchPanel } from './components/DescriptionSearchPanel';
@@ -572,12 +572,11 @@ export default function App() {
   // Settings, Codebase Telemetry, DevTools, Startup Screen, Workstation Mode, Audio Volume & History
   const [showStartupScreen, setShowStartupScreen] = useState<boolean>(false);
   const [studioWorkstationMode, setStudioWorkstationMode] = useState<
-    'dual' | 'video' | 'image' | 'describe' | 'songs' | 'google' | 'filetools'
+    'dual' | 'video' | 'image' | 'describe' | 'songs' | 'google' | 'filetools' | 'codebase'
   >('video');
   const [audioVolume, setAudioVolume] = useState<number>(() => readPersistedAudioVolume(0.9));
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [isCodebaseViewOpen, setIsCodebaseViewOpen] = useState<boolean>(false);
-  const liveCodebaseTelemetry = computeLiveCodebaseTelemetry();
   const [settingsInitialTab, setSettingsInitialTab] = useState<'general' | 'devtools'>('general');
   const [showDevTelemetry, setShowDevTelemetry] = useState<boolean>(false);
   const [isCompareMode, setIsCompareMode] = useState<boolean>(false);
@@ -774,7 +773,7 @@ export default function App() {
     setShowDevTelemetry(false);
     setIsCompareMode(false);
     setIsCodebaseViewOpen(false);
-    if (studioWorkstationMode === 'songs') {
+    if (studioWorkstationMode === 'songs' || studioWorkstationMode === 'codebase') {
       setStudioWorkstationMode('video');
     }
     try {
@@ -1255,7 +1254,8 @@ export default function App() {
           studioWorkstationMode:
             studioWorkstationMode === 'songs' ||
             studioWorkstationMode === 'google' ||
-            studioWorkstationMode === 'filetools'
+            studioWorkstationMode === 'filetools' ||
+            studioWorkstationMode === 'codebase'
               ? 'video'
               : studioWorkstationMode,
           retentionPolicy,
@@ -3413,6 +3413,7 @@ export default function App() {
       if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       if (latestShortcutActionsRef.current.studioWorkstationMode === 'songs') return;
       if (latestShortcutActionsRef.current.studioWorkstationMode === 'google') return;
+      if (latestShortcutActionsRef.current.studioWorkstationMode === 'codebase') return;
 
       const isInteractiveControl =
         tagName === 'BUTTON' ||
@@ -3944,7 +3945,7 @@ export default function App() {
           )}
         </nav>
 
-        {/* Zone 3: Mobile History Trigger, Studio Settings, Save Session JSON & Primary Search Action */}
+        {/* Zone 3: Mobile History Trigger, DevTools Toggle (when unlocked), Studio Settings, Save Session JSON & Primary Search Action */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
@@ -3958,19 +3959,31 @@ export default function App() {
           </button>
 
           {isDevUnlocked && (
-            <button
-              type="button"
-              onClick={() => setIsCodebaseViewOpen(true)}
-              data-testid="topbar-code-btn"
-              aria-label="Open Codebase Metrics and Details"
-              className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Code2 className="w-3.5 h-3.5 text-[#D4A853]" />
-              <span className="hidden xs:inline sm:inline">Code</span>
-              <span className="hidden lg:inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-emerald-500/10 border border-emerald-500/30 text-[10px] font-mono text-emerald-300">
-                {liveCodebaseTelemetry.totalLines.toLocaleString()}
-              </span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsInitialTab('devtools');
+                  setIsSettingsOpen(true);
+                }}
+                data-testid="topbar-devtools-btn"
+                aria-label="Open DevTools"
+                title="Open Studio DevTools"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-emerald-300 hover:text-emerald-200 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/45 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <span>🔓 DevTools</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleLockStudio}
+                data-testid="topbar-right-lock-btn"
+                aria-label="Lock Developer Tools"
+                title="Lock Developer Tools"
+                className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-[#A6A29A] hover:text-rose-300 bg-[#22211E] hover:bg-rose-500/15 border border-[#312F2B] hover:border-rose-400/50 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <span>🔒 Lock</span>
+              </button>
+            </>
           )}
 
           <button
@@ -4053,7 +4066,9 @@ export default function App() {
             })}
           </div>
 
-          {studioWorkstationMode !== 'describe' && studioWorkstationMode !== 'google' && (
+          {studioWorkstationMode !== 'describe' &&
+            studioWorkstationMode !== 'google' &&
+            studioWorkstationMode !== 'codebase' && (
             <button
               type="button"
               data-testid="topbar-trace-btn"
@@ -4239,7 +4254,9 @@ export default function App() {
                           ? 'FrameTrace Search'
                           : studioWorkstationMode === 'filetools'
                             ? 'Local File & Media Tools'
-                            : 'Reverse Video & Image Search Engine'}
+                            : studioWorkstationMode === 'codebase'
+                              ? 'Developer Source Architecture & Telemetry'
+                              : 'Reverse Video & Image Search Engine'}
                   </p>
                 </div>
                 <h1 className="text-xl sm:text-3xl font-serif-editorial font-semibold text-[#ECEAE4] tracking-tight">
@@ -4251,7 +4268,9 @@ export default function App() {
                         ? 'FrameTrace Search'
                         : studioWorkstationMode === 'filetools'
                           ? 'Local File & Media Tools'
-                          : 'Find the Original Source of Any Video Clip'}
+                          : studioWorkstationMode === 'codebase'
+                            ? 'Source Diagnostics & Codebase Dossier'
+                            : 'Find the Original Source of Any Video Clip'}
                 </h1>
                 <p className="text-xs sm:text-sm text-[#A6A29A] max-w-2xl leading-relaxed">
                   {studioWorkstationMode === 'describe'
@@ -4262,7 +4281,9 @@ export default function App() {
                         ? 'FrameTrace Search — Powered by FrameTrace Engine with All, Images, Videos, and News tabs plus a live Google companion window.'
                         : studioWorkstationMode === 'filetools'
                           ? 'Batch-convert local images cleanly and detect visual duplicates across folders with safe Recycle Bin cleanup.'
-                          : 'Upload a video or inspect extracted keyframes to identify the movie, show, creator, spoken quotes, and exact matching links across YouTube, TikTok, Reddit, and the web.'}
+                          : studioWorkstationMode === 'codebase'
+                            ? 'Live source architecture introspection, subsystem telemetry, and exportable 7-section executive engineering dossier.'
+                            : 'Upload a video or inspect extracted keyframes to identify the movie, show, creator, spoken quotes, and exact matching links across YouTube, TikTok, Reddit, and the web.'}
                 </p>
               </div>
               <div className="flex flex-col items-start sm:items-end gap-1.5">
@@ -4514,6 +4535,25 @@ export default function App() {
                     <span>🎵 Songs</span>
                   </button>
                 )}
+                {isDevUnlocked && (
+                  <button
+                    type="button"
+                    role="tab"
+                    data-testid="workstation-mode-codebase-btn"
+                    aria-selected={studioWorkstationMode === 'codebase'}
+                    onClick={() => {
+                      setStudioWorkstationMode('codebase');
+                      setIsCodebaseViewOpen(true);
+                    }}
+                    className={`col-span-2 sm:col-span-1 inline-flex items-center justify-center sm:justify-start gap-1.5 px-2.5 sm:px-3.5 py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
+                      studioWorkstationMode === 'codebase'
+                        ? 'bg-[#D4A853] text-[#141311] font-semibold'
+                        : 'text-[#A6A29A] hover:text-[#D4A853]'
+                    }`}
+                  >
+                    <span>&lt;/&gt; Source Diagnostics</span>
+                  </button>
+                )}
               </div>
 
               {showSearchResultsSection &&
@@ -4521,7 +4561,8 @@ export default function App() {
                 studioWorkstationMode !== 'describe' &&
                 studioWorkstationMode !== 'songs' &&
                 studioWorkstationMode !== 'google' &&
-                studioWorkstationMode !== 'filetools' && (
+                studioWorkstationMode !== 'filetools' &&
+                studioWorkstationMode !== 'codebase' && (
                   <div className="flex items-center gap-3">
                     <a
                       href="#results-dashboard"
@@ -4677,7 +4718,8 @@ export default function App() {
               studioWorkstationMode === 'describe' ||
               studioWorkstationMode === 'songs' ||
               studioWorkstationMode === 'google' ||
-              studioWorkstationMode === 'filetools'
+              studioWorkstationMode === 'filetools' ||
+              studioWorkstationMode === 'codebase'
                 ? 'hidden'
                 : 'space-y-6'
             }
@@ -7074,11 +7116,16 @@ export default function App() {
         onToggleAnomalyFlagging={() => handleToggleGlobalAnomalyDetection()}
       />
 
-      {/* Live Codebase Metrics & 7-Section Executive Architectural Dossier Modal */}
-      {isDevUnlocked && (
+      {/* Live Codebase Metrics & 7-Section Executive Architectural Dossier (Locked strictly behind isDevUnlocked) */}
+      {isDevUnlocked && (studioWorkstationMode === 'codebase' || isCodebaseViewOpen) && (
         <CodebaseDetailsView
-          isOpen={isCodebaseViewOpen}
-          onClose={() => setIsCodebaseViewOpen(false)}
+          isOpen={true}
+          onClose={() => {
+            setIsCodebaseViewOpen(false);
+            if (studioWorkstationMode === 'codebase') {
+              setStudioWorkstationMode('video');
+            }
+          }}
         />
       )}
 
