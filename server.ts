@@ -69,6 +69,7 @@ import {
   FRAMETRACE_UNAVAILABLE_MESSAGE,
   sanitizeServerErrorMessage,
 } from './server/search/qaEngine';
+import { executeDeepImageOriginPipeline } from './server/search/imageOriginPipeline';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1333,6 +1334,118 @@ app.post('/api/search/lens-frame', async (req: Request, res: Response) => {
         yandexMatchesCount: 0,
         error: message,
       } satisfies SerpApiStatusTelemetry,
+    });
+  }
+});
+
+/**
+ * POST /api/search/image-origin
+ * 3-Layer Deep Image Origin & Subject Profile Engine ("Original Image & Post Provenance"):
+ * - Layer 1: Exact Pixel Visual Search (Google Lens via SerpApi / Serper)
+ * - Layer 2: Filename Slug + Visual Clue Deep Web/Reddit Search (0 Credits: Reddit JSON + DuckDuckGo + SearXNG -> QA Fusion)
+ * - Layer 3: Subject Visual & Aesthetic Profile + Origin Analysis (Gemini Multimodal JSON)
+ */
+app.post('/api/search/image-origin', async (req: Request, res: Response) => {
+  try {
+    const {
+      dataUrl,
+      filename,
+      width,
+      height,
+      clientSerpApiKey,
+      clientSerperApiKey,
+      clientSearxngUrl,
+      searxngUrl,
+      searchProvider,
+      safeSearchOff: bodySafeSearchOff,
+      enableYandex: bodyEnableYandex,
+      imgbbApiKey: bodyImgbbApiKey,
+      enableGemini = true,
+      enableLens = true,
+    }: {
+      dataUrl?: string;
+      filename?: string;
+      width?: number;
+      height?: number;
+      clientSerpApiKey?: string;
+      clientSerperApiKey?: string;
+      clientSearxngUrl?: string;
+      searxngUrl?: string;
+      searchProvider?: SearchProviderMode;
+      safeSearchOff?: boolean;
+      enableYandex?: boolean;
+      imgbbApiKey?: string;
+      enableGemini?: boolean;
+      enableLens?: boolean;
+    } = req.body || {};
+
+    if (!dataUrl || typeof dataUrl !== 'string') {
+      res.status(400).json({ error: 'Missing image dataUrl for image origin scan.' });
+      return;
+    }
+
+    const activeSerpKey = resolveActiveSerpApiKey(req, clientSerpApiKey);
+    const activeSerperKey = resolveActiveSerperApiKey(req, clientSerperApiKey);
+    const providerMode = resolveSearchProviderMode(req, searchProvider);
+    const activeSearxngUrl = resolveActiveSearxngUrl(
+      req,
+      clientSearxngUrl || searxngUrl
+    );
+    const safeSearchOff = resolveSafeSearchOff(req, bodySafeSearchOff);
+    const enableYandex = resolveEnableYandex(req, bodyEnableYandex);
+    const imgbbApiKey = resolveActiveImgbbApiKey(req, bodyImgbbApiKey);
+    const publicBaseUrl = resolvePublicBaseUrl(req);
+
+    const hasGeminiKey = Boolean(
+      process.env.GEMINI_API_KEY &&
+        process.env.GEMINI_API_KEY.trim() !== '' &&
+        process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
+    );
+    const aiClient = hasGeminiKey ? getGeminiClient() : null;
+
+    const outcome = await executeDeepImageOriginPipeline({
+      dataUrl,
+      filename: typeof filename === 'string' && filename.trim() ? filename.trim() : 'uploaded_image.jpg',
+      width: typeof width === 'number' ? width : undefined,
+      height: typeof height === 'number' ? height : undefined,
+      safeSearchOff,
+      serpApiKey: activeSerpKey,
+      serperApiKey: activeSerperKey,
+      providerMode,
+      searxngUrl: activeSearxngUrl,
+      enableYandex,
+      imgbbApiKey,
+      publicBaseUrl,
+      enableGemini: enableGemini !== false,
+      enableLens: enableLens !== false,
+      aiClient,
+    });
+
+    if (outcome.rateLimited && outcome.matches.length === 0) {
+      res.status(200).json({
+        code: 'GEMINI_QUOTA_EXCEEDED',
+        error: FRAMETRACE_RATE_LIMIT_MESSAGE,
+        ...outcome,
+      });
+      return;
+    }
+
+    res.json(outcome);
+  } catch (err: unknown) {
+    const rawMsg = err instanceof Error ? err.message : '';
+    const isQuota =
+      rawMsg.includes('429') ||
+      rawMsg.includes('RESOURCE_EXHAUSTED') ||
+      rawMsg.toLowerCase().includes('quota');
+    if (isQuota) {
+      res.status(200).json({
+        code: 'GEMINI_QUOTA_EXCEEDED',
+        error: FRAMETRACE_RATE_LIMIT_MESSAGE,
+      });
+      return;
+    }
+    res.status(200).json({
+      error: sanitizeServerErrorMessage(rawMsg),
     });
   }
 });

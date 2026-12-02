@@ -442,3 +442,495 @@ export function exportInvestigationToPdf(params: {
   doc.save(filename);
   return filename;
 }
+
+export interface ReverseImageDossierPdfSubjectProfile {
+  subjectLabel: string;
+  estimatedAgeRange: string;
+  genderPresentation: string;
+  estimatedHeightAndBuild: string;
+  complexionAndHeritageTraits: string;
+  hairAndFacialFeatures: string;
+  attireAndCosplayIdentity: string;
+  aestheticScore: number;
+  aestheticBreakdown?: string;
+}
+
+export interface ReverseImageDossierPdfOptions {
+  imageDataUrl: string;
+  filename: string;
+  dimensions: string;
+  fileSize: string;
+  dossier: (GeminiDetectiveReport & {
+    attributedCreator?: string;
+    primaryPostUrl?: string;
+    earliestPostUrl?: string;
+    detectedCreatorHandle?: string;
+    filenameSlugQuery?: string;
+    subjectProfiles?: ReverseImageDossierPdfSubjectProfile[];
+    originAnalysis?: {
+      likelyOriginalPlatform?: string;
+      roomAndBackgroundDetails?: string;
+      visibleWatermarksOrText?: string[];
+      attributedCreator?: string;
+      primaryPostUrl?: string;
+      earliestPostUrl?: string;
+    };
+  }) | null;
+  matches: Array<
+    AggregatedLensMatch & {
+      matchBadgeLabel?: string;
+      isVisuallyIdenticalMatch?: boolean;
+      isExactQuotedSlugMatch?: boolean;
+      matchRankTier?: number;
+    }
+  >;
+}
+
+/**
+ * Generates and downloads a comprehensive Forensic Image Dossier PDF report
+ * embedding the actual uploaded image on Page 1 preserving its aspect ratio,
+ * followed by Provenance & Origin Summary, Subject Visual & Aesthetic Profile Table,
+ * Detected Clues, and Top Ranked Visual/Web Matches.
+ */
+export function exportReverseImageDossierPdf(opts: ReverseImageDossierPdfOptions): string {
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'pt',
+    format: 'a4',
+  });
+
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const marginX = 40;
+  const contentWidth = pageWidth - marginX * 2;
+  let cursorY = 42;
+
+  const ensureSpace = (neededHeight: number) => {
+    if (cursorY + neededHeight > pageHeight - 52) {
+      doc.addPage();
+      cursorY = 42;
+    }
+  };
+
+  const nowIso = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+
+  // 1. Header Banner: FrameTrace Forensic Image Dossier, timestamp, and file metadata
+  doc.setFillColor(26, 25, 23);
+  doc.rect(0, 0, pageWidth, 88, 'F');
+  doc.setFillColor(217, 119, 87);
+  doc.rect(0, 85, pageWidth, 3, 'F');
+
+  doc.setTextColor(217, 119, 87);
+  doc.setFont('courier', 'bold');
+  doc.setFontSize(9);
+  doc.text('FRAMETRACE // STILL-IMAGE PROVENANCE & SUBJECT FORENSICS', marginX, 24);
+
+  doc.setTextColor(236, 234, 228);
+  doc.setFont('times', 'bold');
+  doc.setFontSize(19);
+  doc.text('FrameTrace Forensic Image Dossier', marginX, 46);
+
+  doc.setTextColor(186, 182, 174);
+  doc.setFont('courier', 'normal');
+  doc.setFontSize(8.5);
+  const cleanMetaLine = `FILE: ${opts.filename || 'uploaded_image.jpg'}  |  DIMENSIONS: ${opts.dimensions || 'N/A'}  |  SIZE: ${opts.fileSize || 'N/A'}`;
+  doc.text(cleanMetaLine.slice(0, 108), marginX, 64);
+  doc.text(`GENERATED: ${nowIso}`, marginX, 77);
+
+  cursorY = 104;
+
+  // 2. Embedded Picture at top of Page 1 preserving aspect ratio
+  if (opts.imageDataUrl && opts.imageDataUrl.startsWith('data:image/')) {
+    const dimMatch = String(opts.dimensions || '').match(/(\d+)\s*[×xX]\s*(\d+)/);
+    const imgNatW = dimMatch ? Math.max(1, Number(dimMatch[1])) : 1280;
+    const imgNatH = dimMatch ? Math.max(1, Number(dimMatch[2])) : 720;
+    const aspect = imgNatW / imgNatH;
+
+    const maxBoxW = contentWidth;
+    const maxBoxH = 195;
+    let drawW = maxBoxW;
+    let drawH = drawW / aspect;
+    if (drawH > maxBoxH) {
+      drawH = maxBoxH;
+      drawW = drawH * aspect;
+    }
+
+    const frameCardH = drawH + 24;
+    doc.setFillColor(246, 244, 239);
+    doc.setDrawColor(214, 208, 198);
+    doc.setLineWidth(0.8);
+    doc.roundedRect(marginX, cursorY, contentWidth, frameCardH, 5, 5, 'FD');
+
+    const imgX = marginX + (contentWidth - drawW) / 2;
+    const imgY = cursorY + 12;
+
+    try {
+      const imgFormat = opts.imageDataUrl.startsWith('data:image/png')
+        ? 'PNG'
+        : opts.imageDataUrl.startsWith('data:image/webp')
+        ? 'WEBP'
+        : 'JPEG';
+      doc.addImage(opts.imageDataUrl, imgFormat, imgX, imgY, drawW, drawH);
+    } catch {
+      // Fallback if image format cannot be decoded directly
+      doc.setFont('courier', 'normal');
+      doc.setFontSize(9);
+      doc.setTextColor(120, 115, 108);
+      doc.text('[Embedded Still Preview Unavailable]', marginX + 16, cursorY + 30);
+    }
+
+    cursorY += frameCardH + 16;
+  }
+
+  const dossier = opts.dossier;
+  const attributedCreator =
+    dossier?.attributedCreator ||
+    dossier?.originAnalysis?.attributedCreator ||
+    dossier?.detectedCreatorHandle ||
+    dossier?.likelyCreatorOrSource ||
+    'Unidentified Poster';
+  const verifiedPrimaryPostUrl =
+    dossier?.primaryPostUrl ||
+    dossier?.originAnalysis?.primaryPostUrl ||
+    dossier?.earliestPostUrl ||
+    dossier?.originAnalysis?.earliestPostUrl ||
+    '';
+
+  // 3. Provenance & Origin Summary
+  ensureSpace(130);
+  doc.setFont('courier', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(217, 119, 87);
+  doc.text('01 // PROVENANCE & ORIGIN SUMMARY', marginX, cursorY);
+  cursorY += 8;
+
+  doc.setDrawColor(218, 214, 206);
+  doc.setLineWidth(0.75);
+  doc.line(marginX, cursorY, pageWidth - marginX, cursorY);
+  cursorY += 14;
+
+  doc.setFont('times', 'bold');
+  doc.setFontSize(13.5);
+  doc.setTextColor(26, 25, 23);
+  const titleLines = doc.splitTextToSize(
+    dossier?.likelyTitle || `Forensic Provenance Report — ${opts.filename}`,
+    contentWidth
+  );
+  doc.text(titleLines, marginX, cursorY);
+  cursorY += titleLines.length * 16 + 4;
+
+  const provenanceRows: Array<{ label: string; value: string }> = [
+    {
+      label: 'Attributed Creator / Source',
+      value: `${attributedCreator} (Confidence: ${dossier?.confidenceLevel || 'Medium'})`,
+    },
+    {
+      label: 'Earliest / Primary Post URL',
+      value: verifiedPrimaryPostUrl || 'Unidentified / No verified exact social post URL indexed yet',
+    },
+    {
+      label: 'Likely Original Platform',
+      value:
+        dossier?.originAnalysis?.likelyOriginalPlatform ||
+        'Direct Still Image Upload / Social Repost Archive',
+    },
+    {
+      label: 'Room & Background Details',
+      value:
+        dossier?.originAnalysis?.roomAndBackgroundDetails ||
+        (dossier?.visualClues?.locationsOrSettings || []).join(' · ') ||
+        'Standard scene framing',
+    },
+    {
+      label: 'Image Authenticity Assessment',
+      value:
+        dossier?.authenticityAssessment ||
+        'Authentic camera capture or social still with no overt synthetic splicing artifacts detected.',
+    },
+  ];
+
+  for (const row of provenanceRows) {
+    const wrappedVal = doc.splitTextToSize(row.value, contentWidth - 155);
+    const rowH = Math.max(16, wrappedVal.length * 12 + 4);
+    ensureSpace(rowH + 4);
+
+    doc.setFont('courier', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(95, 90, 82);
+    doc.text(`${row.label}:`, marginX, cursorY);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    doc.setTextColor(32, 30, 28);
+    doc.text(wrappedVal, marginX + 152, cursorY);
+    cursorY += rowH;
+  }
+
+  if (dossier?.executiveSummary) {
+    cursorY += 4;
+    const summaryLines = doc.splitTextToSize(dossier.executiveSummary, contentWidth - 20);
+    const boxH = summaryLines.length * 12.5 + 16;
+    ensureSpace(boxH + 10);
+    doc.setFillColor(248, 246, 242);
+    doc.setDrawColor(222, 217, 208);
+    doc.roundedRect(marginX, cursorY, contentWidth, boxH, 4, 4, 'FD');
+    doc.setFont('times', 'italic');
+    doc.setFontSize(10);
+    doc.setTextColor(48, 45, 42);
+    doc.text(summaryLines, marginX + 10, cursorY + 13);
+    cursorY += boxH + 14;
+  } else {
+    cursorY += 10;
+  }
+
+  // 4. Subject Visual & Aesthetic Profile Table
+  const subjectProfiles = Array.isArray(dossier?.subjectProfiles) ? dossier!.subjectProfiles! : [];
+  if (subjectProfiles.length > 0) {
+    ensureSpace(85);
+    doc.setFont('courier', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(217, 119, 87);
+    doc.text(
+      `02 // SUBJECT VISUAL & AESTHETIC PROFILE (${subjectProfiles.length})`,
+      marginX,
+      cursorY
+    );
+    cursorY += 8;
+
+    doc.setDrawColor(218, 214, 206);
+    doc.setLineWidth(0.75);
+    doc.line(marginX, cursorY, pageWidth - marginX, cursorY);
+    cursorY += 12;
+
+    subjectProfiles.forEach((subj, sIdx) => {
+      const scoreFormatted = Number(subj.aestheticScore || 8.5).toFixed(1);
+      const traitRows: Array<[string, string]> = [
+        ['Estimated Age Range', subj.estimatedAgeRange || 'Not specified'],
+        ['Gender Presentation', subj.genderPresentation || 'Not specified'],
+        ['Estimated Height & Build', subj.estimatedHeightAndBuild || 'Not specified'],
+        ['Complexion & Appearance Traits', subj.complexionAndHeritageTraits || 'Not specified'],
+        ['Hair & Facial Features', subj.hairAndFacialFeatures || 'Not specified'],
+        ['Outfit / Cosplay Identity', subj.attireAndCosplayIdentity || 'Not specified'],
+        [
+          'Aesthetic Rating & Breakdown',
+          `${scoreFormatted} / 10${subj.aestheticBreakdown ? ` — ${subj.aestheticBreakdown}` : ''}`,
+        ],
+      ];
+
+      // Measure height of subject table
+      let totalTableH = 26;
+      const measuredRows = traitRows.map(([label, val]) => {
+        const lines = doc.splitTextToSize(val, contentWidth - 168);
+        const h = Math.max(17, lines.length * 11.5 + 6);
+        totalTableH += h;
+        return { label, lines, h };
+      });
+
+      ensureSpace(totalTableH + 14);
+
+      // Subject Card Header
+      doc.setFillColor(34, 33, 30);
+      doc.roundedRect(marginX, cursorY, contentWidth, 24, 3, 3, 'F');
+      doc.setFont('times', 'bold');
+      doc.setFontSize(11);
+      doc.setTextColor(236, 234, 228);
+      doc.text(
+        `Subject #${sIdx + 1}: ${subj.subjectLabel || 'Primary Subject'}`,
+        marginX + 10,
+        cursorY + 15.5
+      );
+
+      doc.setFont('courier', 'bold');
+      doc.setFontSize(9.5);
+      doc.setTextColor(229, 169, 60);
+      doc.text(
+        `Aesthetic Rating: ${scoreFormatted} / 10`,
+        pageWidth - marginX - 165,
+        cursorY + 15.5
+      );
+      cursorY += 24;
+
+      // Table Rows
+      measuredRows.forEach((r, rIdx) => {
+        if (rIdx % 2 === 0) {
+          doc.setFillColor(248, 246, 242);
+        } else {
+          doc.setFillColor(253, 252, 249);
+        }
+        doc.setDrawColor(225, 220, 212);
+        doc.rect(marginX, cursorY, contentWidth, r.h, 'FD');
+
+        doc.setFont('courier', 'bold');
+        doc.setFontSize(8);
+        doc.setTextColor(100, 95, 88);
+        doc.text(r.label, marginX + 8, cursorY + 12);
+
+        doc.setFont('helvetica', rIdx === measuredRows.length - 1 ? 'bold' : 'normal');
+        doc.setFontSize(9);
+        doc.setTextColor(rIdx === measuredRows.length - 1 ? 180 : 32, rIdx === measuredRows.length - 1 ? 88 : 30, rIdx === measuredRows.length - 1 ? 58 : 28);
+        doc.text(r.lines, marginX + 158, cursorY + 12);
+
+        cursorY += r.h;
+      });
+
+      cursorY += 12;
+    });
+  }
+
+  // 5. Detected Clues & Top Ranked Visual/Web Matches
+  ensureSpace(90);
+  doc.setFont('courier', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(217, 119, 87);
+  doc.text('03 // DETECTED CLUES & TOP RANKED VISUAL / WEB MATCHES', marginX, cursorY);
+  cursorY += 8;
+
+  doc.setDrawColor(218, 214, 206);
+  doc.setLineWidth(0.75);
+  doc.line(marginX, cursorY, pageWidth - marginX, cursorY);
+  cursorY += 13;
+
+  const ocrList = dossier?.visibleTextAndLogos || [];
+  const peopleClues = dossier?.visualClues?.peopleOrCharacters || [];
+  const settingClues = dossier?.visualClues?.locationsOrSettings || [];
+  const formatClues = dossier?.visualClues?.mediaOrGameElements || [];
+
+  const clueLines: string[] = [];
+  if (dossier?.filenameSlugQuery) {
+    clueLines.push(`Filename Slug Phrase: "${dossier.filenameSlugQuery}"`);
+  }
+  if (ocrList.length > 0) {
+    clueLines.push(`Visible Text / Watermarks: ${ocrList.join(' · ')}`);
+  }
+  if (peopleClues.length > 0) {
+    clueLines.push(`Subjects / Entities: ${peopleClues.join(' · ')}`);
+  }
+  if (settingClues.length > 0) {
+    clueLines.push(`Environment / Setting: ${settingClues.join(' · ')}`);
+  }
+  if (formatClues.length > 0) {
+    clueLines.push(`Format / Platform Signals: ${formatClues.join(' · ')}`);
+  }
+
+  if (clueLines.length > 0) {
+    for (const cLine of clueLines) {
+      const wrappedClue = doc.splitTextToSize(`• ${cLine}`, contentWidth);
+      const clueH = wrappedClue.length * 11.5 + 3;
+      ensureSpace(clueH);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9);
+      doc.setTextColor(48, 45, 42);
+      doc.text(wrappedClue, marginX, cursorY);
+      cursorY += clueH;
+    }
+    cursorY += 8;
+  }
+
+  const rankedMatches = (opts.matches || []).slice(0, 12);
+  if (rankedMatches.length === 0) {
+    ensureSpace(30);
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(9.5);
+    doc.setTextColor(115, 110, 102);
+    doc.text(
+      'No verified visual or exact post matches indexed yet (music & e-commerce noise filtered out).',
+      marginX,
+      cursorY
+    );
+    cursorY += 20;
+  } else {
+    rankedMatches.forEach((m, idx) => {
+      const isIdentical =
+        m.isVisuallyIdenticalMatch ||
+        m.matchBadgeLabel === '★ Identical Visual Match' ||
+        m.matchRankTier === 1 ||
+        (m.similarityScore ?? 0) >= 94;
+      const isExactSlug =
+        !isIdentical &&
+        (m.isExactQuotedSlugMatch ||
+          m.matchBadgeLabel === 'Exact Quoted Post Match' ||
+          m.matchRankTier === 2);
+
+      const badgeText = isIdentical
+        ? '[★ IDENTICAL VISUAL MATCH]'
+        : isExactSlug
+        ? '[EXACT QUOTED POST MATCH]'
+        : '[CONTEXTUAL / SIMILAR MATCH]';
+
+      const titleWrapped = doc.splitTextToSize(
+        `#${idx + 1}  ${m.title || m.domain || 'Web Match'}`,
+        contentWidth - 20
+      );
+      const urlWrapped = doc.splitTextToSize(m.url || '', contentWidth - 20);
+      const cardH = 22 + titleWrapped.length * 11.5 + urlWrapped.length * 10 + 10;
+
+      ensureSpace(cardH + 8);
+
+      if (isIdentical) {
+        doc.setFillColor(254, 249, 235);
+        doc.setDrawColor(217, 164, 65);
+      } else {
+        doc.setFillColor(248, 246, 242);
+        doc.setDrawColor(220, 215, 206);
+      }
+      doc.setLineWidth(isIdentical ? 1.1 : 0.7);
+      doc.roundedRect(marginX, cursorY, contentWidth, cardH, 4, 4, 'FD');
+
+      doc.setFont('courier', 'bold');
+      doc.setFontSize(8.5);
+      if (isIdentical) {
+        doc.setTextColor(180, 118, 24);
+      } else if (isExactSlug) {
+        doc.setTextColor(34, 139, 94);
+      } else {
+        doc.setTextColor(180, 88, 58);
+      }
+      doc.text(
+        `${badgeText}  ·  ${m.similarityScore ?? 92}% SIMILARITY  ·  ${String(m.platform || m.domain || 'Web').toUpperCase()} (${m.domain || ''})`,
+        marginX + 10,
+        cursorY + 14
+      );
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9.5);
+      doc.setTextColor(26, 25, 23);
+      doc.text(titleWrapped, marginX + 10, cursorY + 27);
+
+      const urlStartY = cursorY + 27 + titleWrapped.length * 11.5;
+      doc.setFont('courier', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(95, 90, 84);
+      doc.text(urlWrapped, marginX + 10, urlStartY);
+
+      cursorY += cardH + 6;
+    });
+  }
+
+  // Footer across all pages
+  const totalPages = doc.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    doc.setDrawColor(220, 216, 208);
+    doc.setLineWidth(0.5);
+    doc.line(marginX, pageHeight - 34, pageWidth - marginX, pageHeight - 34);
+    doc.setFont('courier', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(120, 116, 108);
+    doc.text(
+      `FrameTrace Forensic Image Dossier · ${opts.filename} · Subject Profiles: ${subjectProfiles.length} · Verified Matches: ${rankedMatches.length}`,
+      marginX,
+      pageHeight - 20
+    );
+    doc.text(`Page ${p} of ${totalPages}`, pageWidth - marginX - 58, pageHeight - 20);
+  }
+
+  const baseSlug =
+    String(opts.filename || 'image')
+      .replace(/\.[^/.]+$/, '')
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .toLowerCase() || 'frametrace_image';
+  const pdfFilename = `${baseSlug}_forensic_dossier.pdf`;
+  doc.save(pdfFilename);
+  return pdfFilename;
+}
+

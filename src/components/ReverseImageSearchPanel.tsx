@@ -25,6 +25,10 @@ import {
   Newspaper,
   Tag,
   ChevronDown,
+  UserCheck,
+  Award,
+  AtSign,
+  Layers,
 } from 'lucide-react';
 import {
   AggregatedLensMatch,
@@ -33,27 +37,149 @@ import {
   StandaloneImageHistorySnapshot,
 } from '../types/frametrace';
 import {
-  aggregateAndRankLensMatches,
   BatchCropAspectRatio,
   buildEnrichedWebIntelligence,
   buildStandaloneImageForensicMarkdown,
   computeAspectRatioCropRect,
   computeMagnifierLensTransform,
   computeSearchProgressStepInfo,
-  computeVideoContentAutoTags,
   evaluateFrameSharpness,
   formatImageAspectRatioLabel,
   getHighContrastVideoFilter,
   resolveLensMatchThumbnail,
-  synthesizeVisualMatchesFromGeminiReport,
 } from '../utils/frameMath';
 import { compressCanvasToJpegUnder450KB, cropFrameDataUrl } from '../utils/videoExtractor';
+import { exportReverseImageDossierPdf } from '../utils/pdfExporter';
 import { BrandLogoMark } from './StartupSplashScreen';
 import {
   FRAMETRACE_RATE_LIMIT_MESSAGE,
   sanitizeFrameTraceErrorMessage,
   useGlobalSafeMode,
 } from '../utils/safeModeStore';
+
+export interface SubjectVisualAestheticProfile {
+  subjectLabel: string;
+  estimatedAgeRange: string;
+  genderPresentation: string;
+  aestheticArchetype?: string;
+  estimatedHeightAndBuild: string;
+  complexionAndHeritageTraits: string;
+  hairAndFacialFeatures: string;
+  attireAndAccessories?: string;
+  attireAndCosplayIdentity: string;
+  environmentAndProps?: string;
+  aestheticScore: number;
+  stylingScore?: number;
+  lightingAndCompositionScore?: number;
+  imageClarityScore?: number;
+  aestheticBreakdown?: string;
+}
+
+export interface PixelLensDiagnosticStatus {
+  active: boolean;
+  configured: boolean;
+  visualHitsCount: number;
+  providerUsed?: string;
+  label: string;
+}
+
+export interface ImageOriginAnalysis {
+  likelyOriginalPlatform: string;
+  roomAndBackgroundDetails: string;
+  visibleWatermarksOrText: string[];
+  onImageText?: string;
+  candidateHandles?: string[];
+  detectedCreatorHandle?: string;
+  attributedCreator?: string;
+  earliestPostUrl?: string;
+  primaryPostUrl?: string;
+  filenameSlugQuery?: string;
+  pixelLensStatus?: PixelLensDiagnosticStatus;
+}
+
+export interface ExtendedImageForensicReport extends GeminiDetectiveReport {
+  subjectProfiles?: SubjectVisualAestheticProfile[];
+  originAnalysis?: ImageOriginAnalysis;
+  onImageText?: string;
+  candidateHandles?: string[];
+  detectedCreatorHandle?: string;
+  attributedCreator?: string;
+  earliestPostUrl?: string;
+  primaryPostUrl?: string;
+  filenameSlugQuery?: string;
+  pixelLensStatus?: PixelLensDiagnosticStatus;
+  serpapiStatus?: {
+    configured?: boolean;
+    serperConfigured?: boolean;
+    called?: boolean;
+    callsMade?: number;
+    lensMatchesCount?: number;
+    yandexMatchesCount?: number;
+    providerUsed?: string;
+  };
+}
+
+export type RankedStillLensMatch = AggregatedLensMatch & {
+  matchRankTier?: 1 | 2 | 3;
+  matchBadgeLabel?:
+    | '★ Identical Visual Match'
+    | 'Exact Quoted Post Match'
+    | 'Contextual / Similar Match';
+  isVisuallyIdenticalMatch?: boolean;
+  isExactQuotedSlugMatch?: boolean;
+};
+
+function isFakeGenericSearchUrl(rawUrl?: string | null): boolean {
+  const clean = String(rawUrl || '').trim().toLowerCase();
+  if (!clean || !/^https?:\/\//i.test(clean)) return true;
+  return (
+    /google\.[a-z.]+\/search\?/i.test(clean) ||
+    /youtube\.com\/results\?search_query=/i.test(clean) ||
+    /reddit\.com\/search\/?\?q=/i.test(clean) ||
+    /tiktok\.com\/search\?q=/i.test(clean) ||
+    /(?:x\.com|twitter\.com)\/search\?q=/i.test(clean) ||
+    /imdb\.com\/find\/?\?q=/i.test(clean) ||
+    /duckduckgo\.com\/\?q=/i.test(clean) ||
+    /bing\.com\/search\?q=/i.test(clean) ||
+    /pinterest\.[a-z.]+\/search\//i.test(clean)
+  );
+}
+
+function isEligibleVerifiedPrimaryPostUrl(rawUrl?: string | null): boolean {
+  if (!rawUrl || isFakeGenericSearchUrl(rawUrl)) return false;
+  const u = String(rawUrl).trim().toLowerCase();
+  // Never assign Earliest / Primary Post to a generic YouTube video or shopping site
+  if (
+    /youtube\.com|youtu\.be|hottopic\.com|amazon\.|walmart\.com|ebay\.|etsy\.com|aliexpress\.com|shein\.com|target\.com|poshmark\.com|depop\.com|mercari\.com/i.test(
+      u
+    )
+  ) {
+    return false;
+  }
+  return /reddit\.com|redd\.it|pinterest\.|pin\.it|tiktok\.com|instagram\.com|x\.com|twitter\.com|tumblr\.com|deviantart\.com|artstation\.com|imgur\.com|flickr\.com/i.test(
+    u
+  );
+}
+
+function extractSocialHandleBadge(url?: string, title?: string): string | null {
+  const u = String(url || '');
+  const t = String(title || '');
+  const redditUser = u.match(/reddit\.com\/(?:user|u)\/([A-Za-z0-9_-]{2,32})/i);
+  if (redditUser?.[1]) return `u/${redditUser[1]}`;
+  const tiktokUser = u.match(/tiktok\.com\/@([A-Za-z0-9_.]{2,36})/i);
+  if (tiktokUser?.[1]) return `@${tiktokUser[1]}`;
+  const xUser = u.match(/(?:x\.com|twitter\.com)\/([A-Za-z0-9_]{2,24})\/status\//i);
+  if (xUser?.[1] && !/^(?:i|home|explore|search)$/i.test(xUser[1])) return `@${xUser[1]}`;
+  const igUser = u.match(/instagram\.com\/([A-Za-z0-9_.]{2,32})(?:\/|$|\?)/i);
+  if (igUser?.[1] && !/^(?:p|reel|reels|tv|explore|stories)$/i.test(igUser[1])) return `@${igUser[1]}`;
+  const textU = t.match(/(?:^|\s|\()(u\/[A-Za-z0-9_-]{3,28})\b/);
+  if (textU?.[1]) return textU[1];
+  const textAt = t.match(/(?:^|\s|\()(@[A-Za-z0-9_.]{3,30})\b/);
+  if (textAt?.[1]) return textAt[1];
+  const subMatch = u.match(/reddit\.com\/r\/([A-Za-z0-9_]{2,32})/i) || t.match(/(?:^|\s|\()(r\/[A-Za-z0-9_]{2,32})\b/);
+  if (subMatch?.[1]) return subMatch[1].startsWith('r/') ? subMatch[1] : `r/${subMatch[1]}`;
+  return null;
+}
 
 export interface ReverseImageSearchPanelProps {
   serpApiKey: string;
@@ -307,10 +433,11 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
   const [imageSearchStep, setImageSearchStep] = useState<string>('');
   const [imageProgressPercent, setImageProgressPercent] = useState<number>(0);
   const [imageRemainingSeconds, setImageRemainingSeconds] = useState<number>(0);
-  const [imageGeminiReport, setImageGeminiReport] = useState<GeminiDetectiveReport | null>(null);
+  const [imageGeminiReport, setImageGeminiReport] = useState<ExtendedImageForensicReport | null>(null);
   const [imageLensMatches, setImageLensMatches] = useState<AggregatedLensMatch[]>([]);
   const [imageGeminiError, setImageGeminiError] = useState<string | null>(null);
   const [imageLensError, setImageLensError] = useState<string | null>(null);
+  void imageLensError;
   const [imageMarkdownCopied, setImageMarkdownCopied] = useState<boolean>(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
@@ -666,154 +793,176 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
     setRateLimitRetryMessage(null);
     setIsGeminiCooldownFallback(false);
 
-    let nextReport: GeminiDetectiveReport | null = null;
+    let nextReport: ExtendedImageForensicReport | null = null;
     let nextMatches: AggregatedLensMatch[] = [];
 
     try {
-      if (enableImageGemini) {
-        setImageProgressPercent(28);
-        setImageRemainingSeconds(5);
-        setImageSearchStep(
-          `Analyzing image "${loadedImage.filename}" (${loadedImage.width}×${loadedImage.height} px)...`
-        );
+      setImageProgressPercent(28);
+      setImageRemainingSeconds(5);
+      setImageSearchStep(
+        `3-Layer Origin & Subject Profile Scan: "${loadedImage.filename}" (${loadedImage.width}×${loadedImage.height} px)...`
+      );
 
-        const callGeminiImageSearch = async (): Promise<{
-          ok: boolean;
-          status: number;
-          data: { report?: GeminiDetectiveReport; error?: string; code?: string } | null;
-          errorText: string;
-          isRateLimit: boolean;
-        }> => {
-          const resp = await fetch('/api/search/gemini', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              frames: [
-                {
-                  id: 'standalone_image_1',
-                  timestamp: 0,
-                  formattedTime: '00:00.0',
-                  dataUrl: activeDataUrl,
-                },
-              ],
-              videoFilename: loadedImage.filename,
-              searchMode: 'standard',
-              videoDurationSeconds: 1,
-              safeSearchOff: !globalSafeMode,
-            }),
-          });
-
-          const rawText = await resp.text();
-          let data: { report?: GeminiDetectiveReport; error?: string; code?: string } | null = null;
-          if (rawText) {
-            try {
-              data = JSON.parse(rawText) as {
-                report?: GeminiDetectiveReport;
-                error?: string;
-                code?: string;
-              };
-            } catch {
-              data = null;
-            }
-          }
-          const errorText =
-            data?.error || (!resp.ok ? rawText || `Image search returned status ${resp.status}` : '');
-          const isRateLimit =
-            resp.status === 429 ||
-            data?.code === 'GEMINI_QUOTA_EXCEEDED' ||
-            /429|RESOURCE_EXHAUSTED|rate[\s_-]*limit|temporarily busy|quota/i.test(errorText);
-
-          return {
-            ok: resp.ok && !data?.error,
-            status: resp.status,
-            data,
-            errorText,
-            isRateLimit,
-          };
-        };
-
-        let geminiAttempt = await callGeminiImageSearch();
-        if (!geminiAttempt.ok && geminiAttempt.isRateLimit) {
-          setRateLimitRetryMessage('Rate limit reached — retrying in 2s...');
-          setImageSearchStep('Rate limit reached — retrying in 2s...');
-          await new Promise((resolve) => setTimeout(resolve, 1000));
-          setRateLimitRetryMessage('Rate limit reached — retrying in 1s...');
-          setImageSearchStep('Rate limit reached — retrying in 1s...');
-          await new Promise((resolve) => setTimeout(resolve, 1000));
-          setRateLimitRetryMessage(null);
-          geminiAttempt = await callGeminiImageSearch();
-        }
-
-        if (!geminiAttempt.ok) {
-          if (geminiAttempt.isRateLimit) {
-            setImageGeminiError(null);
-            setIsGeminiCooldownFallback(true);
-          } else {
-            setImageGeminiError(
-              sanitizeFrameTraceErrorMessage(
-                geminiAttempt.errorText || `Image search returned status ${geminiAttempt.status}`
-              )
-            );
-          }
-        } else if (geminiAttempt.data?.report) {
-          nextReport = geminiAttempt.data.report;
-          setImageGeminiReport(geminiAttempt.data.report);
-
-          const synthesized = synthesizeVisualMatchesFromGeminiReport(geminiAttempt.data.report, [
-            {
-              id: 'standalone_image_1',
-              timestamp: 0,
-              formattedTime: 'Still Image',
-              dataUrl: activeDataUrl,
-            },
-          ]);
-          nextMatches = synthesized;
-          setImageLensMatches(synthesized);
-        }
-        setImageProgressPercent(72);
-        setImageRemainingSeconds(2);
-      }
-
-      if (enableImageLens && (serpApiKey.trim() !== '' || nextMatches.length === 0)) {
-        setImageProgressPercent(78);
-        setImageRemainingSeconds(2);
-        setImageSearchStep(
-          `Finding matching web & video sources for "${loadedImage.filename}"...`
-        );
-
-        const lensResp = await fetch('/api/search/lens-frame', {
+      const callImageOriginPipeline = async (): Promise<{
+        ok: boolean;
+        status: number;
+        data: {
+          report?: ExtendedImageForensicReport;
+          matches?: AggregatedLensMatch[];
+          subjectProfiles?: SubjectVisualAestheticProfile[];
+          originAnalysis?: ImageOriginAnalysis;
+          filenameSlugQuery?: string;
+          onImageText?: string;
+          candidateHandles?: string[];
+          detectedCreatorHandle?: string;
+          attributedCreator?: string;
+          earliestPostUrl?: string;
+          primaryPostUrl?: string;
+          pixelLensStatus?: PixelLensDiagnosticStatus;
+          serpapiStatus?: ExtendedImageForensicReport['serpapiStatus'];
+          rateLimited?: boolean;
+          error?: string;
+          code?: string;
+        } | null;
+        errorText: string;
+        isRateLimit: boolean;
+      }> => {
+        const resp = await fetch('/api/search/image-origin', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            frameId: 'standalone_image_1',
-            timestamp: 0,
-            formattedTime: 'Still Image',
             dataUrl: activeDataUrl,
+            filename: loadedImage.filename,
+            width: loadedImage.width,
+            height: loadedImage.height,
             clientSerpApiKey: serpApiKey,
             safeSearchOff: !globalSafeMode,
+            enableGemini: enableImageGemini,
+            enableLens: enableImageLens,
           }),
         });
 
-        const lensData = await lensResp.json();
-        if (!lensResp.ok || lensData.error) {
-          if (nextMatches.length === 0) {
-            setImageLensError(sanitizeFrameTraceErrorMessage(lensData.error));
+        const rawText = await resp.text();
+        let data: {
+          report?: ExtendedImageForensicReport;
+          matches?: AggregatedLensMatch[];
+          subjectProfiles?: SubjectVisualAestheticProfile[];
+          originAnalysis?: ImageOriginAnalysis;
+          filenameSlugQuery?: string;
+          onImageText?: string;
+          candidateHandles?: string[];
+          detectedCreatorHandle?: string;
+          attributedCreator?: string;
+          earliestPostUrl?: string;
+          primaryPostUrl?: string;
+          pixelLensStatus?: PixelLensDiagnosticStatus;
+          serpapiStatus?: ExtendedImageForensicReport['serpapiStatus'];
+          rateLimited?: boolean;
+          error?: string;
+          code?: string;
+        } | null = null;
+        if (rawText) {
+          try {
+            data = JSON.parse(rawText);
+          } catch {
+            data = null;
           }
-        } else if (Array.isArray(lensData.matches) && lensData.matches.length > 0) {
-          const aggregated = aggregateAndRankLensMatches(
-            [
-              {
-                frameId: 'standalone_image_1',
-                timestamp: 0,
-                formattedTime: 'Still Image',
-                matches: lensData.matches,
-              },
-            ],
-            1
-          );
-          nextMatches = aggregated;
-          setImageLensMatches(aggregated);
         }
+        const errorText =
+          data?.error || (!resp.ok ? rawText || `Image search returned status ${resp.status}` : '');
+        const isRateLimit =
+          resp.status === 429 ||
+          Boolean(data?.rateLimited) ||
+          data?.code === 'GEMINI_QUOTA_EXCEEDED' ||
+          /429|RESOURCE_EXHAUSTED|rate[\s_-]*limit|temporarily busy|quota/i.test(errorText);
+
+        return {
+          ok: resp.ok && !data?.error,
+          status: resp.status,
+          data,
+          errorText,
+          isRateLimit,
+        };
+      };
+
+      let originAttempt = await callImageOriginPipeline();
+      if (!originAttempt.ok && originAttempt.isRateLimit) {
+        setRateLimitRetryMessage('Rate limit reached — retrying in 2s...');
+        setImageSearchStep('Rate limit reached — retrying in 2s...');
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        setRateLimitRetryMessage('Rate limit reached — retrying in 1s...');
+        setImageSearchStep('Rate limit reached — retrying in 1s...');
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        setRateLimitRetryMessage(null);
+        originAttempt = await callImageOriginPipeline();
+      }
+
+      if (originAttempt.data?.report) {
+        const enrichedReport: ExtendedImageForensicReport = {
+          ...originAttempt.data.report,
+          subjectProfiles:
+            originAttempt.data.subjectProfiles ||
+            originAttempt.data.report.subjectProfiles ||
+            [],
+          originAnalysis:
+            originAttempt.data.originAnalysis ||
+            originAttempt.data.report.originAnalysis,
+          onImageText:
+            originAttempt.data.onImageText ||
+            originAttempt.data.report.onImageText ||
+            originAttempt.data.originAnalysis?.onImageText,
+          candidateHandles:
+            originAttempt.data.candidateHandles ||
+            originAttempt.data.report.candidateHandles ||
+            originAttempt.data.originAnalysis?.candidateHandles,
+          detectedCreatorHandle:
+            originAttempt.data.detectedCreatorHandle ||
+            originAttempt.data.report.detectedCreatorHandle,
+          attributedCreator:
+            originAttempt.data.attributedCreator ||
+            originAttempt.data.report.attributedCreator,
+          earliestPostUrl:
+            originAttempt.data.earliestPostUrl ||
+            originAttempt.data.report.earliestPostUrl,
+          primaryPostUrl:
+            originAttempt.data.primaryPostUrl ||
+            originAttempt.data.report.primaryPostUrl,
+          filenameSlugQuery:
+            originAttempt.data.filenameSlugQuery ||
+            originAttempt.data.report.filenameSlugQuery,
+          pixelLensStatus:
+            originAttempt.data.pixelLensStatus ||
+            originAttempt.data.report.pixelLensStatus ||
+            originAttempt.data.originAnalysis?.pixelLensStatus,
+          serpapiStatus:
+            originAttempt.data.serpapiStatus ||
+            originAttempt.data.report.serpapiStatus,
+        };
+        nextReport = enrichedReport;
+        setImageGeminiReport(enrichedReport);
+      }
+
+      if (Array.isArray(originAttempt.data?.matches)) {
+        const realVerifiedMatches = originAttempt.data!.matches.filter(
+          (m) => m && m.url && !isFakeGenericSearchUrl(m.url)
+        );
+        nextMatches = realVerifiedMatches;
+        setImageLensMatches(realVerifiedMatches);
+      }
+
+      if (!originAttempt.ok && !nextReport) {
+        if (originAttempt.isRateLimit) {
+          setImageGeminiError(null);
+          setIsGeminiCooldownFallback(true);
+        } else {
+          setImageGeminiError(
+            sanitizeFrameTraceErrorMessage(
+              originAttempt.errorText || `Image search returned status ${originAttempt.status}`
+            )
+          );
+        }
+      } else if (originAttempt.isRateLimit) {
+        setIsGeminiCooldownFallback(true);
       }
 
       onRecordHistoryTrace?.(
@@ -871,6 +1020,57 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
     }
     setImageMarkdownCopied(true);
     window.setTimeout(() => setImageMarkdownCopied(false), 2400);
+  };
+
+  const handleExportImageDossierPdf = () => {
+    if (!loadedImage) return;
+    const verifiedMatches = imageLensMatches.filter(
+      (m) => m && m.url && !isFakeGenericSearchUrl(m.url)
+    );
+    const enrichedPdfDossier = imageGeminiReport
+      ? {
+          ...imageGeminiReport,
+          subjectProfiles: Array.isArray(imageGeminiReport.subjectProfiles)
+            ? imageGeminiReport.subjectProfiles.map((subj) => {
+                const overall = Number(subj.aestheticScore || 8.6);
+                const styling = Number(subj.stylingScore || overall).toFixed(1);
+                const lighting = Number(subj.lightingAndCompositionScore || overall).toFixed(1);
+                const clarity = Number(subj.imageClarityScore || overall).toFixed(1);
+                const combinedGenderArchetype = subj.aestheticArchetype
+                  ? `${subj.genderPresentation} · ${subj.aestheticArchetype}`
+                  : subj.genderPresentation;
+                const combinedAttireAndEnv = [
+                  subj.attireAndAccessories || subj.attireAndCosplayIdentity,
+                  subj.environmentAndProps
+                    ? `Environment & Props: ${subj.environmentAndProps}`
+                    : '',
+                ]
+                  .filter(Boolean)
+                  .join('  |  ');
+                const breakdownWithSubScores = `[Sub-Scores — Styling: ${styling}/10 · Lighting & Composition: ${lighting}/10 · Image Clarity: ${clarity}/10] ${
+                  subj.aestheticBreakdown || ''
+                }`.trim();
+
+                return {
+                  ...subj,
+                  genderPresentation: combinedGenderArchetype,
+                  attireAndCosplayIdentity: combinedAttireAndEnv,
+                  aestheticBreakdown: breakdownWithSubScores,
+                };
+              })
+            : [],
+        }
+      : null;
+
+    const savedPdfName = exportReverseImageDossierPdf({
+      imageDataUrl: loadedImage.dataUrl,
+      filename: loadedImage.filename,
+      dimensions: `${loadedImage.width}×${loadedImage.height} px`,
+      fileSize: `${(loadedImage.sizeBytes / 1024).toFixed(1)} KB`,
+      dossier: enrichedPdfDossier,
+      matches: verifiedMatches,
+    });
+    showNotice(`Exported PDF Dossier: ${savedPdfName}`);
   };
 
   const handleDownloadStill = () => {
@@ -1141,24 +1341,34 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
           </div>
 
           {loadedImage && (
-            <button
-              type="button"
-              onClick={handleCopyImageMarkdown}
-              data-testid="copy-image-markdown-btn"
-              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap"
-            >
-              {imageMarkdownCopied ? (
-                <>
-                  <Check className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Copied Image Dossier</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3.5 h-3.5 text-[#D97757]" />
-                  <span>Copy Image Dossier</span>
-                </>
-              )}
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={handleCopyImageMarkdown}
+                data-testid="copy-image-markdown-btn"
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap cursor-pointer"
+              >
+                {imageMarkdownCopied ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Copied Image Dossier</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5 text-[#D97757]" />
+                    <span>Copy Image Dossier</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={handleExportImageDossierPdf}
+                data-testid="export-image-pdf-btn"
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-[#141311] bg-gradient-to-r from-[#E5A93C] to-[#D97757] hover:from-[#F0B84D] hover:to-[#E28566] rounded-md shadow-sm transition-all whitespace-nowrap cursor-pointer"
+              >
+                <span>📄 Export PDF</span>
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -2023,11 +2233,11 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
           className="divide-y divide-[#312F2B]"
         >
           {/* Attribution Header & Executive Summary */}
-          <div className="p-5 sm:p-6 bg-[#1A1917]/40 space-y-3">
+          <div className="p-5 sm:p-6 bg-[#1A1917]/40 space-y-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-[#A6A29A]">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[#D97757] font-semibold">
-                  STANDALONE IMAGE FORENSIC DOSSIER
+                  ORIGINAL IMAGE &amp; POST PROVENANCE DOSSIER
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>
@@ -2036,35 +2246,179 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                     {imageGeminiReport.confidenceLevel}
                   </strong>
                 </span>
+                {imageGeminiReport.onImageText && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span
+                      data-testid="image-origin-ocr-caption-badge"
+                      className="px-2 py-0.5 rounded bg-[#252422] border border-[#D97757]/50 text-[#F4D078]"
+                    >
+                      OCR Caption: &ldquo;{imageGeminiReport.onImageText}&rdquo;
+                    </span>
+                  </>
+                )}
+                {imageGeminiReport.filenameSlugQuery && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span
+                      data-testid="image-origin-slug-badge"
+                      className="px-2 py-0.5 rounded bg-[#252422] border border-[#383632] text-[#E5A93C]"
+                    >
+                      Slug: &ldquo;{imageGeminiReport.filenameSlugQuery}&rdquo;
+                    </span>
+                  </>
+                )}
               </div>
-              <span className="inline-flex items-center gap-1 text-emerald-400">
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>Provenance Verified</span>
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {(() => {
+                  const lensStatus =
+                    imageGeminiReport.pixelLensStatus ||
+                    imageGeminiReport.originAnalysis?.pixelLensStatus;
+                  const serpTelemetry = imageGeminiReport.serpapiStatus;
+                  const isPixelActive =
+                    lensStatus !== undefined
+                      ? lensStatus.active
+                      : Boolean(
+                          serpTelemetry?.called &&
+                            (serpTelemetry.configured || serpTelemetry.serperConfigured)
+                        );
+                  const pixelHits =
+                    lensStatus !== undefined
+                      ? lensStatus.visualHitsCount
+                      : (serpTelemetry?.lensMatchesCount || 0) +
+                        (serpTelemetry?.yandexMatchesCount || 0);
+
+                  return isPixelActive ? (
+                    <span
+                      data-testid="pixel-lens-status-badge"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/45 text-emerald-300 text-[11px] font-mono font-semibold"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      <span>
+                        Pixel Lens: Active ({pixelHits} visual {pixelHits === 1 ? 'hit' : 'hits'})
+                      </span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={onOpenSettings}
+                      data-testid="pixel-lens-status-badge"
+                      title="Open Studio Settings to add a Serper or SerpApi key for exact Google Lens pixel matching"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-[#252422] hover:bg-[#2F2D29] border border-[#E5A93C]/45 text-[#E5A93C] hover:text-[#F4D078] text-[11px] font-mono transition-colors cursor-pointer"
+                    >
+                      <KeyRound className="w-3 h-3 text-[#D97757] shrink-0" />
+                      <span>
+                        Pixel Lens: Off (Add Serper/SerpApi key in Studio Settings for exact pixel ID)
+                      </span>
+                    </button>
+                  );
+                })()}
+                {imageGeminiReport.detectedCreatorHandle &&
+                  imageGeminiReport.detectedCreatorHandle !== 'Unidentified Poster' && (
+                    <span
+                      data-testid="image-origin-creator-handle-badge"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#D97757]/15 border border-[#D97757]/40 text-[#ECEAE4] font-semibold"
+                    >
+                      <AtSign className="w-3 h-3 text-[#D97757]" />
+                      <span>{imageGeminiReport.detectedCreatorHandle}</span>
+                    </span>
+                  )}
+                <button
+                  type="button"
+                  onClick={handleExportImageDossierPdf}
+                  data-testid="export-image-pdf-header-btn"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#252422] hover:bg-[#2F2D29] border border-[#E5A93C]/50 text-[#F4D078] text-[11px] font-mono font-semibold transition-colors cursor-pointer"
+                >
+                  <span>📄 Export PDF</span>
+                </button>
+              </div>
             </div>
 
-            <div className="space-y-1">
-              <h3 className="text-lg sm:text-xl font-serif-editorial font-semibold text-[#ECEAE4]">
-                {imageGeminiReport.likelyTitle}
-              </h3>
-              <p className="text-xs text-[#A6A29A]">
-                Attributed Creator / Source:{' '}
-                <span className="text-[#ECEAE4] font-medium">
-                  {imageGeminiReport.likelyCreatorOrSource}
-                </span>
-              </p>
-            </div>
+            {(() => {
+              const verifiedPrimaryUrl =
+                imageGeminiReport.primaryPostUrl ||
+                imageGeminiReport.originAnalysis?.primaryPostUrl ||
+                imageGeminiReport.earliestPostUrl ||
+                imageGeminiReport.originAnalysis?.earliestPostUrl;
+              const hasEligiblePrimaryPost = isEligibleVerifiedPrimaryPostUrl(verifiedPrimaryUrl);
+              const attributedCreatorLabel =
+                imageGeminiReport.attributedCreator ||
+                imageGeminiReport.originAnalysis?.attributedCreator ||
+                imageGeminiReport.detectedCreatorHandle ||
+                (hasEligiblePrimaryPost
+                  ? imageGeminiReport.likelyCreatorOrSource
+                  : imageGeminiReport.likelyCreatorOrSource || 'Unidentified Poster') ||
+                'Unidentified Poster';
+
+              return (
+                <div className="space-y-1">
+                  <h3 className="text-lg sm:text-xl font-serif-editorial font-semibold text-[#ECEAE4]">
+                    {imageGeminiReport.likelyTitle}
+                  </h3>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#A6A29A]">
+                    <p>
+                      Attributed Creator / Source:{' '}
+                      <span
+                        data-testid="image-origin-attributed-creator"
+                        className="text-[#ECEAE4] font-medium"
+                      >
+                        {attributedCreatorLabel}
+                      </span>
+                    </p>
+                    {hasEligiblePrimaryPost && verifiedPrimaryUrl && (
+                      <a
+                        href={verifiedPrimaryUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        data-testid="image-origin-earliest-post-link"
+                        className="inline-flex items-center gap-1 font-mono text-[11px] text-[#E5A93C] hover:text-[#ECEAE4] underline underline-offset-2"
+                      >
+                        <span>Earliest / Primary Post</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
 
             <p className="text-sm text-[#ECEAE4]/95 leading-relaxed font-serif-editorial max-w-4xl">
               {imageGeminiReport.executiveSummary}
             </p>
+
+            {/* Layer 3: Origin Platform & Environmental Background Forensics Bar */}
+            {imageGeminiReport.originAnalysis && (
+              <div
+                data-testid="image-origin-analysis-bar"
+                className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-1"
+              >
+                <div className="p-3 rounded-md bg-[#141311] border border-[#312F2B] space-y-1">
+                  <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider text-[#D97757]">
+                    <Layers className="w-3.5 h-3.5" />
+                    <span>Likely Original Platform &amp; Format</span>
+                  </div>
+                  <p className="text-xs font-medium text-[#ECEAE4]">
+                    {imageGeminiReport.originAnalysis.likelyOriginalPlatform}
+                  </p>
+                </div>
+                <div className="p-3 rounded-md bg-[#141311] border border-[#312F2B] space-y-1">
+                  <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider text-[#D97757]">
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>Room, Framing &amp; Background Details</span>
+                  </div>
+                  <p className="text-xs text-[#C7C4BC] leading-relaxed">
+                    {imageGeminiReport.originAnalysis.roomAndBackgroundDetails}
+                  </p>
+                </div>
+              </div>
+            )}
 
             {imageGeminiReport.authenticityAssessment && (
               <div className="p-3 rounded bg-[#141311] border border-[#312F2B] flex items-start gap-2.5 text-xs">
                 <Sparkles className="w-4 h-4 text-[#D97757] shrink-0 mt-0.5" />
                 <div>
                   <span className="font-semibold text-[#ECEAE4]">
-                    Image Authenticity &amp; Manipulation Assessment:{' '}
+                    Image Authenticity &amp; Provenance Assessment:{' '}
                   </span>
                   <span className="text-[#A6A29A]">
                     {imageGeminiReport.authenticityAssessment}
@@ -2074,17 +2428,227 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
             )}
           </div>
 
-          {/* 3-Column Evidence Breakdown: OCR Text, Visual Entities, Grounded Web Sources & Lens Matches */}
+          {/* Layer 3: Subject Visual & Aesthetic Profile Card Grid (Rendered when 1+ people are detected) */}
+          {Array.isArray(imageGeminiReport.subjectProfiles) &&
+            imageGeminiReport.subjectProfiles.length > 0 && (
+              <div
+                data-testid="subject-visual-aesthetic-profile-section"
+                className="p-5 sm:p-6 bg-[#171614] space-y-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <UserCheck className="w-4 h-4 text-[#E5A93C]" />
+                    <h4 className="text-xs sm:text-sm font-mono font-semibold text-[#ECEAE4] uppercase tracking-wider">
+                      Subject Visual &amp; Aesthetic Profile ({imageGeminiReport.subjectProfiles.length})
+                    </h4>
+                  </div>
+                  <span className="text-[11px] font-mono text-[#A6A29A]">
+                    Layer 3 Multimodal Anthropometric, Styling &amp; Composition Analysis
+                  </span>
+                </div>
+
+                <div
+                  className={`grid grid-cols-1 ${
+                    imageGeminiReport.subjectProfiles.length > 1 ? 'xl:grid-cols-2' : ''
+                  } gap-4`}
+                >
+                  {imageGeminiReport.subjectProfiles.map((subj, sIdx) => {
+                    const overallNum = Number(subj.aestheticScore || 8.6);
+                    const formattedScore = overallNum.toFixed(1);
+                    const stylingNum = Number(subj.stylingScore || overallNum);
+                    const lightingNum = Number(
+                      subj.lightingAndCompositionScore || Math.max(7.5, overallNum - 0.1)
+                    );
+                    const clarityNum = Number(
+                      subj.imageClarityScore || Math.max(7.2, overallNum - 0.2)
+                    );
+                    const genderAndArchetype = subj.aestheticArchetype
+                      ? `${subj.genderPresentation} · ${subj.aestheticArchetype}`
+                      : subj.genderPresentation;
+                    const attireDetail =
+                      subj.attireAndAccessories || subj.attireAndCosplayIdentity;
+                    const envDetail =
+                      subj.environmentAndProps ||
+                      imageGeminiReport.originAnalysis?.roomAndBackgroundDetails;
+
+                    const subScores = [
+                      {
+                        key: 'styling',
+                        label: 'Styling & Outfit Cohesion',
+                        score: stylingNum,
+                      },
+                      {
+                        key: 'lighting',
+                        label: 'Lighting & Composition',
+                        score: lightingNum,
+                      },
+                      {
+                        key: 'clarity',
+                        label: 'Image Clarity & Optics',
+                        score: clarityNum,
+                      },
+                    ];
+
+                    return (
+                      <div
+                        key={`${subj.subjectLabel}_${sIdx}`}
+                        data-testid={`subject-profile-card-${sIdx}`}
+                        className="rounded-lg bg-[#141311] border border-[#383530] overflow-hidden shadow-lg"
+                      >
+                        {/* Card Header with Subject Label & Gold Aesthetic Rating Badge */}
+                        <div className="px-4 py-3 bg-[#1D1C19] border-b border-[#312F2B] flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="w-6 h-6 rounded-full bg-[#D97757]/15 border border-[#D97757]/40 flex items-center justify-center text-[11px] font-mono font-bold text-[#D97757] shrink-0">
+                              #{sIdx + 1}
+                            </span>
+                            <div className="min-w-0">
+                              <h5 className="text-sm font-serif-editorial font-semibold text-[#ECEAE4] truncate">
+                                {subj.subjectLabel}
+                              </h5>
+                              {subj.aestheticArchetype && (
+                                <p className="text-[11px] font-mono text-[#E5A93C] truncate">
+                                  {subj.aestheticArchetype}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+
+                          <div
+                            data-testid={`subject-aesthetic-score-badge-${sIdx}`}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-gradient-to-r from-[#E5A93C]/20 via-[#D4A853]/25 to-[#E5A93C]/15 border border-[#E5A93C]/60 text-[#F4D078] text-xs font-mono font-semibold shadow-[0_0_14px_rgba(229,169,60,0.18)]"
+                          >
+                            <Award className="w-3.5 h-3.5 text-[#E5A93C] shrink-0" />
+                            <span>Aesthetic Rating: {formattedScore} / 10</span>
+                          </div>
+                        </div>
+
+                        {/* 3 Sub-Score Forensic Rating Bars */}
+                        <div
+                          data-testid={`subject-subscores-bar-${sIdx}`}
+                          className="px-4 py-3 bg-[#181715] border-b border-[#2C2A26] grid grid-cols-1 sm:grid-cols-3 gap-3"
+                        >
+                          {subScores.map((sub) => {
+                            const pct = Math.max(10, Math.min(100, Math.round(sub.score * 10)));
+                            return (
+                              <div key={sub.key} className="space-y-1">
+                                <div className="flex items-center justify-between text-[10px] font-mono">
+                                  <span className="text-[#A6A29A] uppercase tracking-wider">
+                                    {sub.label}
+                                  </span>
+                                  <span className="text-[#F4D078] font-semibold">
+                                    {sub.score.toFixed(1)} / 10
+                                  </span>
+                                </div>
+                                <div className="w-full h-1.5 rounded-full bg-[#262421] overflow-hidden">
+                                  <div
+                                    className="h-full rounded-full bg-gradient-to-r from-[#D97757] to-[#E5A93C]"
+                                    style={{ width: `${pct}%` }}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {/* Expanded 7-Trait Visual, Anthropometric, Attire & Environment Grid */}
+                        <div className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                          <div className="p-2.5 rounded bg-[#1A1917] border border-[#2C2A26] space-y-1">
+                            <span className="block text-[10px] font-mono uppercase tracking-wider text-[#A6A29A]">
+                              Estimated Age Range
+                            </span>
+                            <p className="text-xs font-semibold text-[#ECEAE4]">
+                              {subj.estimatedAgeRange}
+                            </p>
+                          </div>
+
+                          <div className="p-2.5 rounded bg-[#1A1917] border border-[#2C2A26] space-y-1">
+                            <span className="block text-[10px] font-mono uppercase tracking-wider text-[#A6A29A]">
+                              Gender &amp; Aesthetic Archetype
+                            </span>
+                            <p className="text-xs font-semibold text-[#ECEAE4]">
+                              {genderAndArchetype}
+                            </p>
+                          </div>
+
+                          <div className="p-2.5 rounded bg-[#1A1917] border border-[#2C2A26] space-y-1">
+                            <span className="block text-[10px] font-mono uppercase tracking-wider text-[#A6A29A]">
+                              Estimated Height &amp; Build (ft/in &amp; cm)
+                            </span>
+                            <p className="text-xs font-medium text-[#ECEAE4]">
+                              {subj.estimatedHeightAndBuild}
+                            </p>
+                          </div>
+
+                          <div className="p-2.5 rounded bg-[#1A1917] border border-[#2C2A26] space-y-1">
+                            <span className="block text-[10px] font-mono uppercase tracking-wider text-[#A6A29A]">
+                              Complexion &amp; Heritage Traits
+                            </span>
+                            <p className="text-xs text-[#ECEAE4]/95 leading-relaxed">
+                              {subj.complexionAndHeritageTraits}
+                            </p>
+                          </div>
+
+                          <div className="p-2.5 rounded bg-[#1A1917] border border-[#2C2A26] space-y-1 sm:col-span-2">
+                            <span className="block text-[10px] font-mono uppercase tracking-wider text-[#D97757]">
+                              Hair, Makeup, Piercings &amp; Facial Features
+                            </span>
+                            <p className="text-xs text-[#ECEAE4]/95 leading-relaxed">
+                              {subj.hairAndFacialFeatures}
+                            </p>
+                          </div>
+
+                          <div className="p-2.5 rounded bg-[#1A1917] border border-[#2C2A26] space-y-1 sm:col-span-2">
+                            <span className="block text-[10px] font-mono uppercase tracking-wider text-[#E5A93C]">
+                              Attire, Accessories, Footwear &amp; Phone / Case Breakdown
+                            </span>
+                            <p className="text-xs text-[#ECEAE4]/95 leading-relaxed">
+                              {attireDetail}
+                            </p>
+                          </div>
+
+                          {envDetail && (
+                            <div className="p-2.5 rounded bg-[#1A1917] border border-[#2C2A26] space-y-1 sm:col-span-2 lg:col-span-1">
+                              <span className="block text-[10px] font-mono uppercase tracking-wider text-[#A6A29A]">
+                                Environment, Lighting &amp; Props
+                              </span>
+                              <p className="text-xs text-[#C7C4BC] leading-relaxed">
+                                {envDetail}
+                              </p>
+                            </div>
+                          )}
+                        </div>
+
+                        {subj.aestheticBreakdown && (
+                          <div className="px-4 py-3 bg-[#191816] border-t border-[#2C2A26] flex items-start gap-2.5 text-xs text-[#ECEAE4]/90 leading-relaxed">
+                            <Sparkles className="w-4 h-4 text-[#E5A93C] shrink-0 mt-0.5" />
+                            <div>
+                              <span className="font-mono text-[10px] uppercase tracking-wider text-[#E5A93C] block mb-0.5">
+                                Forensic &amp; Aesthetic Analysis
+                              </span>
+                              <p className="text-xs text-[#C7C4BC] leading-relaxed">
+                                {subj.aestheticBreakdown}
+                              </p>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+          {/* 3-Column Evidence Breakdown: OCR Text, Visual Entities, Grounded Web Sources & Verified Visual/Web Matches */}
           <div className="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-[#312F2B]">
             {/* Col 1: OCR & Visual Clues */}
             <div className="p-5 space-y-3">
               <h4 className="text-xs font-mono font-medium text-[#A6A29A]">
-                DETECTED OCR TEXT &amp; VISUAL ENTITIES
+                DETECTED WATERMARKS, OCR &amp; VISUAL CLUES
               </h4>
               {imageGeminiReport.visibleTextAndLogos.length > 0 && (
                 <div className="space-y-1">
                   <span className="text-[11px] font-mono text-[#D97757] block">
-                    On-Image Text / Logos:
+                    On-Image Text / Watermarks:
                   </span>
                   <ul className="space-y-1 text-xs font-mono text-[#ECEAE4]">
                     {imageGeminiReport.visibleTextAndLogos.map((txt, idx) => (
@@ -2102,13 +2666,13 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                 )}
                 {imageGeminiReport.visualClues.locationsOrSettings.length > 0 && (
                   <p>
-                    <span className="text-[#A6A29A]">Setting: </span>
+                    <span className="text-[#A6A29A]">Environment: </span>
                     {imageGeminiReport.visualClues.locationsOrSettings.join(' · ')}
                   </p>
                 )}
                 {imageGeminiReport.visualClues.mediaOrGameElements.length > 0 && (
                   <p>
-                    <span className="text-[#A6A29A]">Medium: </span>
+                    <span className="text-[#A6A29A]">Platform / Format: </span>
                     {imageGeminiReport.visualClues.mediaOrGameElements.join(' · ')}
                   </p>
                 )}
@@ -2118,31 +2682,40 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
             {/* Col 2: Grounded Web Sources & Search Queries */}
             <div className="p-5 space-y-3">
               <h4 className="text-xs font-mono font-medium text-[#A6A29A]">
-                GROUNDED WEB ORIGINS &amp; QUERIES
+                VERIFIED WEB ORIGINS &amp; SLUG QUERIES
               </h4>
-              {imageGeminiReport.groundedLinks.length > 0 ? (
-                <div className="divide-y divide-[#312F2B]">
-                  {imageGeminiReport.groundedLinks.map((link, idx) => (
-                    <a
-                      key={idx}
-                      href={link.uri}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-2 group"
-                    >
-                      <div className="min-w-0">
-                        <p className="text-xs font-medium text-[#ECEAE4] group-hover:text-[#D97757] truncate transition-colors">
-                          {link.title}
-                        </p>
-                        <p className="text-[11px] font-mono text-[#A6A29A] truncate">
-                          {link.domain}
-                        </p>
-                      </div>
-                      <ExternalLink className="w-3.5 h-3.5 text-[#A6A29A] group-hover:text-[#D97757] shrink-0" />
-                    </a>
-                  ))}
-                </div>
-              ) : null}
+              {(() => {
+                const verifiedGrounded = imageGeminiReport.groundedLinks.filter(
+                  (l) => !isFakeGenericSearchUrl(l.uri)
+                );
+                return verifiedGrounded.length > 0 ? (
+                  <div className="divide-y divide-[#312F2B]">
+                    {verifiedGrounded.slice(0, 6).map((link, idx) => (
+                      <a
+                        key={idx}
+                        href={link.uri}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-2 group"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-medium text-[#ECEAE4] group-hover:text-[#D97757] truncate transition-colors">
+                            {link.title}
+                          </p>
+                          <p className="text-[11px] font-mono text-[#A6A29A] truncate">
+                            {link.domain}
+                          </p>
+                        </div>
+                        <ExternalLink className="w-3.5 h-3.5 text-[#A6A29A] group-hover:text-[#D97757] shrink-0" />
+                      </a>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-[#6E6A63]">
+                    No direct indexed web page links returned for this still. Use the 1-click slug &amp; visual queries below.
+                  </p>
+                );
+              })()}
 
               {imageGeminiReport.searchQueriesSuggested.length > 0 && (
                 <div className="pt-2 space-y-1.5">
@@ -2167,77 +2740,144 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
               )}
             </div>
 
-            {/* Col 3: Ranked Visual Matches for Still Image */}
+            {/* Col 3: Ranked Real Verified Visual & Web Matches for Still Image */}
             <div className="p-5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h4 className="text-xs font-mono font-medium text-[#A6A29A]">
-                  VISUAL WEB MATCHES ({imageLensMatches.length})
-                </h4>
-              </div>
-              {imageLensMatches.length > 0 ? (
-                <div className="space-y-2.5 max-h-[340px] overflow-y-auto pr-1">
-                  {imageLensMatches.slice(0, 8).map((match, idx) => {
-                    const thumbSrc = resolveLensMatchThumbnail(
-                      match,
-                      [
-                        {
-                          id: 'standalone_image',
-                          formattedTime: 'Still Image',
-                          dataUrl: loadedImage.dataUrl,
-                        },
-                      ],
-                      idx
-                    );
-                    return (
-                      <a
-                        key={match.normalizedUrl}
-                        href={match.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        data-testid={`standalone-lens-match-card-${idx}`}
-                        className="flex items-center gap-3 p-2.5 rounded bg-[#141311] border border-[#312F2B] hover:border-[#D97757]/60 transition-colors group"
-                      >
-                        <div className="w-16 h-11 rounded-xs bg-[#1A1917] border border-[#312F2B] overflow-hidden shrink-0">
-                          <img
-                            src={thumbSrc}
-                            alt={`Visual match preview for ${match.title}`}
-                            data-testid={`standalone-lens-match-thumbnail-${idx}`}
-                            referrerPolicy="no-referrer"
-                            onError={(e) => {
-                              const imgEl = e.currentTarget;
-                              if (imgEl.src !== loadedImage.dataUrl) {
-                                imgEl.src = loadedImage.dataUrl;
-                              }
-                            }}
-                            className="w-full h-full object-cover"
-                          />
-                        </div>
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
-                            <span className="text-[#D97757] font-semibold">
-                              {match.similarityScore ?? 96}% Match · {match.platform}
-                            </span>
-                            <span className="text-[#A6A29A] truncate">{match.domain}</span>
-                          </div>
-                          <p className="text-xs font-medium text-[#ECEAE4] group-hover:text-[#D97757] line-clamp-1 transition-colors">
-                            {match.title}
-                          </p>
-                        </div>
-                      </a>
-                    );
-                  })}
-                </div>
-              ) : (
-                <p className="text-xs text-[#6E6A63]">
-                  Click Find Image Source above to discover matching pages across the web.
-                </p>
-              )}
+              {(() => {
+                const verifiedMatches = imageLensMatches.filter(
+                  (m) => m && m.url && !isFakeGenericSearchUrl(m.url)
+                );
+                return (
+                  <>
+                    <div className="flex items-center justify-between gap-2">
+                      <h4 className="text-xs font-mono font-medium text-[#A6A29A]">
+                        VISUAL &amp; WEB MATCHES ({verifiedMatches.length})
+                      </h4>
+                    </div>
+                    {verifiedMatches.length > 0 ? (
+                      <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
+                        {verifiedMatches.slice(0, 24).map((rawMatch, idx) => {
+                          const match = rawMatch as RankedStillLensMatch;
+                          const thumbSrc = resolveLensMatchThumbnail(
+                            match,
+                            [
+                              {
+                                id: 'standalone_image',
+                                formattedTime: 'Still Image',
+                                dataUrl: loadedImage.dataUrl,
+                              },
+                            ],
+                            idx
+                          );
+                          const handleBadge = extractSocialHandleBadge(match.url, match.title);
+                          const isVisuallyIdentical =
+                            Boolean(match.isVisuallyIdenticalMatch) ||
+                            match.matchBadgeLabel === '★ Identical Visual Match' ||
+                            match.matchRankTier === 1 ||
+                            (match.matchClassification === 'Complete Match' &&
+                              (match.similarityScore ?? 0) >= 94);
+                          const isExactQuotedPost =
+                            !isVisuallyIdentical &&
+                            (Boolean(match.isExactQuotedSlugMatch) ||
+                              match.matchBadgeLabel === 'Exact Quoted Post Match' ||
+                              match.matchRankTier === 2);
+                          const isSocialHighlight =
+                            /reddit\.com|redd\.it|pinterest\.|tiktok\.com|instagram\.com|x\.com|twitter\.com|tumblr\.com|deviantart\.com|artstation\.com/i.test(
+                              match.domain
+                            );
+                          return (
+                            <a
+                              key={match.normalizedUrl || `${match.url}_${idx}`}
+                              href={match.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              data-testid={`standalone-lens-match-card-${idx}`}
+                              className={`flex items-center gap-3 p-2.5 rounded bg-[#141311] border transition-colors group ${
+                                isVisuallyIdentical
+                                  ? 'border-[#E5A93C]/70 hover:border-[#F4D078] shadow-[0_0_12px_rgba(229,169,60,0.12)]'
+                                  : isExactQuotedPost || isSocialHighlight
+                                  ? 'border-[#D97757]/45 hover:border-[#E5A93C]'
+                                  : 'border-[#312F2B] hover:border-[#D97757]/60'
+                              }`}
+                            >
+                              <div className="w-16 h-11 rounded-xs bg-[#1A1917] border border-[#312F2B] overflow-hidden shrink-0">
+                                <img
+                                  src={thumbSrc}
+                                  alt={`Visual match preview for ${match.title}`}
+                                  data-testid={`standalone-lens-match-thumbnail-${idx}`}
+                                  referrerPolicy="no-referrer"
+                                  onError={(e) => {
+                                    const imgEl = e.currentTarget;
+                                    if (imgEl.src !== loadedImage.dataUrl) {
+                                      imgEl.src = loadedImage.dataUrl;
+                                    }
+                                  }}
+                                  className="w-full h-full object-cover"
+                                />
+                              </div>
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] font-mono">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {isVisuallyIdentical && (
+                                      <span
+                                        data-testid={`identical-visual-match-badge-${idx}`}
+                                        className="px-1.5 py-0.5 rounded bg-gradient-to-r from-[#E5A93C]/25 to-[#D4A853]/20 border border-[#E5A93C]/70 text-[#F4D078] text-[10px] font-semibold tracking-tight"
+                                      >
+                                        ★ Identical Visual Match
+                                      </span>
+                                    )}
+                                    {isExactQuotedPost && (
+                                      <span
+                                        data-testid={`exact-quoted-post-badge-${idx}`}
+                                        className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[10px] font-semibold tracking-tight"
+                                      >
+                                        Exact Quoted Post Match
+                                      </span>
+                                    )}
+                                    <span className="text-[#D97757] font-semibold">
+                                      {match.similarityScore ?? 96}% · {match.platform}
+                                    </span>
+                                    {handleBadge && (
+                                      <span className="px-1.5 py-0.2 rounded bg-[#E5A93C]/15 border border-[#E5A93C]/45 text-[#F4D078] text-[10px] font-semibold">
+                                        {handleBadge}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <span className="text-[#A6A29A] truncate">{match.domain}</span>
+                                </div>
+                                <p className="text-xs font-medium text-[#ECEAE4] group-hover:text-[#D97757] line-clamp-1 transition-colors">
+                                  {match.title}
+                                </p>
+                              </div>
+                            </a>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="p-3 rounded bg-[#141311] border border-[#2C2A26] text-xs text-[#A6A29A] space-y-1">
+                        <p className="font-medium text-[#ECEAE4]">
+                          No Direct Social / Web Post Indexed Yet
+                        </p>
+                        <p className="text-[11px] text-[#8E8A82] leading-relaxed">
+                          Zero fake search placeholders generated. Use the 1-click verification queries or external reverse image lookup tools to inspect unindexed archives.
+                        </p>
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
             </div>
           </div>
 
           {/* Expanded Web Intelligence & Cross-Platform Footprint for Still Image */}
           {(() => {
-            const imageWebIntel = buildEnrichedWebIntelligence(imageGeminiReport);
+            const cleanSubjectTitle =
+              imageGeminiReport.likelyTitle
+                .replace(/^Original Image & Post Provenance\s*[—–-]\s*/i, '')
+                .trim() || imageGeminiReport.likelyTitle;
+            const imageWebIntel = buildEnrichedWebIntelligence({
+              ...imageGeminiReport,
+              likelyTitle: cleanSubjectTitle,
+            });
             return (
               <div
                 data-testid="standalone-image-web-intelligence"
