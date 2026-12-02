@@ -1300,6 +1300,37 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
             </span>
           )}
 
+          {loadedImage && (
+            <>
+              <button
+                type="button"
+                onClick={handleCopyImageMarkdown}
+                data-testid="copy-image-markdown-btn"
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap cursor-pointer"
+              >
+                {imageMarkdownCopied ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Copied Image Dossier</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5 text-[#D97757]" />
+                    <span>Copy Image Dossier</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={handleExportImageDossierPdf}
+                data-testid="export-image-pdf-btn"
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-[#141311] bg-gradient-to-r from-[#E5A93C] to-[#D97757] hover:from-[#F0B84D] hover:to-[#E28566] rounded-md shadow-sm transition-all whitespace-nowrap cursor-pointer"
+              >
+                <span>📄 Export PDF</span>
+              </button>
+            </>
+          )}
+
           <div ref={imageDemosMenuRef} className="relative">
             <button
               type="button"
@@ -1339,37 +1370,6 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
               </div>
             )}
           </div>
-
-          {loadedImage && (
-            <>
-              <button
-                type="button"
-                onClick={handleCopyImageMarkdown}
-                data-testid="copy-image-markdown-btn"
-                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap cursor-pointer"
-              >
-                {imageMarkdownCopied ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>Copied Image Dossier</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5 text-[#D97757]" />
-                    <span>Copy Image Dossier</span>
-                  </>
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={handleExportImageDossierPdf}
-                data-testid="export-image-pdf-btn"
-                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-[#141311] bg-gradient-to-r from-[#E5A93C] to-[#D97757] hover:from-[#F0B84D] hover:to-[#E28566] rounded-md shadow-sm transition-all whitespace-nowrap cursor-pointer"
-              >
-                <span>📄 Export PDF</span>
-              </button>
-            </>
-          )}
         </div>
       </div>
 
