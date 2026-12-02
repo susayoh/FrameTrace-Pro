@@ -1,7 +1,7 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
@@ -26,18 +26,24 @@
       "dist-server/**/*",
       "electron/**/*",
       "package.json",
-      "node_modules/**/*"
+      "!node_modules/**/*"
     ],
     "asarUnpack": [
       "dist-server/**/*",
-      "dist/**/*",
-      "node_modules/**/*"
+      "dist/**/*"
     ],
     "win": {
+      "icon": "electron/icon.ico",
       "target": [
         "nsis",
         "portable"
       ]
+    },
+    "nsis": {
+      "installerIcon": "electron/icon.ico",
+      "uninstallerIcon": "electron/icon.ico",
+      "oneClick": true,
+      "perMachine": false
     }
   },
   "dependencies": {

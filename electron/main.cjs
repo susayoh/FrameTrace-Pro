@@ -345,6 +345,7 @@ function attachSecondaryWindowGuards(win) {
           minWidth: 800,
           minHeight: 600,
           backgroundColor: '#0B0C0E',
+          icon: path.join(__dirname, 'icon.png'),
           autoHideMenuBar: true,
           webPreferences: {
             contextIsolation: true,
@@ -381,6 +382,7 @@ function createMainWindow(initialUrl = SPLASH_DATA_URL) {
     minHeight: 680,
     title: 'FrameTrace Pro',
     backgroundColor: '#0B0C0E',
+    icon: path.join(__dirname, 'icon.png'),
     autoHideMenuBar: true,
     show: true,
     webPreferences: {
