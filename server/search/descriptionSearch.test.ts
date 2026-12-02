@@ -33,6 +33,21 @@ import {
   getTargetPlatformsSummaryForCategory,
   UNFILTERED_PENALIZED_SPORTS_AND_NEWS_DOMAINS,
 } from './intentRouter';
+import {
+  filterVisualMatchesForSafeMode,
+  FRAMETRACE_GENERIC_ERROR_MESSAGE,
+  FRAMETRACE_RATE_LIMIT_MESSAGE,
+  FRAMETRACE_UNAVAILABLE_MESSAGE,
+  runQaFusionPipeline,
+  sanitizeServerErrorMessage,
+} from './qaEngine';
+import {
+  fetchDirectDuckDuckGoWeb,
+  fetchDirectRedditSearch,
+  fetchYouTubeDataApiVideos,
+} from './freeProviders';
+import { querySerpApiVisualEnginesForSingleFrame } from './serpApiEngine';
+import { serperWebSearch, serperVideoSearch } from './serperProvider';
 
 test('formatOutgoingQueryForEngine sanitizes queries and handles encyclopedia exclusion strictly in post-processing', () => {
   const gvQuery = formatOutgoingQueryForEngine({
@@ -263,9 +278,24 @@ test('detectSearchIntentProfile and scoreAndFilterDescriptionResults gear adult 
   assert.equal(isAdultVideoOrPerformerDomain('https://www.iafd.com/person.rme/id=test'), true);
   assert.equal(isAdultVideoOrPerformerDomain('https://www.boobpedia.com/boobs/Example'), true);
 
-  const intentProfile = detectSearchIntentProfile({
+  // With Global Safe Mode ON (safeSearchOff: false), adult performer terms MUST NOT auto-disable SafeSearch or emit adult site queries
+  const safeModeOnProfile = detectSearchIntentProfile({
     description: 'adult actress with blonde hair in a Vixen poolside scene',
     safeSearchOff: false,
+  });
+  assert.equal(safeModeOnProfile.autoSafeSearchOff, false);
+  assert.equal(safeModeOnProfile.effectiveSafeSearchOff, false);
+  assert.equal(
+    safeModeOnProfile.gearedQueries.some((q) =>
+      /pornhub|xvideos|xhamster|spankbang|iafd|freeones/i.test(q)
+    ),
+    false
+  );
+
+  // With Global Safe Mode OFF in Studio Settings (safeSearchOff: true), natural unfiltered routing activates
+  const intentProfile = detectSearchIntentProfile({
+    description: 'adult actress with blonde hair in a Vixen poolside scene',
+    safeSearchOff: true,
   });
 
   assert.equal(intentProfile.intent, 'adult_performer_or_video');
@@ -1053,6 +1083,155 @@ test('formatFriendlyDomainLabel formats domains into user-friendly platform name
   );
   assert.equal(serperBadge.shortLabel, 'Serper');
   assert.ok(serperBadge.badgeClassName.includes('#5B8DEF'));
+});
+
+test('Global Safe Mode strictly enforces SafeSearch params, qaEngine NSFW blocking, visual match filtering, and clean error copy', async () => {
+  // 1. qaEngine strict Safe Mode ON vs OFF
+  const mixedResults = [
+    {
+      title: 'Documentary Scene Breakdown',
+      url: 'https://www.youtube.com/watch?v=safe_doc_123',
+      domain: 'youtube.com',
+      snippet: 'Behind the scenes documentary analysis.',
+      engine: 'youtube_api',
+    },
+    {
+      title: 'Explicit Adult Scene Video',
+      url: 'https://www.pornhub.com/view_video.php?viewkey=ph999',
+      domain: 'pornhub.com',
+      snippet: 'Adult scene upload.',
+      engine: 'google',
+    },
+    {
+      title: 'XVideos Clip',
+      url: 'https://www.xvideos.com/video888/clip',
+      domain: 'xvideos.com',
+      snippet: 'Explicit NSFW clip.',
+      engine: 'google_videos',
+    },
+  ];
+
+  // Even if query has adult keywords, Global Safe Mode ON (safeSearchOff: false) MUST block explicit domains
+  const safeQa = runQaFusionPipeline(mixedResults, {
+    query: 'nsfw adult actress clip',
+    category: 'auto',
+    safeSearchOff: false,
+  });
+  assert.equal(safeQa.items.length, 1);
+  assert.equal(safeQa.items[0].displayDomain, 'youtube.com');
+
+  // When Global Safe Mode is turned OFF (safeSearchOff: true), unfiltered results are allowed
+  const unfilteredQa = runQaFusionPipeline(mixedResults, {
+    query: 'nsfw adult actress clip',
+    category: 'auto',
+    safeSearchOff: true,
+  });
+  assert.equal(unfilteredQa.items.length, 3);
+
+  // 2. Visual match safe mode filtering
+  const rawVisuals = [
+    {
+      title: 'Film Reference Still',
+      link: 'https://www.imdb.com/title/tt0816692/',
+      source: 'IMDb',
+    },
+    {
+      title: 'Explicit Match',
+      link: 'https://www.spankbang.com/abc/video/sample',
+      source: 'SpankBang',
+    },
+  ];
+  assert.equal(filterVisualMatchesForSafeMode(rawVisuals, false).length, 1);
+  assert.equal(filterVisualMatchesForSafeMode(rawVisuals, true).length, 2);
+
+  // 3. Provider SafeSearch parameters (DDG kp=1/-2, Reddit include_over_18=off/on, YouTube moderate/none, SerpApi/Serper safe=active/off)
+  const capturedUrls: string[] = [];
+  const capturedBodies: Array<{ url: string; body: any }> = [];
+  const mockProviderFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const urlStr = typeof input === 'string' ? input : input.toString();
+    capturedUrls.push(urlStr);
+    if (init?.body && typeof init.body === 'string') {
+      try {
+        capturedBodies.push({ url: urlStr, body: JSON.parse(init.body) });
+      } catch {
+        // ignore non-json
+      }
+    }
+    if (urlStr.includes('reddit.com')) {
+      return new Response(JSON.stringify({ data: { children: [] } }), { status: 200 });
+    }
+    if (urlStr.includes('googleapis.com/youtube')) {
+      return new Response(JSON.stringify({ items: [] }), { status: 200 });
+    }
+    if (urlStr.includes('serpapi.com/search.json')) {
+      return new Response(
+        JSON.stringify({
+          visual_matches: [
+            { title: 'Safe Match', link: 'https://vimeo.com/123', source: 'Vimeo' },
+            { title: 'Explicit Match', link: 'https://www.xhamster.com/videos/1', source: 'xHamster' },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    if (urlStr.includes('serpapi.com/image')) {
+      return new Response(JSON.stringify({ image_id: 'img_safe_1' }), { status: 200 });
+    }
+    if (urlStr.includes('google.serper.dev')) {
+      return new Response(JSON.stringify({ organic: [], videos: [] }), { status: 200 });
+    }
+    return new Response('<html></html>', { status: 200 });
+  }) as typeof fetch;
+
+  await fetchDirectDuckDuckGoWeb('test clip', false, mockProviderFetch);
+  await fetchDirectDuckDuckGoWeb('test clip', true, mockProviderFetch);
+  await fetchDirectRedditSearch('test clip', false, mockProviderFetch);
+  await fetchDirectRedditSearch('test clip', true, mockProviderFetch);
+  await fetchYouTubeDataApiVideos('test clip safe', false, 'yt_key_test', mockProviderFetch);
+  await fetchYouTubeDataApiVideos('test clip unsafe', true, 'yt_key_test', mockProviderFetch);
+  await serperWebSearch('test clip', 10, { apiKey: 'serper_k', safeSearchOff: false, fetchImpl: mockProviderFetch });
+  await serperVideoSearch('test clip', 10, { apiKey: 'serper_k', safeSearchOff: true, fetchImpl: mockProviderFetch });
+
+  const visualSafeOutcome = await querySerpApiVisualEnginesForSingleFrame({
+    frame: {
+      id: 'f1',
+      timestamp: 0,
+      formattedTime: '00:00.0',
+      dataUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+    },
+    apiKey: 'serp_k',
+    providerMode: 'serpapi',
+    safeSearchOff: false,
+    fetchImpl: mockProviderFetch,
+  });
+
+  assert.ok(capturedUrls.some((u) => u.includes('html.duckduckgo.com') && u.includes('kp=1')));
+  assert.ok(capturedUrls.some((u) => u.includes('html.duckduckgo.com') && u.includes('kp=-2')));
+  assert.ok(capturedUrls.some((u) => u.includes('reddit.com') && u.includes('include_over_18=off')));
+  assert.ok(capturedUrls.some((u) => u.includes('reddit.com') && u.includes('include_over_18=on')));
+  assert.ok(capturedUrls.some((u) => u.includes('googleapis.com/youtube') && u.includes('safeSearch=moderate')));
+  assert.ok(capturedUrls.some((u) => u.includes('googleapis.com/youtube') && u.includes('safeSearch=none')));
+  assert.ok(capturedUrls.some((u) => u.includes('serpapi.com/search.json') && u.includes('safe=active')));
+  assert.equal(capturedBodies.find((b) => b.url.endsWith('/search'))?.body?.safe, 'active');
+  assert.equal(capturedBodies.find((b) => b.url.endsWith('/videos'))?.body?.safe, 'off');
+  assert.equal(visualSafeOutcome.lensMatches.length, 1);
+  assert.equal(visualSafeOutcome.lensMatches[0].link, 'https://vimeo.com/123');
+
+  // 4. Error message sanitization scrubs AI Studio / Secrets / billing / raw 429 RESOURCE_EXHAUSTED
+  assert.equal(
+    sanitizeServerErrorMessage(
+      'Gemini API rate limit reached (429 RESOURCE_EXHAUSTED). Select a billing-enabled API key in AI Studio Settings > Secrets panel.'
+    ),
+    FRAMETRACE_RATE_LIMIT_MESSAGE
+  );
+  assert.equal(
+    sanitizeServerErrorMessage('GEMINI_API_KEY is not configured in AI Studio Secrets panel.'),
+    FRAMETRACE_UNAVAILABLE_MESSAGE
+  );
+  assert.equal(
+    sanitizeServerErrorMessage('Unexpected upstream socket reset'),
+    FRAMETRACE_GENERIC_ERROR_MESSAGE
+  );
 });
 
 

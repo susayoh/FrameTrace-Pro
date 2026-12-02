@@ -148,10 +148,10 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
           {/* Filtered History List */}
           <div className="flex-1 overflow-y-auto divide-y divide-[#2A2824]">
             {history.length === 0 ? (
-              <div className="p-5 text-xs text-[#A6A29A] space-y-1">
+              <div data-testid="history-empty-state" className="p-5 text-xs text-[#A6A29A] space-y-1">
                 <p className="text-[#ECEAE4] font-medium">No Saved Traces</p>
                 <p className="leading-relaxed">
-                  Completed investigations are logged here automatically.
+                  No saved traces yet — run a search or upload a file.
                 </p>
               </div>
             ) : filteredHistory.length === 0 ? (

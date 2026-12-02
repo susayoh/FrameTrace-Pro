@@ -58,8 +58,40 @@ export interface QaFusionOptions {
   category?: SearchCategory | ResolvedSearchCategory | string;
   tab?: 'all' | 'images' | 'videos' | 'news' | string;
   isVideoSearch?: boolean;
+  safeSearchOff?: boolean;
   customBlockedDomains?: string[] | string;
   customBoostDomains?: CustomBoostDomainsMap | string[] | string;
+}
+
+export const FRAMETRACE_RATE_LIMIT_MESSAGE =
+  'FrameTrace Engine is temporarily busy. Please wait a moment and try again, or use the instant lookup tools below.';
+export const FRAMETRACE_UNAVAILABLE_MESSAGE =
+  'FrameTrace Deep Analysis is temporarily unavailable. Instant visual lookup tools remain ready below.';
+export const FRAMETRACE_GENERIC_ERROR_MESSAGE =
+  "FrameTrace Engine couldn't complete this scan right now. Please retry in a moment.";
+
+/**
+ * Sanitizes internal backend / provider error messages before sending them to the UI,
+ * stripping internal platform references, billing jargon, and raw 429 status strings.
+ */
+export function sanitizeServerErrorMessage(rawMessage?: string | null): string {
+  const msg = String(rawMessage || '').trim();
+  if (!msg) return FRAMETRACE_GENERIC_ERROR_MESSAGE;
+  if (
+    /429|RESOURCE_EXHAUSTED|GEMINI_QUOTA_EXCEEDED|rate[\s_-]*limit|too many requests|quota|temporarily busy/i.test(
+      msg
+    )
+  ) {
+    return FRAMETRACE_RATE_LIMIT_MESSAGE;
+  }
+  if (
+    /AI Studio|aistudio|Secrets\s*panel|Secrets\b|billing-enabled|GEMINI_API_KEY|SERPAPI_KEY|SERPER_API_KEY|MISSING_SERPAPI_KEY|PERMISSION_DENIED|API_KEY_INVALID|not configured|temporarily unavailable|\b401\b|\b403\b/i.test(
+      msg
+    )
+  ) {
+    return FRAMETRACE_UNAVAILABLE_MESSAGE;
+  }
+  return FRAMETRACE_GENERIC_ERROR_MESSAGE;
 }
 
 export interface QaTelemetrySummary {
@@ -174,10 +206,32 @@ const EXPLICIT_NSFW_ADULT_DOMAINS = [
   'tushy.com',
   'deeper.com',
   'slayed.com',
+  'adulttime.com',
+  'data18.com',
+  'teamskeet.com',
+  'mofos.com',
+  'evilangel.com',
+  'kink.com',
+  'javlibrary.com',
+  'javdb.com',
+  'r18.com',
+  'dmm.co.jp',
+  'playboy.com',
+  'penthouse.com',
+  'hustler.com',
+  'metart.com',
+  'twistys.com',
+  'babes.com',
+  'digitalplayground.com',
+  'wicked.com',
+  'girlsway.com',
+  'missav.com',
+  'missav.ws',
+  'jable.tv',
 ];
 
 const EXPLICIT_NSFW_HOST_SUBSTRING_RE =
-  /(?:porn|xxx|xvideos|xhamster|xnxx|hentai|maturetube|spankbang|eporner|redtube|youporn|sexvid|camgirl|chaturbate|stripchat|fapello|erome|rule34|nhentai|boobpedia)/i;
+  /(?:porn|xxx|xvideos|xhamster|xnxx|hentai|maturetube|spankbang|eporner|redtube|youporn|sexvid|camgirl|chaturbate|stripchat|fapello|erome|rule34|nhentai|boobpedia|babepedia|iafd|freeones|brazzers|missav|jable)/i;
 
 const EXPLICIT_NSFW_TITLE_OR_URL_SPAM_RE =
   /\b(?:porn|porno|pornhub|xxx|nsfw|hentai|xhamster|xvideos|xnxx|maturetube|spankbang|eporner|redtube|youporn|tube8|tnaflix|motherless|chaturbate|stripchat|camgirl|onlyfans|fansly|rule34|nhentai|fapello|erome|brazzers|bangbros|naughtyamerica|realitykings|nude\s+girls?|naked\s+girls?|sex\s+tape|sex\s+videos?|sex\s+scenes?|blowjob|handjob|cumshot|creampie|gangbang|milf\s+porn|teen\s+porn|lesbian\s+porn|anal\s+porn|hardcore\s+porn|erotic\s+video|uncensored\s+hentai|boobs|tits|pussy|cock|fuck|fucking|bdsm)\b/i;
@@ -211,12 +265,42 @@ export function isExplicitNsfwResultOnSfwSearch(
 
   const titleStr = String(item.title || '');
   const snippetStr = String(item.snippet || item.content || '');
-  const combinedText = `${titleStr} ${unwrappedUrl} ${snippetStr}`;
+  const sourceStr = String((item as Record<string, unknown>).source || '');
+  const combinedText = `${titleStr} ${unwrappedUrl} ${snippetStr} ${sourceStr}`;
   if (EXPLICIT_NSFW_TITLE_OR_URL_SPAM_RE.test(combinedText)) {
     return true;
   }
 
   return false;
+}
+
+/**
+ * Filters explicit adult/NSFW domains and keywords from Reverse Video / Reverse Image visual match arrays
+ * when Global Safe Mode is ON (`safeSearchOff !== true`).
+ */
+export function filterVisualMatchesForSafeMode<
+  T extends { url?: string; link?: string; uri?: string; title?: string; source?: string; domain?: string }
+>(matches: T[], safeSearchOff: boolean): T[] {
+  if (safeSearchOff || !Array.isArray(matches) || matches.length === 0) {
+    return Array.isArray(matches) ? matches : [];
+  }
+  return matches.filter((m) => {
+    const rawUrl = String(m?.url || m?.link || m?.uri || '').trim();
+    const unwrapped = unwrapSearchRedirectUrl(rawUrl) || rawUrl;
+    const domain =
+      String(m?.domain || '').trim() || extractCleanUrlHostname(unwrapped);
+    return !isExplicitNsfwResultOnSfwSearch(
+      {
+        title: m?.title,
+        snippet: m?.source,
+        link: unwrapped,
+        url: unwrapped,
+        source: m?.source,
+      },
+      unwrapped,
+      domain
+    );
+  });
 }
 
 const STOP_WORDS = new Set([
@@ -529,19 +613,19 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
   const isImageTab = tab === 'images';
   const isVideoMode = Boolean(opts.isVideoSearch || tab === 'videos');
 
+  const allowUnfiltered = opts.safeSearchOff === true;
   const requestedCat: SearchCategory = isValidSearchCategory(opts.category)
     ? opts.category
     : 'auto';
-  const resolvedCategory: ResolvedSearchCategory =
+  const rawResolvedCategory: ResolvedSearchCategory =
     requestedCat === 'auto'
       ? detectSearchIntentHeuristics(cleanQuery, 'auto').resolvedCategory
       : requestedCat;
+  const resolvedCategory: ResolvedSearchCategory =
+    !allowUnfiltered && rawResolvedCategory === 'unfiltered'
+      ? 'general'
+      : rawResolvedCategory;
   const profile = getSearchProfile(resolvedCategory);
-
-  const isUnfilteredOrExplicitAdultQuery =
-    opts.category === 'unfiltered' ||
-    resolvedCategory === 'unfiltered' ||
-    queryHasExplicitAdultIntent(cleanQuery);
 
   const customBlockedList = normalizeDomainList(opts.customBlockedDomains);
   const customBoostList = resolveCustomBoostDomainsForCategory(
@@ -549,7 +633,7 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
     opts.customBoostDomains
   );
 
-  // ── STAGE 1: Threat, Spam & Unrequested NSFW Shield ────────────────────────
+  // ── STAGE 1: Threat, Spam & Strict Global Safe Mode Shield ─────────────────
   let blockedCount = 0;
   const stage1Passed: T[] = [];
 
@@ -570,10 +654,10 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
       item.domain
     );
 
-    // Stop NSFW Leakage on SFW Searches: when category !== 'unfiltered' and query is SFW,
-    // automatically filter out explicit adult domains and obvious NSFW/XXX spam titles
+    // Strictly enforce Global Safe Mode: when safeSearchOff !== true,
+    // filter out explicit adult domains and NSFW/XXX keywords regardless of query phrasing.
     if (
-      !isUnfilteredOrExplicitAdultQuery &&
+      !allowUnfiltered &&
       isExplicitNsfwResultOnSfwSearch(item, unwrappedUrl, cleanDomain)
     ) {
       blockedCount++;

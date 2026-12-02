@@ -15,6 +15,10 @@ import {
 } from 'lucide-react';
 import { DescriptionSubjectCategory } from '../../types/frametrace';
 import {
+  sanitizeFrameTraceErrorMessage,
+  useGlobalSafeMode,
+} from '../../utils/safeModeStore';
+import {
   CATEGORY_OPTIONS,
   DescriptionProviderOption,
   DescriptionSearchEngineMode,
@@ -42,8 +46,6 @@ export interface SearchFilterToolbarProps {
   setVisualDetailsHint: (val: string) => void;
   engineMode: DescriptionSearchEngineMode;
   setEngineMode: (val: DescriptionSearchEngineMode) => void;
-  safeSearchOff: boolean;
-  onToggleSafeSearchOff: () => void;
   excludeEncyclopedia: boolean;
   setExcludeEncyclopedia: React.Dispatch<React.SetStateAction<boolean>>;
   smartQueryMode: boolean;
@@ -87,8 +89,6 @@ export const SearchFilterToolbar: React.FC<SearchFilterToolbarProps> = ({
   setVisualDetailsHint,
   engineMode,
   setEngineMode,
-  safeSearchOff,
-  onToggleSafeSearchOff,
   excludeEncyclopedia,
   setExcludeEncyclopedia,
   smartQueryMode,
@@ -118,6 +118,8 @@ export const SearchFilterToolbar: React.FC<SearchFilterToolbarProps> = ({
   onClearForm,
   onApplyExampleSubjectPreset,
 }) => {
+  const [globalSafeMode] = useGlobalSafeMode();
+
   const wordCount = description
     .trim()
     .split(/\s+/)
@@ -142,13 +144,15 @@ export const SearchFilterToolbar: React.FC<SearchFilterToolbarProps> = ({
     .join(' ');
   const livePreviewDetected = detectClientPreviewCategory(
     combinedPreviewText,
-    subjectCategory
+    subjectCategory,
+    !globalSafeMode
   );
   const activeDetectedCategory =
     intentCategory === 'auto'
       ? livePreviewDetected ||
         (serpapiStatus?.resolvedCategory &&
-        serpapiStatus.resolvedCategory !== 'general'
+        serpapiStatus.resolvedCategory !== 'general' &&
+        (serpapiStatus.resolvedCategory !== 'unfiltered' || !globalSafeMode)
           ? serpapiStatus.resolvedCategory
           : null)
       : null;
@@ -227,7 +231,7 @@ export const SearchFilterToolbar: React.FC<SearchFilterToolbarProps> = ({
               </span>
               {(serpapiStatus.error || serpapiStatus.searxngError) && serpapiStatus.totalResults === 0 && (
                 <span className="text-[#F2B8B8] font-semibold" data-testid="describe-status-error-text">
-                  · Notice: {serpapiStatus.error || serpapiStatus.searxngError}
+                  · Notice: {sanitizeFrameTraceErrorMessage(serpapiStatus.error || serpapiStatus.searxngError)}
                 </span>
               )}
             </div>
@@ -294,10 +298,10 @@ export const SearchFilterToolbar: React.FC<SearchFilterToolbarProps> = ({
               })}
             </div>
 
-            {/* Subtle Tip when Web alone is selected on Unfiltered */}
-            {engineMode === 'google' &&
-              (intentCategory === 'unfiltered' ||
-                serpapiStatus?.resolvedCategory === 'unfiltered' ||
+            {/* Subtle Tip when Web alone is selected with Global Safe Mode OFF */}
+            {!globalSafeMode &&
+              engineMode === 'google' &&
+              (serpapiStatus?.resolvedCategory === 'unfiltered' ||
                 livePreviewDetected === 'unfiltered') && (
                 <div
                   data-testid="describe-google-web-unfiltered-tip"
@@ -331,21 +335,6 @@ export const SearchFilterToolbar: React.FC<SearchFilterToolbarProps> = ({
                 >
                   <Filter className="w-3 h-3" />
                   <span>Hide Wikipedia/Bios: {excludeEncyclopedia ? 'ON' : 'OFF'}</span>
-                </button>
-
-                {/* SafeSearch Off Toggle */}
-                <button
-                  type="button"
-                  data-testid="describe-safesearch-off-toggle"
-                  onClick={onToggleSafeSearchOff}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-mono border transition-colors cursor-pointer ${
-                    safeSearchOff
-                      ? 'bg-[#D97757]/15 text-[#F4E3DC] border-[#D97757]/40'
-                      : 'bg-[#141311] text-[#8E8A82] border-[#2E2C29] hover:text-[#ECEAE4]'
-                  }`}
-                  title="Enables unfiltered search results across FrameTrace Engine"
-                >
-                  <span>SafeSearch Off: {safeSearchOff ? 'ON' : 'OFF'}</span>
                 </button>
 
                 {/* Smart Query Mode Toggle */}

@@ -45,6 +45,10 @@ import {
   WebMentionCategory,
 } from '../types/frametrace';
 import {
+  sanitizeFrameTraceErrorMessage,
+  useGlobalSafeMode,
+} from '../utils/safeModeStore';
+import {
   buildEnrichedWebIntelligence,
   buildShareableTraceUrl,
   classifyMatchVariant,
@@ -304,14 +308,9 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
   const [bgJobRunNonce, setBgJobRunNonce] = useState<number>(0);
   const [isExecutiveSummaryExpanded, setIsExecutiveSummaryExpanded] = useState<boolean>(false);
 
-  // SerpApi SafeSearch Off (safe=off) & Enable Yandex Visual Search (default false) toggles
-  const [safeSearchOff, setSafeSearchOff] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('frametrace_safesearch_off_v1') === 'true';
-    } catch {
-      return false;
-    }
-  });
+  // Global Safe Mode governs SafeSearch across all engines (default ON, configured only in Studio Settings)
+  const [globalSafeMode] = useGlobalSafeMode();
+  const safeSearchOff = !globalSafeMode;
   const [enableYandex, setEnableYandex] = useState<boolean>(() => {
     try {
       return localStorage.getItem('frametrace_enable_yandex_v1') === 'true';
@@ -405,14 +404,12 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
     if (typeof window === 'undefined') return;
     const handleConfigSync = () => {
       try {
-        const nextSafe = localStorage.getItem('frametrace_safesearch_off_v1') === 'true';
         const nextYandex = localStorage.getItem('frametrace_enable_yandex_v1') === 'true';
         const nextKey = (localStorage.getItem('frametrace_serpapi_key_v1') || '').trim();
         const nextSerperKey = (localStorage.getItem('frametrace_serper_key_v1') || '').trim();
         const rawProv = (localStorage.getItem('frametrace_search_provider_v1') || 'auto')
           .trim()
           .toLowerCase();
-        setSafeSearchOff(nextSafe);
         setEnableYandex(nextYandex);
         setClientSerpKeyPresent(nextKey.length > 0 || nextSerperKey.length > 0);
         if (rawProv === 'serper' || rawProv === 'serpapi' || rawProv === 'auto') {
@@ -429,18 +426,6 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
       window.removeEventListener('storage', handleConfigSync);
     };
   }, []);
-
-  const handleToggleSafeSearchOff = () => {
-    const nextVal = !safeSearchOff;
-    setSafeSearchOff(nextVal);
-    try {
-      localStorage.setItem('frametrace_safesearch_off_v1', nextVal ? 'true' : 'false');
-      window.dispatchEvent(new Event('frametrace-serp-config-updated'));
-    } catch {
-      // ignore storage errors
-    }
-    syncSerpApiConfigWithServer(nextVal, enableYandex);
-  };
 
   const handleToggleEnableYandex = () => {
     const nextVal = !enableYandex;
@@ -1344,24 +1329,6 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
 
               <button
                 type="button"
-                role="switch"
-                aria-checked={safeSearchOff}
-                data-testid="serpapi-safesearch-off-toggle"
-                onClick={handleToggleSafeSearchOff}
-                title="Enable unfiltered visual match results"
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-mono border transition-colors cursor-pointer ${
-                  safeSearchOff
-                    ? 'bg-[#D97757] border-[#F2A88D] text-[#141311] font-bold'
-                    : 'bg-[#1A1917] hover:bg-[#2C2A26] border-[#312F2B] text-[#ECEAE4]'
-                }`}
-              >
-                <span>
-                  SafeSearch Off: {safeSearchOff ? 'ON' : 'OFF'}
-                </span>
-              </button>
-
-              <button
-                type="button"
                 data-testid="serpapi-open-settings-btn"
                 onClick={onOpenSettings}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] text-xs font-mono text-[#ECEAE4] transition-colors cursor-pointer"
@@ -1840,7 +1807,9 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
             <p className="font-semibold text-rose-200">
               Video Search Notice
             </p>
-            <p className="text-rose-300/90 leading-relaxed">{geminiError}</p>
+            <p className="text-rose-300/90 leading-relaxed">
+              {sanitizeFrameTraceErrorMessage(geminiError)}
+            </p>
           </div>
         </div>
       )}
@@ -3112,7 +3081,9 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                   <p className="font-semibold text-[#ECEAE4]">
                     Visual Match Notice
                   </p>
-                  <p className="text-[#A6A29A] leading-relaxed">{lensError}</p>
+                  <p className="text-[#A6A29A] leading-relaxed">
+                    {sanitizeFrameTraceErrorMessage(lensError)}
+                  </p>
                 </div>
               </div>
             </div>

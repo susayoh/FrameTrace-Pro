@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { HistoryRetentionPolicy } from '../types/frametrace';
 import { LoadedVideoMetadata, formatVideoMetadataSummary } from '../utils/frameMath';
+import { useGlobalSafeMode } from '../utils/safeModeStore';
 
 interface SettingsDrawerProps {
   isOpen: boolean;
@@ -185,14 +186,9 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     }
   });
 
-  // Unfiltered / SafeSearch Off (safe=off) toggle
-  const [safeSearchOff, setSafeSearchOff] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('frametrace_safesearch_off_v1') === 'true';
-    } catch {
-      return false;
-    }
-  });
+  // Single Global Safe Mode (default ON, governs all 4 search tabs)
+  const [globalSafeMode, setGlobalSafeMode] = useGlobalSafeMode();
+  const safeSearchOff = !globalSafeMode;
 
   // Optional IMGBB_API_KEY for 10-minute auto-expiring public image hosting for Yandex & Serper Lens
   const [imgbbApiKey, setImgbbApiKey] = useState<string>(() => {
@@ -290,7 +286,6 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
         localStorage.setItem('frametrace_searxng_url_v1', cleanSearxng);
         localStorage.setItem('frametrace_search_provider_v1', opts.provider);
         localStorage.setItem('frametrace_enable_yandex_v1', opts.yandexEnabled ? 'true' : 'false');
-        localStorage.setItem('frametrace_safesearch_off_v1', opts.safeOff ? 'true' : 'false');
         localStorage.setItem('frametrace_imgbb_key_v1', opts.imgbbKey.trim());
         if (typeof opts.youtubeKey === 'string') {
           localStorage.setItem('frametrace_youtube_api_key_v1', opts.youtubeKey.trim());
@@ -386,7 +381,6 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
         setSearchProvider(savedProv);
       }
       setEnableYandex(localStorage.getItem('frametrace_enable_yandex_v1') === 'true');
-      setSafeSearchOff(localStorage.getItem('frametrace_safesearch_off_v1') === 'true');
       setImgbbApiKey(localStorage.getItem('frametrace_imgbb_key_v1') || '');
       setYoutubeApiKey(localStorage.getItem('frametrace_youtube_api_key_v1') || '');
     } catch {
@@ -538,16 +532,19 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     });
   };
 
-  const handleToggleSafeSearchOff = () => {
-    const next = !safeSearchOff;
-    setSafeSearchOff(next);
+  const handleToggleGlobalSafeMode = () => {
+    const nextSafeMode = !globalSafeMode;
+    setGlobalSafeMode(nextSafeMode);
+    if (nextSafeMode && activeDomainCategoryTab === 'unfiltered') {
+      setActiveDomainCategoryTab('anime');
+    }
     syncVisualSearchConfigToBackend({
       serpKey: draftKey,
       serperKey: serperApiKey,
       searxngInstanceUrl: searxngUrl,
       provider: searchProvider,
       yandexEnabled: enableYandex,
-      safeOff: next,
+      safeOff: !nextSafeMode,
       imgbbKey: imgbbApiKey,
     });
   };
@@ -649,29 +646,47 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 </div>
               </div>
 
-              {/* Unfiltered / SafeSearch Off Toggle */}
-              <div className="p-3.5 rounded-md bg-[#1A1917] border border-[#312F2B] flex items-center justify-between gap-3">
-                <div className="space-y-0.5">
-                  <span className="text-xs font-semibold text-[#ECEAE4] block">
-                    Unfiltered / SafeSearch Off
-                  </span>
+              {/* 🛡️ Global Safe Mode Master Toggle (Default ON) */}
+              <div
+                data-testid="settings-global-safe-mode-card"
+                className={`p-4 rounded-md border flex items-start justify-between gap-3 transition-colors ${
+                  globalSafeMode
+                    ? 'bg-emerald-950/20 border-emerald-500/35'
+                    : 'bg-amber-950/20 border-amber-500/40'
+                }`}
+              >
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-semibold text-[#ECEAE4]">
+                      🛡️ Global Safe Mode
+                    </span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold ${
+                        globalSafeMode
+                          ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                          : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                      }`}
+                    >
+                      {globalSafeMode ? 'ON (Default)' : 'OFF'}
+                    </span>
+                  </div>
                   <p className="text-[11px] text-[#A6A29A] leading-relaxed">
-                    Enables unfiltered search results across FrameTrace Visual and Video/Web queries.
+                    Automatically filters explicit/adult content across Reverse Video Search, Reverse Image Search, Search Engine, and FrameTrace Search. Turn off here to allow unfiltered results globally.
                   </p>
                 </div>
                 <button
                   type="button"
                   role="switch"
-                  aria-checked={safeSearchOff}
-                  data-testid="settings-drawer-safesearch-off-toggle"
-                  onClick={handleToggleSafeSearchOff}
+                  aria-checked={globalSafeMode}
+                  data-testid="settings-drawer-global-safe-mode-toggle"
+                  onClick={handleToggleGlobalSafeMode}
                   className={`px-3 py-1.5 rounded-md text-xs font-mono font-semibold border transition-colors cursor-pointer shrink-0 ${
-                    safeSearchOff
-                      ? 'bg-[#D97757] border-[#F2A88D] text-[#141311]'
-                      : 'bg-[#141311] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
+                    globalSafeMode
+                      ? 'bg-emerald-500 border-emerald-400 text-[#141311]'
+                      : 'bg-[#D97757] border-[#F2A88D] text-[#141311]'
                   }`}
                 >
-                  {safeSearchOff ? 'SafeSearch: OFF' : 'SafeSearch: ON'}
+                  {globalSafeMode ? 'Safe Mode: ON' : 'Safe Mode: OFF'}
                 </button>
               </div>
 
@@ -715,11 +730,15 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                         label: '🎌 Anime',
                         placeholder: 'e.g., sakugabooru.com, myanimelist.net, anilist.co, crunchyroll.com',
                       },
-                      {
-                        id: 'unfiltered',
-                        label: '🔓 Unfiltered (18+)',
-                        placeholder: 'e.g., iafd.com, freeones.com, boobpedia.com, babepedia.com',
-                      },
+                      ...(!globalSafeMode
+                        ? [
+                            {
+                              id: 'unfiltered',
+                              label: '🔓 Unfiltered (18+)',
+                              placeholder: 'e.g., iafd.com, freeones.com, boobpedia.com, babepedia.com',
+                            },
+                          ]
+                        : []),
                       {
                         id: 'movies_tv',
                         label: '🎬 Movies/TV',

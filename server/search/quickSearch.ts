@@ -27,7 +27,9 @@ import {
 } from './intentRouter';
 import {
   fetchZeroKeyDuckDuckGoFallback,
+  filterVisualMatchesForSafeMode,
   isBlockedByQaThreatShield,
+  isExplicitNsfwResultOnSfwSearch,
   QaTelemetrySummary,
   runQaFusionPipeline,
 } from './qaEngine';
@@ -704,20 +706,24 @@ export async function runQuickSearch(
 ): Promise<QuickSearchOutcome> {
   const { query, tab = 'all', pageno = 1 } = opts;
 
+  // Strictly enforce Global Safe Mode: only allow unfiltered results when safeSearchOff === true
+  const effectiveSafeSearchOff = opts.safeSearchOff === true;
   const requestedCategory: SearchCategory = isValidSearchCategory(opts.category)
-    ? opts.category
+    ? !effectiveSafeSearchOff && opts.category === 'unfiltered'
+      ? 'auto'
+      : opts.category
     : 'auto';
   const intent = await detectSearchIntent(query, {
     requestedCategory,
     useGeminiFallback: false,
+    safeSearchOff: effectiveSafeSearchOff,
   });
-  const profile = getSearchProfile(intent.resolvedCategory);
+  const effectiveCategory =
+    !effectiveSafeSearchOff && intent.resolvedCategory === 'unfiltered'
+      ? 'general'
+      : intent.resolvedCategory;
+  const profile = getSearchProfile(effectiveCategory);
   const blockedDomains = normalizeDomainList(opts.customBlockedDomains);
-  const effectiveSafeSearchOff =
-    opts.category === 'unfiltered' ||
-    Boolean(opts.safeSearchOff) ||
-    (intent.resolvedCategory === 'unfiltered' && profile.safesearchOff) ||
-    SUGGESTIVE_OR_BLOCKED_IMAGE_MODIFIERS_RE.test(query);
 
   if (tab === 'images') {
     // Execute 1 clean SearXNG query per call (at SearXNG pageno=1 so `brave.images` and `pinterest`
@@ -762,14 +768,20 @@ export async function runQuickSearch(
       }
     }
 
-    // Apply Stage 1 Threat Shield + customBlockedDomains filtering to images
+    // Apply Stage 1 Threat Shield + customBlockedDomains + Global Safe Mode filtering to images
     const rawImageCount = combinedResults.length;
     const shieldFiltered = combinedResults.filter(
-      (item) => !isBlockedByQaThreatShield(item, blockedDomains)
+      (item) =>
+        !isBlockedByQaThreatShield(item, blockedDomains) &&
+        (effectiveSafeSearchOff ||
+          !isExplicitNsfwResultOnSfwSearch(item, item.url, item.displayDomain))
     );
-    const blockedCount = rawImageCount - shieldFiltered.length;
-    const merged = deduplicateResults(shieldFiltered, true);
-    const deduplicatedCount = shieldFiltered.length - merged.length;
+    const filteredImagePool = effectiveSafeSearchOff
+      ? shieldFiltered
+      : filterVisualMatchesForSafeMode(shieldFiltered, effectiveSafeSearchOff);
+    const blockedCount = rawImageCount - filteredImagePool.length;
+    const merged = deduplicateResults(filteredImagePool, true);
+    const deduplicatedCount = filteredImagePool.length - merged.length;
     const ranked = applyIntentProfileAndBlocklist(merged, profile, blockedDomains).map(
       (item) => {
         const enginesMatched =
@@ -821,8 +833,7 @@ export async function runQuickSearch(
 
   let combinedResults: QuickSearchResultItem[] = [];
   let unresponsiveEngines: string[] = [];
-  const isUnfiltered =
-    opts.category === 'unfiltered' || intent.resolvedCategory === 'unfiltered';
+  const isUnfiltered = effectiveSafeSearchOff && effectiveCategory === 'unfiltered';
 
   if (tab === 'all') {
     const [searxSettled, ddgSettled, redditSettled] = await Promise.allSettled([
@@ -905,9 +916,10 @@ export async function runQuickSearch(
 
   const qaOutcome = runQaFusionPipeline(combinedResults, {
     query,
-    category: intent.resolvedCategory,
+    category: effectiveCategory,
     tab,
     isVideoSearch: tab === 'videos',
+    safeSearchOff: effectiveSafeSearchOff,
     customBlockedDomains: opts.customBlockedDomains,
     customBoostDomains: opts.customBoostDomains,
   });

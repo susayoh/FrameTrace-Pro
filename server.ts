@@ -63,6 +63,12 @@ import {
   testSearxngConnection,
   updateRuntimeSearxngPreferences,
 } from './server/search/searxngProvider';
+import {
+  filterVisualMatchesForSafeMode,
+  FRAMETRACE_RATE_LIMIT_MESSAGE,
+  FRAMETRACE_UNAVAILABLE_MESSAGE,
+  sanitizeServerErrorMessage,
+} from './server/search/qaEngine';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -71,13 +77,37 @@ const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
 // Serve bundled sample video (.mp4 / .webm), keyframes, and brand assets with byte-range streaming support
-app.use(
-  '/sample',
-  express.static(path.join(__dirname, 'public', 'sample'), {
-    acceptRanges: true,
-    fallthrough: true,
-  })
-);
+function resolveSampleStaticDirs(): string[] {
+  const dirs: string[] = [];
+  if (process.env.NODE_ENV === 'production') {
+    dirs.push(path.join(resolveProductionDistDir(), 'sample'));
+  }
+  dirs.push(path.join(__dirname, 'public', 'sample'));
+  dirs.push(path.resolve(process.cwd(), 'public', 'sample'));
+  return [...new Set(dirs)].filter((dir) => fs.existsSync(dir));
+}
+
+for (const sampleDir of resolveSampleStaticDirs()) {
+  app.use(
+    '/sample',
+    express.static(sampleDir, {
+      acceptRanges: true,
+      fallthrough: true,
+      setHeaders: (res, filePath) => {
+        const lower = filePath.toLowerCase();
+        if (lower.endsWith('.webm')) {
+          res.setHeader('Content-Type', 'video/webm');
+        } else if (lower.endsWith('.mp4')) {
+          res.setHeader('Content-Type', 'video/mp4');
+        }
+        res.setHeader('Accept-Ranges', 'bytes');
+      },
+    })
+  );
+}
+app.use('/sample', (_req: Request, res: Response) => {
+  res.status(404).end();
+});
 app.use(
   '/assets',
   express.static(path.join(__dirname, 'public', 'assets'), {
@@ -92,15 +122,13 @@ app.use(express.json({ limit: '35mb' }));
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    throw new Error(
-      'GEMINI_API_KEY is not configured. Please check the Settings > Secrets panel in AI Studio.'
-    );
+    throw new Error(FRAMETRACE_UNAVAILABLE_MESSAGE);
   }
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
       headers: {
-        'User-Agent': 'aistudio-build',
+        'User-Agent': 'FrameTrace-Engine/1.0',
       },
     },
   });
@@ -985,9 +1013,14 @@ Identify and return a structured JSON report covering:
           safeSearchOff: safeSearchOffForGemini,
           enableYandex: enableYandexForGemini,
         };
-    const rawVisualMatchesForGemini = serpOutcomeForGemini?.rankedRawMatches || [];
+    const rawVisualMatchesForGemini = filterVisualMatchesForSafeMode(
+      serpOutcomeForGemini?.rankedRawMatches || [],
+      safeSearchOffForGemini
+    );
 
-    report.groundedLinks = deprioritizeWikipediaLinks(report.groundedLinks);
+    report.groundedLinks = deprioritizeWikipediaLinks(
+      filterVisualMatchesForSafeMode(report.groundedLinks, safeSearchOffForGemini)
+    );
     report.webIntelligence = buildEnrichedWebIntelligence({
       ...report,
       webIntelligence: parsed.webIntelligence,
@@ -1007,7 +1040,7 @@ Identify and return a structured JSON report covering:
       rawVisualMatches: rawVisualMatchesForGemini,
     });
   } catch (err: unknown) {
-    const rawMessage = err instanceof Error ? err.message : 'Gemini analysis failed';
+    const rawMessage = err instanceof Error ? err.message : 'FrameTrace analysis failed';
     const isQuota =
       rawMessage.includes('429') ||
       rawMessage.includes('RESOURCE_EXHAUSTED') ||
@@ -1015,13 +1048,15 @@ Identify and return a structured JSON report covering:
     const isAuth =
       rawMessage.includes('403') ||
       rawMessage.includes('PERMISSION_DENIED') ||
-      rawMessage.includes('API_KEY_INVALID');
+      rawMessage.includes('API_KEY_INVALID') ||
+      rawMessage.includes('GEMINI_API_KEY') ||
+      rawMessage.includes('not configured') ||
+      rawMessage.includes('unavailable');
 
     if (isQuota) {
       res.status(200).json({
         code: 'GEMINI_QUOTA_EXCEEDED',
-        error:
-          'Gemini API rate limit or free-tier quota reached (429 RESOURCE_EXHAUSTED). Wait a moment and retry, or select a billing-enabled API key in the AI Studio Settings > Secrets panel.',
+        error: FRAMETRACE_RATE_LIMIT_MESSAGE,
       });
       return;
     }
@@ -1029,13 +1064,12 @@ Identify and return a structured JSON report covering:
     if (isAuth) {
       res.status(200).json({
         code: 'GEMINI_AUTH_ERROR',
-        error:
-          'Gemini API key permission denied or invalid. Please check or select your API key in the AI Studio Settings > Secrets panel.',
+        error: FRAMETRACE_UNAVAILABLE_MESSAGE,
       });
       return;
     }
 
-    res.status(200).json({ error: rawMessage });
+    res.status(200).json({ error: sanitizeServerErrorMessage(rawMessage) });
   }
 });
 
@@ -1189,20 +1223,24 @@ app.post('/api/search/lens-frame', async (req: Request, res: Response) => {
           },
         ];
 
+        const filteredSynthesized = filterVisualMatchesForSafeMode(
+          synthesizedMatches,
+          safeSearchOff
+        );
+
         res.json({
           frameId,
           timestamp,
           formattedTime,
           imageId: `gemini_visual_${frameId || Date.now()}`,
-          matches: synthesizedMatches,
+          matches: filteredSynthesized,
           serpapiStatus: unconfiguredStatus,
         });
         return;
       } catch {
         res.status(200).json({
           code: 'MISSING_SERPAPI_KEY',
-          error:
-            'No Serper.dev or SerpApi key found. Add SERPER_API_KEY or SERPAPI_KEY in AI Studio Secrets or paste your key in the FrameTrace Settings drawer.',
+          error: FRAMETRACE_UNAVAILABLE_MESSAGE,
           serpapiStatus: unconfiguredStatus,
         });
         return;
@@ -1255,14 +1293,18 @@ app.post('/api/search/lens-frame', async (req: Request, res: Response) => {
       enableYandex,
       publicBaseUrlDetected: Boolean(publicBaseUrl),
       yandexHostProvider: singleOutcome.yandexHostProvider,
-      ...(singleOutcome.yandexError ? { yandexError: singleOutcome.yandexError } : {}),
-      ...(singleOutcome.errors.length > 0 ? { error: singleOutcome.errors[0] } : {}),
+      ...(singleOutcome.yandexError
+        ? { yandexError: sanitizeServerErrorMessage(singleOutcome.yandexError) }
+        : {}),
+      ...(singleOutcome.errors.length > 0
+        ? { error: sanitizeServerErrorMessage(singleOutcome.errors[0]) }
+        : {}),
     };
 
     if (singleOutcome.allMatches.length === 0 && singleOutcome.errors.length > 0) {
       res.status(200).json({
         code: 'SERPAPI_SEARCH_ERROR',
-        error: singleOutcome.errors[0],
+        error: sanitizeServerErrorMessage(singleOutcome.errors[0]),
         serpapiStatus,
         matches: [],
       });
@@ -1278,7 +1320,8 @@ app.post('/api/search/lens-frame', async (req: Request, res: Response) => {
       serpapiStatus,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Google Lens frame search failed';
+    const rawMsg = err instanceof Error ? err.message : '';
+    const message = sanitizeServerErrorMessage(rawMsg);
     res.status(200).json({
       code: 'SERPAPI_NETWORK_ERROR',
       error: message,
@@ -1365,7 +1408,7 @@ app.post('/api/search/describe', async (req: Request, res: Response) => {
         activeSerperKey ||
         providerMode === 'searxng'
     );
-    const activeSafeSearchOff = resolveSafeSearchOff(req, bodySafeSearchOff);
+    const safeSearchOffForDescribe = bodySafeSearchOff === true;
     const activeExcludeEncyclopedia = excludeEncyclopedia !== false;
     const activeSmartQueryMode = smartQueryMode !== false;
 
@@ -1385,7 +1428,7 @@ app.post('/api/search/describe', async (req: Request, res: Response) => {
         quoteOrDialogueHint,
         visualDetailsHint,
         engineMode: validEngine,
-        safeSearchOff: activeSafeSearchOff,
+        safeSearchOff: safeSearchOffForDescribe,
         excludeEncyclopedia: activeExcludeEncyclopedia,
         smartQueryMode: activeSmartQueryMode,
         apiKey: activeSerpKey,
@@ -1587,11 +1630,20 @@ Identify the specific video clip, movie/show scene, episode, upload, or subject,
       }
     }
 
+    const filteredFallbackResults = filterVisualMatchesForSafeMode(
+      fallbackResults,
+      safeSearchOffForDescribe
+    );
+    matches = filterVisualMatchesForSafeMode(matches, safeSearchOffForDescribe);
+
     candidateEntities = candidateEntities.filter(
       (c) => !isForbiddenOrBlockedSearchUrl(c.primaryUrl)
     );
-    report.groundedLinks = (report.groundedLinks || []).filter(
-      (l) => !isForbiddenOrBlockedSearchUrl(l.uri)
+    report.groundedLinks = filterVisualMatchesForSafeMode(
+      (report.groundedLinks || []).filter(
+        (l) => !isForbiddenOrBlockedSearchUrl(l.uri)
+      ),
+      safeSearchOffForDescribe
     );
     if (activeExcludeEncyclopedia) {
       candidateEntities = candidateEntities.filter(
@@ -1618,11 +1670,11 @@ Identify the specific video clip, movie/show scene, episode, upload, or subject,
       engine: validEngine,
       enginesExecuted: [],
       callsMade: 0,
-      totalResults: fallbackResults.length,
+      totalResults: filteredFallbackResults.length,
       googleVideosCount: 0,
       googleWebCount: 0,
       yandexWebCount: 0,
-      safeSearchOff: activeSafeSearchOff,
+      safeSearchOff: safeSearchOffForDescribe,
       excludeEncyclopedia: activeExcludeEncyclopedia,
       smartQueryUsed: false,
       executedQueries: [cleanDescription],
@@ -1630,14 +1682,16 @@ Identify the specific video clip, movie/show scene, episode, upload, or subject,
     };
 
     res.json({
-      results: fallbackResults,
+      results: filteredFallbackResults,
       serpapiStatus: unconfiguredStatus,
       report,
       candidateEntities,
       matches,
     });
   } catch (err: unknown) {
-    const errMsg = err instanceof Error ? err.message : 'Description search error';
+    const errMsg = sanitizeServerErrorMessage(
+      err instanceof Error ? err.message : ''
+    );
     const fallbackPayload = buildDeterministicDescriptionSearchResult({
       description: String(req.body?.description || 'Descriptive Forensic Query'),
     });

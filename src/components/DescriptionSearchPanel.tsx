@@ -33,6 +33,10 @@ import {
 } from './search/descriptionSearchUtils';
 import { SearchFilterToolbar } from './search/SearchFilterToolbar';
 import { LightboxPhotoPayload, SearchResultGrid } from './search/SearchResultGrid';
+import {
+  sanitizeFrameTraceErrorMessage,
+  useGlobalSafeMode,
+} from '../utils/safeModeStore';
 
 export * from './search/descriptionSearchUtils';
 
@@ -78,9 +82,8 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
   const [visualDetailsHint, setVisualDetailsHint] = useState<string>('');
 
   const [engineMode, setEngineMode] = useState<DescriptionSearchEngineMode>('all');
-  const [safeSearchOff, setSafeSearchOff] = useState<boolean>(
-    () => getStorageStr('frametrace_safesearch_off_v1') === 'true'
-  );
+  const [globalSafeMode] = useGlobalSafeMode();
+  const safeSearchOff = !globalSafeMode;
   const [excludeEncyclopedia, setExcludeEncyclopedia] = useState<boolean>(true);
   const [smartQueryMode, setSmartQueryMode] = useState<boolean>(true);
   const [smartQueryBoost, setSmartQueryBoost] = useState<boolean>(true);
@@ -236,14 +239,6 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
     }
   };
 
-  const handleToggleSafeSearchOff = () => {
-    setSafeSearchOff((prev) => {
-      const next = !prev;
-      setStorageStr('frametrace_safesearch_off_v1', next ? 'true' : 'false');
-      return next;
-    });
-  };
-
   useEffect(() => {
     if (!restoredSnapshot) return;
     const snap = restoredSnapshot.snapshot;
@@ -259,11 +254,7 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
 
   const handleSelectIntentCategory = (nextCat: SearchIntentCategory) => {
     setIntentCategory(nextCat);
-    if (nextCat === 'unfiltered') {
-      setSafeSearchOff(true);
-      setExcludeEncyclopedia(true);
-      setStorageStr('frametrace_safesearch_off_v1', 'true');
-    } else if (nextCat === 'social' || nextCat === 'music') {
+    if (nextCat === 'social' || nextCat === 'music') {
       setExcludeEncyclopedia(true);
     }
   };
@@ -490,9 +481,9 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
           quoteOrDialogueHint: cleanQuote,
           visualDetailsHint: cleanVisual,
           engine: engineMode,
-          safeSearchOff: intentCategory === 'unfiltered' ? true : safeSearchOff,
+          safeSearchOff: !globalSafeMode,
           excludeEncyclopedia:
-            intentCategory === 'unfiltered' || intentCategory === 'social' || intentCategory === 'music'
+            intentCategory === 'social' || intentCategory === 'music'
               ? true
               : excludeEncyclopedia,
           smartQueryMode,
@@ -528,7 +519,6 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
         excludeUrls,
       });
 
-      if (parsed.autoSafeSearchOff && !safeSearchOff) setSafeSearchOff(true);
       if (parsed.nextSerpapiStatus) {
         setServerSerpApiConfigured(
           Boolean(
@@ -602,7 +592,7 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
         excludeEncyclopedia,
         smartQueryRewritten: false,
         executedQueries: [],
-        error: err?.message || 'Description search request timed out or failed',
+        error: sanitizeFrameTraceErrorMessage(err?.message),
       });
       recordTrace(enrichedFallbackReport, fallback.candidateEntities, fallback.matches);
     } finally {
@@ -665,8 +655,6 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
         setVisualDetailsHint={setVisualDetailsHint}
         engineMode={engineMode}
         setEngineMode={setEngineMode}
-        safeSearchOff={safeSearchOff}
-        onToggleSafeSearchOff={handleToggleSafeSearchOff}
         excludeEncyclopedia={excludeEncyclopedia}
         setExcludeEncyclopedia={setExcludeEncyclopedia}
         smartQueryMode={smartQueryMode}

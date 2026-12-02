@@ -32,6 +32,7 @@ import {
   AlertTriangle,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
   Tag,
   Compass,
   Globe,
@@ -111,6 +112,21 @@ import {
 } from './utils/fileScanStorage';
 import { exportInvestigationToPdf } from './utils/pdfExporter';
 import {
+  sanitizeFrameTraceErrorMessage,
+  useGlobalSafeMode,
+} from './utils/safeModeStore';
+import {
+  buildInterstellarFallbackKeyframes,
+  INTERSTELLAR_DOCKING_BOOKMARKS,
+  INTERSTELLAR_DOCKING_DURATION_SECONDS,
+  INTERSTELLAR_DOCKING_FALLBACK_PREVIEW_URL,
+  INTERSTELLAR_DOCKING_FILENAME,
+  INTERSTELLAR_DOCKING_LENS_MATCHES,
+  INTERSTELLAR_DOCKING_REPORT,
+  INTERSTELLAR_DOCKING_SIZE_BYTES,
+  INTERSTELLAR_DOCKING_VIDEO_URL,
+} from './utils/interstellarDockingDemo';
+import {
   autoExtractSmartKeyframes,
   captureFrameFromVideoElement,
   cropFrameDataUrl,
@@ -147,6 +163,7 @@ const LOCAL_STORAGE_AUTOSAVE_ENABLED_KEY = 'frametrace_autosave_enabled_v1';
 const LOCAL_STORAGE_AI_ANOMALY_DETECTION_KEY = 'frametrace_ai_anomaly_detection_v1';
 const LOCAL_STORAGE_AI_ANOMALY_THRESHOLD_KEY = 'frametrace_ai_anomaly_threshold_v1';
 const LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY = 'frametrace_devtools_unlocked_v1';
+const LOCAL_STORAGE_SONGS_UNLOCKED_KEY = 'frametrace_songs_unlocked_v1';
 const AUTOSAVE_INTERVAL_MS = 15_000;
 const MAX_GEMINI_BACKOFF_RETRIES = 3;
 
@@ -547,6 +564,7 @@ export default function App() {
   const [lensMatches, setLensMatches] = useState<AggregatedLensMatch[]>([]);
   const [geminiError, setGeminiError] = useState<string | null>(null);
   const [lensError, setLensError] = useState<string | null>(null);
+  const [globalSafeMode] = useGlobalSafeMode();
   const [markdownCopied, setMarkdownCopied] = useState<boolean>(false);
   const [sessionSaved, setSessionSaved] = useState<boolean>(false);
   const [isVideoPlaying, setIsVideoPlaying] = useState<boolean>(false);
@@ -642,6 +660,16 @@ export default function App() {
   const [trimFeedbackNotice, setTrimFeedbackNotice] = useState<string | null>(null);
   const [isShortcutsModalOpen, setIsShortcutsModalOpen] = useState<boolean>(false);
   const [developerPassword, setDeveloperPassword] = useState<string>('frametrace2026');
+  const [isSongsUnlocked, setIsSongsUnlocked] = useState<boolean>(() => {
+    try {
+      return (
+        localStorage.getItem(LOCAL_STORAGE_SONGS_UNLOCKED_KEY) === 'true' ||
+        sessionStorage.getItem(LOCAL_STORAGE_SONGS_UNLOCKED_KEY) === 'true'
+      );
+    } catch {
+      return false;
+    }
+  });
   const [isDevToolsUnlocked, setIsDevToolsUnlocked] = useState<boolean>(() => {
     try {
       return (
@@ -657,6 +685,13 @@ export default function App() {
   const [isDevToolsPasswordModalOpen, setIsDevToolsPasswordModalOpen] = useState<boolean>(false);
   const [devToolsPasswordInput, setDevToolsPasswordInput] = useState<string>('');
   const [devToolsPasswordError, setDevToolsPasswordError] = useState<string | null>(null);
+  const [unlockToastMessage, setUnlockToastMessage] = useState<string | null>(null);
+  const [interstellarFallbackHint, setInterstellarFallbackHint] = useState<string | null>(null);
+  const [videoPlaybackError, setVideoPlaybackError] = useState<string | null>(null);
+  const [isVideoDemosMenuOpen, setIsVideoDemosMenuOpen] = useState<boolean>(false);
+  const videoDemosMenuRef = useRef<HTMLDivElement | null>(null);
+  const pendingDemoAutoplayRef = useRef<string | null>(null);
+  const unlockToastTimeoutRef = useRef<number | null>(null);
   const [isHoldingLogo, setIsHoldingLogo] = useState<boolean>(false);
   const logoHoldTimerRef = useRef<number | null>(null);
   const logoHoldTriggeredRef = useRef<boolean>(false);
@@ -716,10 +751,25 @@ export default function App() {
       if (logoHoldTimerRef.current !== null) {
         window.clearTimeout(logoHoldTimerRef.current);
       }
+      if (unlockToastTimeoutRef.current !== null) {
+        window.clearTimeout(unlockToastTimeoutRef.current);
+      }
     };
   }, []);
 
+  const showUnlockToast = (message: string) => {
+    setUnlockToastMessage(message);
+    if (unlockToastTimeoutRef.current !== null) {
+      window.clearTimeout(unlockToastTimeoutRef.current);
+    }
+    unlockToastTimeoutRef.current = window.setTimeout(() => {
+      unlockToastTimeoutRef.current = null;
+      setUnlockToastMessage(null);
+    }, 3200);
+  };
+
   const handleLockStudio = () => {
+    setIsSongsUnlocked(false);
     setIsDevToolsUnlocked(false);
     setShowDevTelemetry(false);
     setIsCompareMode(false);
@@ -728,6 +778,8 @@ export default function App() {
       setStudioWorkstationMode('video');
     }
     try {
+      localStorage.removeItem(LOCAL_STORAGE_SONGS_UNLOCKED_KEY);
+      sessionStorage.removeItem(LOCAL_STORAGE_SONGS_UNLOCKED_KEY);
       localStorage.removeItem(LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY);
       sessionStorage.removeItem(LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY);
     } catch {
@@ -745,7 +797,7 @@ export default function App() {
       logoHoldTimerRef.current = null;
       logoHoldTriggeredRef.current = true;
       setIsHoldingLogo(false);
-      if (isDevUnlocked) {
+      if (isDevUnlocked && isSongsUnlocked) {
         setSettingsInitialTab('devtools');
         setIsSettingsOpen(true);
       } else {
@@ -864,6 +916,29 @@ export default function App() {
     }, 1500);
     return () => window.clearTimeout(splashTimer);
   }, []);
+
+  useEffect(() => {
+    if (!isVideoDemosMenuOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (
+        videoDemosMenuRef.current &&
+        !videoDemosMenuRef.current.contains(event.target as Node)
+      ) {
+        setIsVideoDemosMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsVideoDemosMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isVideoDemosMenuOpen]);
 
   useEffect(() => {
     // Check if the page was opened via a Share Trace read-only URL (?trace=...)
@@ -1011,7 +1086,8 @@ export default function App() {
       if (loadedPolicy === 'clear_on_close') {
         localStorage.removeItem(LOCAL_STORAGE_HISTORY_KEY);
         localStorage.removeItem(LOCAL_STORAGE_AUTOSAVE_SESSION_KEY);
-        seedDefaultHistory();
+        setHistory([]);
+        setActiveHistoryId(null);
       } else {
         const savedHistory = localStorage.getItem(LOCAL_STORAGE_HISTORY_KEY);
         if (savedHistory) {
@@ -1072,14 +1148,17 @@ export default function App() {
             setActiveHistoryId(pruned[0]?.id || null);
             localStorage.setItem(LOCAL_STORAGE_HISTORY_KEY, JSON.stringify(pruned));
           } else {
-            seedDefaultHistory();
+            setHistory([]);
+            setActiveHistoryId(null);
           }
         } else {
-          seedDefaultHistory();
+          setHistory([]);
+          setActiveHistoryId(null);
         }
       }
     } catch {
-      seedDefaultHistory();
+      setHistory([]);
+      setActiveHistoryId(null);
     }
 
     hasHydratedSessionRef.current = true;
@@ -1622,13 +1701,6 @@ export default function App() {
     framesSnapshot: buildDefaultSampleFramesSnapshot(),
   });
 
-  const seedDefaultHistory = () => {
-    const initialItem = buildDefaultSampleHistoryItem();
-    const archivedItem = buildArchivedSecondaryTrace();
-    setHistory([initialItem, archivedItem]);
-    setActiveHistoryId(initialItem.id);
-  };
-
   const handleSelectHistoryItem = (item: SearchHistoryItem) => {
     if (
       item.sourceType === 'filetools' ||
@@ -1695,6 +1767,7 @@ export default function App() {
     setSearchMode(restored.searchMode);
     setGeminiError(null);
     setLensError(null);
+    setVideoPlaybackError(null);
     setGeminiReport(restored.geminiReport);
     setLensMatches(restored.lensMatches);
     if (Array.isArray(restored.restoredFrames) && restored.restoredFrames.length > 0) {
@@ -1861,8 +1934,11 @@ export default function App() {
     }));
     setGeminiError(null);
     setLensError(null);
+    setVideoPlaybackError(null);
     setGeminiReport(null);
     setLensMatches([]);
+    setInterstellarFallbackHint(null);
+    pendingDemoAutoplayRef.current = null;
 
     if (file.size > 15 * 1024 * 1024) {
       setAnalyzeFullVideoAudio(false);
@@ -1880,7 +1956,7 @@ export default function App() {
     setVideoFilename(DEFAULT_SAMPLE_FILENAME);
     setVideoSizeBytes(DEFAULT_SAMPLE_SIZE_BYTES);
     setVideoDuration(150.92);
-    setCurrentPlayerTime(28.0);
+    setCurrentPlayerTime(0);
     setActiveTracePreviewImageUrl('/sample/frames/doomsday_1.jpg');
     setBookmarks(INITIAL_SAMPLE_BOOKMARKS);
     setLoadedVideoMetadata({
@@ -1892,7 +1968,173 @@ export default function App() {
     setGeminiReport(INITIAL_SAMPLE_REPORT);
     setGeminiError(null);
     setLensError(null);
-    await runSmartAutoExtraction(DEFAULT_SAMPLE_VIDEO_URL, frameCountOption, true, 'video/mp4');
+    setVideoPlaybackError(null);
+    setInterstellarFallbackHint(null);
+    pendingDemoAutoplayRef.current = DEFAULT_SAMPLE_VIDEO_URL;
+    if (videoObjectUrl === DEFAULT_SAMPLE_VIDEO_URL && videoRef.current) {
+      pendingDemoAutoplayRef.current = null;
+      videoRef.current.currentTime = 0;
+      videoRef.current.play().catch(() => {
+        if (videoRef.current) {
+          videoRef.current.muted = true;
+          videoRef.current.play().catch(() => {});
+        }
+      });
+    }
+    const extracted = await runSmartAutoExtraction(
+      DEFAULT_SAMPLE_VIDEO_URL,
+      frameCountOption,
+      true,
+      'video/mp4'
+    );
+    saveInvestigationToHistory(
+      DEFAULT_SAMPLE_FILENAME,
+      extracted.length,
+      INITIAL_SAMPLE_REPORT,
+      INITIAL_SAMPLE_LENS_MATCHES,
+      extracted,
+      {
+        mediaType: 'video',
+        videoObjectUrl: DEFAULT_SAMPLE_VIDEO_URL,
+        previewImageUrl: '/sample/frames/doomsday_1.jpg',
+        videoDuration: 150.92,
+      }
+    );
+  };
+
+  const handleLoadInterstellarDockingDemo = async () => {
+    if (videoObjectUrl && videoObjectUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(videoObjectUrl);
+    }
+
+    let hasLiveVideo = false;
+    let detectedSizeBytes = INTERSTELLAR_DOCKING_SIZE_BYTES;
+    try {
+      const headResp = await fetch(INTERSTELLAR_DOCKING_VIDEO_URL, { method: 'HEAD' });
+      const contentType = (headResp.headers.get('content-type') || '').toLowerCase();
+      const contentLen = Number(headResp.headers.get('content-length') || '0');
+      if (
+        headResp.ok &&
+        (contentType.startsWith('video/') ||
+          contentType.includes('webm') ||
+          contentType.includes('mp4') ||
+          contentType.includes('octet-stream'))
+      ) {
+        hasLiveVideo = true;
+        if (Number.isFinite(contentLen) && contentLen > 0) {
+          detectedSizeBytes = contentLen;
+        }
+      }
+    } catch {
+      hasLiveVideo = false;
+    }
+
+    const seededFrames = buildInterstellarFallbackKeyframes();
+    setVideoFile(null);
+    setVideoFilename(INTERSTELLAR_DOCKING_FILENAME);
+    setVideoSizeBytes(detectedSizeBytes);
+    setVideoDuration(INTERSTELLAR_DOCKING_DURATION_SECONDS);
+    setCurrentPlayerTime(hasLiveVideo ? 0.0 : 42.0);
+    setActiveTracePreviewImageUrl(INTERSTELLAR_DOCKING_FALLBACK_PREVIEW_URL);
+    setBookmarks(INTERSTELLAR_DOCKING_BOOKMARKS);
+    setGeminiReport(INTERSTELLAR_DOCKING_REPORT);
+    setLensMatches(INTERSTELLAR_DOCKING_LENS_MATCHES);
+    setFrames(seededFrames);
+    setGeminiError(null);
+    setLensError(null);
+    setVideoPlaybackError(null);
+
+    if (hasLiveVideo) {
+      setInterstellarFallbackHint(null);
+      pendingDemoAutoplayRef.current = INTERSTELLAR_DOCKING_VIDEO_URL;
+      setVideoObjectUrl(INTERSTELLAR_DOCKING_VIDEO_URL);
+      setLoadedVideoMetadata({
+        width: 2560,
+        height: 1440,
+        frameRate: 24,
+        mimeType: 'video/webm',
+      });
+      void runSmartAutoExtraction(INTERSTELLAR_DOCKING_VIDEO_URL, frameCountOption, false, 'video/webm');
+    } else {
+      pendingDemoAutoplayRef.current = null;
+      setVideoObjectUrl(null);
+      setLoadedVideoMetadata({
+        width: 1920,
+        height: 1080,
+        frameRate: 24,
+        mimeType: 'image/jpeg',
+      });
+      setInterstellarFallbackHint('Drop public/sample/interstellar_docking.webm to enable live video playback');
+    }
+    saveInvestigationToHistory(
+      INTERSTELLAR_DOCKING_FILENAME,
+      seededFrames.length,
+      INTERSTELLAR_DOCKING_REPORT,
+      INTERSTELLAR_DOCKING_LENS_MATCHES,
+      seededFrames,
+      {
+        mediaType: 'video',
+        videoObjectUrl: hasLiveVideo ? INTERSTELLAR_DOCKING_VIDEO_URL : '',
+        previewImageUrl: INTERSTELLAR_DOCKING_FALLBACK_PREVIEW_URL,
+        videoDuration: INTERSTELLAR_DOCKING_DURATION_SECONDS,
+      }
+    );
+  };
+
+  const handleClearLoadedVideo = () => {
+    if (videoRef.current) {
+      videoRef.current.pause();
+    }
+    setIsVideoPlaying(false);
+    if (videoObjectUrl && videoObjectUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(videoObjectUrl);
+    }
+    pendingDemoAutoplayRef.current = null;
+    setVideoFile(null);
+    setVideoObjectUrl(null);
+    setVideoFilename('');
+    setVideoSizeBytes(0);
+    setVideoDuration(0);
+    setCurrentPlayerTime(0);
+    setLoadedVideoMetadata({
+      width: 0,
+      height: 0,
+      frameRate: 0,
+      mimeType: 'video/mp4',
+    });
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+    setFrames([]);
+    setHighlightedKeyframeId(null);
+    setCroppingFrame(null);
+    setIsExtracting(false);
+    setExtractionStatusText('');
+    setBookmarks([]);
+    setHoveredBookmarkId(null);
+    setIsTrimEnabled(false);
+    setIsTrimPanelOpen(false);
+    setTrimStartTime(0);
+    setTrimEndTime(0);
+    setTrimFeedbackNotice(null);
+    setGeminiReport(null);
+    setLensMatches([]);
+    setGeminiError(null);
+    setLensError(null);
+    setActiveTracePreviewImageUrl('');
+    setVideoPlaybackError(null);
+    setInterstellarFallbackHint(null);
+    setLocalCacheMatch(null);
+    setStreamingTelemetry(null);
+    setActiveHistoryId(null);
+    setIsMagnifierPinned(false);
+    setIsMagnifierKeyHeld(false);
+    try {
+      localStorage.removeItem(LOCAL_STORAGE_AUTOSAVE_SESSION_KEY);
+      localStorage.removeItem(LOCAL_STORAGE_BOOKMARKS_KEY);
+    } catch {
+      // ignore storage errors
+    }
   };
 
   const runSmartAutoExtraction = async (
@@ -1942,7 +2184,11 @@ export default function App() {
         // ignore storage errors
       }
 
-      const activeFilename = isSampleVideo ? DEFAULT_SAMPLE_FILENAME : videoFilename;
+      const activeFilename = isSampleVideo
+        ? DEFAULT_SAMPLE_FILENAME
+        : urlToExtract === INTERSTELLAR_DOCKING_VIDEO_URL
+          ? INTERSTELLAR_DOCKING_FILENAME
+          : videoFilename;
       const hydratedFrames = extracted.map((f) => {
         const labelKey = `${activeFilename}:${f.formattedTime}`;
         const savedLabel = savedLabels[labelKey] || savedLabels[f.id] || f.label || '';
@@ -1980,9 +2226,12 @@ export default function App() {
       return hydratedFrames;
     } catch (err: unknown) {
       // Fallback if headless environment cannot decode video
-      const fallback = generateForensicSampleKeyframes(count);
+      const isInterstellarSample = urlToExtract === INTERSTELLAR_DOCKING_VIDEO_URL;
+      const fallback = isInterstellarSample
+        ? buildInterstellarFallbackKeyframes()
+        : generateForensicSampleKeyframes(count);
       setFrames(fallback);
-      if (!isSampleVideo) {
+      if (!isSampleVideo && !isInterstellarSample) {
         const msg = err instanceof Error ? err.message : 'Failed to extract frames from video.';
         setGeminiError(msg);
       }
@@ -2754,6 +3003,7 @@ export default function App() {
               : null,
             clientSerpApiKey: serpApiKey,
             enableYandex: enableYandexEngine,
+            safeSearchOff: !globalSafeMode,
             pivotClue: options?.pivotClue,
             forceTier2Escalation: Boolean(options?.forceTier2Escalation),
           }),
@@ -2836,7 +3086,9 @@ export default function App() {
                   }
                 } else if (resolvedType === 'error') {
                   if (payload.message || payload.error) {
-                    setGeminiError(payload.message || payload.error);
+                    setGeminiError(
+                      sanitizeFrameTraceErrorMessage(payload.message || payload.error)
+                    );
                   }
                 }
               } catch {
@@ -2861,12 +3113,15 @@ export default function App() {
               videoFilename: taskFilename,
               searchMode: taskSearchMode,
               videoDurationSeconds: taskDuration,
+              safeSearchOff: !globalSafeMode,
             }),
           });
           const fallbackData = await fallbackResp.json().catch(() => ({}));
           if (!fallbackResp.ok || fallbackData.error) {
             setGeminiError(
-              fallbackData.error || `Video search returned status ${fallbackResp.status}`
+              sanitizeFrameTraceErrorMessage(
+                fallbackData.error || `Video search returned status ${fallbackResp.status}`
+              )
             );
           } else if (fallbackData.report) {
             nextGeminiReport = fallbackData.report;
@@ -2930,8 +3185,8 @@ export default function App() {
           }
         );
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : 'Unexpected network error during search.';
-        setGeminiError(msg);
+        const msg = err instanceof Error ? err.message : '';
+        setGeminiError(sanitizeFrameTraceErrorMessage(msg));
       }
 
       // Pop the next pending request from the FIFO search task queue if any were added while running
@@ -3042,6 +3297,18 @@ export default function App() {
     }
   };
 
+  const hasLoadedVideo = Boolean(videoObjectUrl || videoFile || frames.length > 0 || videoFilename);
+  const hasActiveResults = Boolean(
+    geminiReport ||
+      lensMatches.length > 0 ||
+      geminiError ||
+      lensError ||
+      isSearching ||
+      streamingTelemetry ||
+      localCacheMatch ||
+      searchTaskQueue.length > 0
+  );
+  const showSearchResultsSection = hasLoadedVideo || hasActiveResults;
   const selectedFramesCount = frames.filter((f) => f.selected).length;
   const isClipUnder15MB = videoSizeBytes <= 15 * 1024 * 1024;
 
@@ -3612,16 +3879,16 @@ export default function App() {
             <span>FrameTrace</span>
           </a>
 
-          {isDevUnlocked && (
+          {(isSongsUnlocked || isDevUnlocked) && (
             <button
               type="button"
               onClick={handleLockStudio}
               data-testid="topbar-lock-studio-btn"
-              title="Developer & Pro Studio Unlocked — Click to Lock Studio"
+              title="Unlocked Access Active — Click to Lock"
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#D4A853]/15 hover:bg-rose-500/15 border border-[#D4A853]/50 hover:border-rose-400/60 text-[10px] font-mono text-[#D4A853] hover:text-rose-300 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
             >
               <Unlock className="w-3 h-3" />
-              <span>Lock Studio</span>
+              <span>Lock</span>
             </button>
           )}
         </div>
@@ -3661,7 +3928,7 @@ export default function App() {
           >
             Search Results
           </a>
-          {isDevUnlocked && (
+          {isSongsUnlocked && (
             <button
               type="button"
               onClick={() => setStudioWorkstationMode('songs')}
@@ -3969,8 +4236,10 @@ export default function App() {
                       : studioWorkstationMode === 'image'
                         ? 'Reverse Image Search Engine'
                         : studioWorkstationMode === 'google'
-                          ? 'Google Quick Search'
-                          : 'Reverse Video & Image Search Engine'}
+                          ? 'FrameTrace Search'
+                          : studioWorkstationMode === 'filetools'
+                            ? 'Local File & Media Tools'
+                            : 'Reverse Video & Image Search Engine'}
                   </p>
                 </div>
                 <h1 className="text-xl sm:text-3xl font-serif-editorial font-semibold text-[#ECEAE4] tracking-tight">
@@ -3979,8 +4248,10 @@ export default function App() {
                     : studioWorkstationMode === 'image'
                       ? 'Find the Original Source of Any Image'
                       : studioWorkstationMode === 'google'
-                        ? 'Google Quick Search'
-                        : 'Find the Original Source of Any Video Clip'}
+                        ? 'FrameTrace Search'
+                        : studioWorkstationMode === 'filetools'
+                          ? 'Local File & Media Tools'
+                          : 'Find the Original Source of Any Video Clip'}
                 </h1>
                 <p className="text-xs sm:text-sm text-[#A6A29A] max-w-2xl leading-relaxed">
                   {studioWorkstationMode === 'describe'
@@ -3988,14 +4259,19 @@ export default function App() {
                     : studioWorkstationMode === 'image'
                       ? 'Upload, paste, or crop any still image or screenshot to identify its original source, creator, and matching appearances across the web.'
                       : studioWorkstationMode === 'google'
-                        ? 'Fast 0-credit SearXNG-powered search with All, Images, Videos and News tabs — plus a live Google companion window.'
-                        : 'Upload a video or inspect extracted keyframes to identify the movie, show, creator, spoken quotes, and exact matching links across YouTube, TikTok, Reddit, and the web.'}
+                        ? 'FrameTrace Search — Powered by FrameTrace Engine with All, Images, Videos, and News tabs plus a live Google companion window.'
+                        : studioWorkstationMode === 'filetools'
+                          ? 'Batch-convert local images cleanly and detect visual duplicates across folders with safe Recycle Bin cleanup.'
+                          : 'Upload a video or inspect extracted keyframes to identify the movie, show, creator, spoken quotes, and exact matching links across YouTube, TikTok, Reddit, and the web.'}
                 </p>
               </div>
               <div className="flex flex-col items-start sm:items-end gap-1.5">
                 <div className="flex flex-wrap items-center gap-2">
-                  {(studioWorkstationMode === 'video' || studioWorkstationMode === 'dual') && (
-                    <div className="px-2.5 py-1 rounded-md bg-[#22211E] border border-[#312F2B] text-xs font-mono text-[#A6A29A] inline-flex flex-wrap items-center gap-1.5">
+                  {(studioWorkstationMode === 'video' || studioWorkstationMode === 'dual') && hasLoadedVideo && (
+                    <div
+                      data-testid="active-clip-status-pill"
+                      className="px-2.5 py-1 rounded-md bg-[#22211E] border border-[#312F2B] text-xs font-mono text-[#A6A29A] inline-flex flex-wrap items-center gap-1.5"
+                    >
                       <span>
                         Active Clip: <span className="text-[#ECEAE4] font-semibold">{videoFilename}</span> ·{' '}
                         {(videoSizeBytes / (1024 * 1024)).toFixed(1)} MB
@@ -4222,7 +4498,7 @@ export default function App() {
                   <Wrench className="w-3.5 h-3.5 shrink-0" />
                   <span className="truncate">File Tools</span>
                 </button>
-                {isDevUnlocked && (
+                {isSongsUnlocked && (
                   <button
                     type="button"
                     role="tab"
@@ -4240,7 +4516,8 @@ export default function App() {
                 )}
               </div>
 
-              {studioWorkstationMode !== 'image' &&
+              {showSearchResultsSection &&
+                studioWorkstationMode !== 'image' &&
                 studioWorkstationMode !== 'describe' &&
                 studioWorkstationMode !== 'songs' &&
                 studioWorkstationMode !== 'google' &&
@@ -4257,8 +4534,8 @@ export default function App() {
             </div>
           </div>
 
-          {/* Hi-Fi Studio Music Player — kept mounted when DevTools unlocked so selecting a new video or performing a reverse image search never resets playlist state */}
-          {isDevToolsUnlocked && (
+          {/* Hi-Fi Studio Music Player — kept mounted when Songs unlocked so selecting a new video or performing a reverse image search never resets playlist state */}
+          {isSongsUnlocked && (
             <div className={studioWorkstationMode === 'songs' ? 'block' : 'hidden'}>
               <StudioMusicPlayerPanel
                 audioVolume={audioVolume}
@@ -4439,14 +4716,14 @@ export default function App() {
             className="bg-[#22211E] border border-[#312F2B] rounded-lg overflow-hidden grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[#312F2B]"
           >
             {/* Left 7 Columns: Video Source Monitor & Timeline Scrubber */}
-            <div className="lg:col-span-7 flex flex-col justify-between">
+            <div className="lg:col-span-7 min-w-0 flex flex-col">
               {/* Top Monitor Bar & Video Metadata Display Panel */}
               <div
                 data-testid="source-monitor-metadata-panel"
-                className="px-4 sm:px-5 py-3 border-b border-[#312F2B] space-y-2.5 bg-[#1A1917]/50"
+                className="px-4 sm:px-5 py-3 border-b border-[#312F2B] space-y-2.5 bg-[#1A1917]/50 min-w-0"
               >
                 {/* Row 1: Primary Video Title, Resolution Info & Upload Video CTA */}
-                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2.5 min-w-0">
                   <div className="flex flex-wrap items-center gap-2 min-w-0">
                     <h2 className="text-base font-serif-editorial font-semibold text-[#ECEAE4] tracking-tight">
                       1. Video Preview &amp; Timeline
@@ -4459,32 +4736,70 @@ export default function App() {
                         EXAMPLE VIDEO (DEMO)
                       </span>
                     )}
-                    <span
-                      data-testid="source-monitor-metadata"
-                      title={
-                        videoObjectUrl || frames.length > 0
-                          ? sourceMonitorResolution.detailText
-                          : 'No video loaded'
-                      }
-                      className="px-2 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-xs font-mono text-[#ECEAE4] truncate max-w-full sm:max-w-[340px]"
-                    >
-                      {videoObjectUrl || frames.length > 0
-                        ? sourceMonitorResolution.detailText
-                        : 'No video loaded'}
-                    </span>
+                    {hasLoadedVideo && (
+                      <span
+                        data-testid="source-monitor-metadata"
+                        title={sourceMonitorResolution.detailText}
+                        className="px-2 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-xs font-mono text-[#ECEAE4] truncate max-w-full sm:max-w-[340px]"
+                      >
+                        {sourceMonitorResolution.detailText}
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    {videoObjectUrl !== DEFAULT_SAMPLE_VIDEO_URL && (
+                    <div ref={videoDemosMenuRef} className="relative">
                       <button
                         type="button"
-                        data-testid="try-demo-trailer-header-pill"
-                        onClick={handleLoadBundledSampleVideo}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#E5A93C] hover:text-[#ECEAE4] bg-[#1A1917] hover:bg-[#2C2A26] border border-[#D4A853]/45 rounded-full transition-colors whitespace-nowrap cursor-pointer"
+                        data-testid="video-demos-dropdown-btn"
+                        aria-haspopup="menu"
+                        aria-expanded={isVideoDemosMenuOpen}
+                        onClick={() => setIsVideoDemosMenuOpen((prev) => !prev)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#E5A93C] hover:text-[#ECEAE4] bg-[#1A1917] hover:bg-[#2C2A26] border border-[#D4A853]/45 rounded-md transition-colors whitespace-nowrap cursor-pointer"
                       >
-                        <span>🎬 Try Demo Trailer: Avengers Doomsday</span>
+                        <span>Demos</span>
+                        <ChevronDown
+                          className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                            isVideoDemosMenuOpen ? 'rotate-180' : ''
+                          }`}
+                        />
                       </button>
-                    )}
+
+                      {isVideoDemosMenuOpen && (
+                        <div
+                          role="menu"
+                          data-testid="video-demos-dropdown-menu"
+                          className="absolute right-0 mt-1.5 z-40 w-64 rounded-md bg-[#1A1917] border border-[#3E3B36] shadow-2xl py-1 overflow-hidden"
+                        >
+                          <button
+                            type="button"
+                            role="menuitem"
+                            data-testid="video-demo-menu-avengers"
+                            onClick={() => {
+                              setIsVideoDemosMenuOpen(false);
+                              void handleLoadBundledSampleVideo();
+                            }}
+                            className="w-full text-left px-3 py-2 text-xs font-medium text-[#ECEAE4] hover:bg-[#2C2A26] hover:text-[#E5A93C] flex items-center gap-2 transition-colors cursor-pointer"
+                          >
+                            <span>🎬</span>
+                            <span className="truncate">Avengers: Doomsday (Trailer)</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            data-testid="video-demo-menu-interstellar"
+                            onClick={() => {
+                              setIsVideoDemosMenuOpen(false);
+                              void handleLoadInterstellarDockingDemo();
+                            }}
+                            className="w-full text-left px-3 py-2 text-xs font-medium text-[#ECEAE4] hover:bg-[#2C2A26] hover:text-[#E5A93C] flex items-center gap-2 transition-colors cursor-pointer"
+                          >
+                            <span>🚀</span>
+                            <span className="truncate">Interstellar — Docking Scene (1440p)</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
                     <input
                       ref={fileInputRef}
                       type="file"
@@ -4496,13 +4811,27 @@ export default function App() {
                       className="hidden"
                       id="video-upload-input"
                     />
-                    <label
-                      htmlFor="video-upload-input"
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#141311] bg-[#D97757] hover:bg-[#E28769] rounded-md cursor-pointer transition-colors whitespace-nowrap shadow-xs"
-                    >
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>Upload Video (.mp4, .mov, .webm)</span>
-                    </label>
+                    {hasLoadedVideo && (
+                      <>
+                        <label
+                          htmlFor="video-upload-input"
+                          data-testid="header-upload-video-btn"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#141311] bg-[#D97757] hover:bg-[#E28769] rounded-md cursor-pointer transition-colors whitespace-nowrap shadow-xs"
+                        >
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>Upload Video (.mp4, .mov, .webm)</span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={handleClearLoadedVideo}
+                          data-testid="video-monitor-clear-btn"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-mono bg-[#1A1917] hover:bg-rose-950/40 border border-[#312F2B] hover:border-rose-500/40 text-[#A6A29A] hover:text-rose-300 transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          <X className="w-3 h-3" />
+                          <span>Clear</span>
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
 
@@ -4548,9 +4877,13 @@ export default function App() {
                 </div>
                 )}
 
-                {/* Row 2: Secondary Inspection & Export Tools */}
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#2A2824]">
-                  <div className="flex flex-wrap items-center gap-1.5">
+                {/* Row 2: Secondary Inspection & Export Tools (shown only when a video is loaded) */}
+                {hasLoadedVideo && (
+                <div
+                  data-testid="source-monitor-secondary-toolbar"
+                  className="flex flex-wrap items-center justify-start gap-2 pt-2 border-t border-[#2A2824] w-full min-w-0"
+                >
+                  <div className="flex flex-wrap items-center justify-start gap-2 min-w-0">
                     {/* Trim Video Analysis Range Toggle Button */}
                     <button
                       type="button"
@@ -4758,6 +5091,7 @@ export default function App() {
                     </button>
                   </div>
                 </div>
+                )}
               </div>
 
               {/* Video Canvas / Framer Motion Drag & Drop Viewport */}
@@ -4884,7 +5218,9 @@ export default function App() {
                   }
                   handleCaptureMagnifierZoomSnapshot(clickNormX, clickNormY);
                 }}
-                className={`relative bg-black border-2 border-[#1A1917] overflow-hidden ${
+                className={`relative border-2 border-[#1A1917] overflow-hidden ${
+                  hasLoadedVideo ? 'bg-black' : 'flex-1 flex flex-col bg-[#0B0C0E]'
+                } ${
                   isMagnifierActive ? 'cursor-none touch-none select-none' : ''
                 }`}
               >
@@ -5073,7 +5409,7 @@ export default function App() {
                   )}
                 </AnimatePresence>
 
-                {videoObjectUrl ? (
+                {videoObjectUrl && !videoPlaybackError ? (
                   <video
                     key={videoObjectUrl}
                     ref={videoRef}
@@ -5108,10 +5444,34 @@ export default function App() {
                     onPlay={() => setIsVideoPlaying(true)}
                     onPause={() => setIsVideoPlaying(false)}
                     onEnded={() => setIsVideoPlaying(false)}
-                    onError={() => setIsVideoPlaying(false)}
+                    onCanPlay={(e) => {
+                      const el = e.currentTarget;
+                      if (pendingDemoAutoplayRef.current === videoObjectUrl) {
+                        pendingDemoAutoplayRef.current = null;
+                        if (videoObjectUrl === DEFAULT_SAMPLE_VIDEO_URL) {
+                          el.currentTime = 0;
+                          setCurrentPlayerTime(0);
+                        }
+                        el.play().catch(() => {
+                          el.muted = true;
+                          el.play().catch(() => {});
+                        });
+                      }
+                    }}
+                    onError={(e) => {
+                      setIsVideoPlaying(false);
+                      const mediaErr = e.currentTarget.error;
+                      const detail = mediaErr?.message?.trim() || (
+                        mediaErr?.code === 4
+                          ? 'Unsupported media format or codec in this player.'
+                          : 'Unable to decode video stream in this player.'
+                      );
+                      setVideoPlaybackError(detail);
+                    }}
                     onTimeUpdate={(e) => setCurrentPlayerTime(e.currentTarget.currentTime)}
                     onLoadedMetadata={(e) => {
                       const el = e.currentTarget;
+                      setVideoPlaybackError(null);
                       if (el.duration && Number.isFinite(el.duration)) {
                         setVideoDuration(el.duration);
                       }
@@ -5120,7 +5480,10 @@ export default function App() {
                       const width = el.videoWidth || 1146;
                       const height = el.videoHeight || 480;
                       let detectedFps =
-                        videoObjectUrl === DEFAULT_SAMPLE_VIDEO_URL ? 24 : 30;
+                        videoObjectUrl === DEFAULT_SAMPLE_VIDEO_URL ||
+                        videoObjectUrl === INTERSTELLAR_DOCKING_VIDEO_URL
+                          ? 24
+                          : 30;
                       try {
                         const streamEl = el as HTMLVideoElement & {
                           captureStream?: () => MediaStream;
@@ -5147,14 +5510,17 @@ export default function App() {
                         mimeType,
                       });
 
-                      // Seek to the live-action shot of Doctor Doom (00:28.0) on initial load
-                      if (
-                        videoObjectUrl === DEFAULT_SAMPLE_VIDEO_URL &&
-                        el.currentTime < 0.5 &&
-                        el.duration >= 30
-                      ) {
-                        el.currentTime = 28.0;
-                        setCurrentPlayerTime(28.0);
+                      // Start Avengers: Doomsday demo cleanly from 00:00.0
+                      if (videoObjectUrl === DEFAULT_SAMPLE_VIDEO_URL) {
+                        el.currentTime = 0;
+                        setCurrentPlayerTime(0);
+                      }
+                      if (pendingDemoAutoplayRef.current === videoObjectUrl) {
+                        pendingDemoAutoplayRef.current = null;
+                        el.play().catch(() => {
+                          el.muted = true;
+                          el.play().catch(() => {});
+                        });
                       }
                     }}
                     className="w-full aspect-video max-h-[340px] object-contain bg-black transition-[filter] duration-150"
@@ -5175,11 +5541,23 @@ export default function App() {
                       style={{ filter: getHighContrastVideoFilter(isHighContrast) }}
                       className="w-full h-full object-contain transition-[filter] duration-150"
                     />
+                    {(interstellarFallbackHint || videoPlaybackError) && (
+                      <div
+                        data-testid={
+                          videoPlaybackError
+                            ? 'video-playback-error-hint'
+                            : 'interstellar-fallback-hint'
+                        }
+                        className="absolute bottom-2.5 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-[#0B0C0E]/85 border border-[#D4A853]/40 text-[11px] font-mono text-[#E5A93C] backdrop-blur-xs whitespace-nowrap pointer-events-none"
+                      >
+                        {videoPlaybackError || interstellarFallbackHint}
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <div
                     data-testid="empty-video-dropzone"
-                    className="relative aspect-video max-h-[340px] w-full bg-[#0B0C0E] flex flex-col items-center justify-center text-center p-6 sm:p-8 gap-3.5 border-2 border-dashed border-[#383530] hover:border-[#D97757]/65 transition-colors"
+                    className="relative flex-1 min-h-[340px] w-full bg-[#0B0C0E] flex flex-col items-center justify-center text-center p-6 sm:p-8 gap-3.5 border-2 border-dashed border-[#383530] hover:border-[#D97757]/65 transition-colors"
                   >
                     <div className="w-12 h-12 rounded-2xl bg-[#D97757]/15 border border-[#D97757]/40 flex items-center justify-center text-[#D97757]">
                       <Film className="w-5 h-5" />
@@ -5200,14 +5578,6 @@ export default function App() {
                         <Upload className="w-3.5 h-3.5" />
                         <span>Upload Video (.mp4, .mov, .webm)</span>
                       </label>
-                      <button
-                        type="button"
-                        data-testid="try-demo-trailer-pill"
-                        onClick={handleLoadBundledSampleVideo}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-mono font-medium text-[#E5A93C] hover:text-[#ECEAE4] bg-[#141311] hover:bg-[#22211E] border border-[#D4A853]/45 rounded-full transition-colors cursor-pointer"
-                      >
-                        <span>🎬 Try Demo Trailer: Avengers Doomsday</span>
-                      </button>
                     </div>
                   </div>
                 )}
@@ -5361,7 +5731,11 @@ export default function App() {
               )}
 
               {/* Scrubber Timeline Slider + Visual Bookmark Indicators + Bookmark & Capture Buttons */}
-              <div className="px-5 py-3.5 border-t border-[#312F2B] flex flex-col gap-2.5 bg-[#1A1917]">
+              {hasLoadedVideo && (
+              <div
+                data-testid="source-monitor-scrubber-section"
+                className="px-5 py-3.5 border-t border-[#312F2B] flex flex-col gap-2.5 bg-[#1A1917]"
+              >
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex-1 min-w-[200px] flex items-center gap-3">
                     <button
@@ -6019,6 +6393,7 @@ export default function App() {
                   </div>
                 )}
               </div>
+              )}
 
               {/* D3-Based Visual Similarity Heatmap directly under the Video Scrubber (Shown only when DevTools unlocked & telemetry enabled) */}
               {isDevUnlocked && showDevTelemetry && (
@@ -6444,7 +6819,8 @@ export default function App() {
             </div>
           </section>
 
-          {/* Section 2: Horizontal Extracted Keyframes Filmstrip */}
+          {/* Section 2: Horizontal Extracted Keyframes Filmstrip (shown only when a video is loaded) */}
+          {hasLoadedVideo && (
           <Filmstrip
             frames={frames}
             videoFilename={videoFilename}
@@ -6486,8 +6862,10 @@ export default function App() {
               }
             }}
           />
+          )}
 
           {/* Section 3: Results Dashboard & Utilities */}
+          {showSearchResultsSection && (
           <ResultsDashboard
             geminiReport={geminiReport}
             lensMatches={lensMatches}
@@ -6568,6 +6946,7 @@ export default function App() {
               })
             }
           />
+          )}
           </div>
         </main>
       </div>
@@ -6634,8 +7013,8 @@ export default function App() {
         </div>
       </footer>
 
-      {/* Persistent Bottom-Right Mini-Player Overlay when DevTools is unlocked and 'Songs' tab is not active */}
-      {isDevToolsUnlocked && (
+      {/* Persistent Bottom-Right Mini-Player Overlay when Songs is unlocked and 'Songs' tab is not active */}
+      {isSongsUnlocked && (
         <StudioMiniPlayerOverlay
           isVisible={studioWorkstationMode !== 'songs'}
           onMaximize={() => setStudioWorkstationMode('songs')}
@@ -6703,7 +7082,19 @@ export default function App() {
         />
       )}
 
-      {/* Secret Developer & Pro Studio Unlock Modal */}
+      {/* Subtle Access Unlock Toast */}
+      {unlockToastMessage && (
+        <div
+          role="status"
+          data-testid="access-unlock-toast"
+          className="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-lg bg-[#1A1917] border border-[#D4A853]/65 text-xs font-mono text-[#F5D68B] shadow-2xl flex items-center gap-2"
+        >
+          <Unlock className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+          <span>{unlockToastMessage}</span>
+        </div>
+      )}
+
+      {/* Secret Access Passcode Modal (2-second logo-hold unlock) */}
       {isDevToolsPasswordModalOpen && (
         <div
           role="dialog"
@@ -6720,13 +7111,13 @@ export default function App() {
                   id="devtools-password-modal-title"
                   className="text-sm font-serif-editorial font-semibold text-[#ECEAE4]"
                 >
-                  Unlock Developer &amp; Pro Studio
+                  Enter Access Passcode
                 </h2>
               </div>
               <button
                 type="button"
                 onClick={() => setIsDevToolsPasswordModalOpen(false)}
-                aria-label="Close developer unlock prompt"
+                aria-label="Close access passcode prompt"
                 className="p-1 text-[#A6A29A] hover:text-[#ECEAE4] rounded cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -6736,7 +7127,24 @@ export default function App() {
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                if (devToolsPasswordInput.trim() === developerPassword) {
+                const enteredPasscode = devToolsPasswordInput.trim();
+                if (enteredPasscode === 'Near') {
+                  setIsSongsUnlocked(true);
+                  try {
+                    sessionStorage.setItem(LOCAL_STORAGE_SONGS_UNLOCKED_KEY, 'true');
+                    if (rememberDevToolsUnlock) {
+                      localStorage.setItem(LOCAL_STORAGE_SONGS_UNLOCKED_KEY, 'true');
+                    } else {
+                      localStorage.removeItem(LOCAL_STORAGE_SONGS_UNLOCKED_KEY);
+                    }
+                  } catch {
+                    // ignore storage errors
+                  }
+                  setIsDevToolsPasswordModalOpen(false);
+                  setDevToolsPasswordError(null);
+                  setDevToolsPasswordInput('');
+                  showUnlockToast('Music Studio Unlocked');
+                } else if (enteredPasscode === developerPassword) {
                   setIsDevToolsUnlocked(true);
                   setShowDevTelemetry(true);
                   try {
@@ -6752,14 +7160,15 @@ export default function App() {
                   setIsDevToolsPasswordModalOpen(false);
                   setDevToolsPasswordError(null);
                   setDevToolsPasswordInput('');
+                  showUnlockToast('Developer Tools Unlocked');
                 } else {
-                  setDevToolsPasswordError('Incorrect developer password. Please try again.');
+                  setDevToolsPasswordError('Invalid passcode');
                 }
               }}
               className="p-5 space-y-4"
             >
               <p className="text-xs text-[#A6A29A] leading-relaxed">
-                Enter the developer password to unlock the 🎵 Songs music studio, Engine A / Engine B controls, side-by-side comparison tools, raw telemetry, and DevTools diagnostics.
+                Enter your access passcode to unlock studio diagnostics or hidden audio workspace features.
               </p>
 
               <div className="space-y-1.5">
@@ -6767,7 +7176,7 @@ export default function App() {
                   htmlFor="devtools-password-input"
                   className="block text-xs font-mono text-[#ECEAE4]"
                 >
-                  DEVELOPER PASSWORD
+                  ACCESS PASSCODE
                 </label>
                 <input
                   id="devtools-password-input"
@@ -6779,7 +7188,7 @@ export default function App() {
                     setDevToolsPasswordInput(e.target.value);
                     if (devToolsPasswordError) setDevToolsPasswordError(null);
                   }}
-                  placeholder="Enter password..."
+                  placeholder="Enter passcode..."
                   className="w-full px-3 py-2 rounded-md bg-[#141311] border border-[#312F2B] focus:border-[#D4A853] text-xs font-mono text-[#ECEAE4] focus:outline-none"
                 />
                 {devToolsPasswordError && (
@@ -6800,7 +7209,7 @@ export default function App() {
                   data-testid="devtools-remember-me-checkbox"
                   className="rounded border-[#312F2B] bg-[#141311] accent-[#D4A853] cursor-pointer"
                 />
-                <span>Remember me on this device (keep Studio unlocked)</span>
+                <span>Remember access on this device</span>
               </label>
 
               <div className="flex items-center justify-end gap-2 pt-1">
@@ -6817,7 +7226,7 @@ export default function App() {
                   className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-[#D4A853] hover:bg-[#E0B765] text-xs font-semibold text-[#0B0C0E] transition-colors cursor-pointer"
                 >
                   <Unlock className="w-3.5 h-3.5" />
-                  <span>Unlock Studio</span>
+                  <span>Unlock</span>
                 </button>
               </div>
             </form>

@@ -15,8 +15,6 @@ import {
   ChevronRight,
   X,
   Eye,
-  Shield,
-  ShieldOff,
   Loader2,
   BookOpen,
   History,
@@ -39,6 +37,7 @@ import {
   recordQuickSearchHistory,
   recordQuickViewedHistory,
 } from './GoogleQuickHistoryDrawer';
+import { useGlobalSafeMode } from '../utils/safeModeStore';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -50,8 +49,7 @@ type QuickCategory =
   | 'movies_tv'
   | 'gaming'
   | 'music'
-  | 'social'
-  | 'unfiltered';
+  | 'social';
 
 const CATEGORY_PILLS: { id: QuickCategory; label: string }[] = [
   { id: 'auto', label: '✨ Auto' },
@@ -60,7 +58,6 @@ const CATEGORY_PILLS: { id: QuickCategory; label: string }[] = [
   { id: 'gaming', label: '🎮 Gaming' },
   { id: 'music', label: '🎵 Music' },
   { id: 'social', label: '📱 Social' },
-  { id: 'unfiltered', label: '🔓 Unfiltered (18+)' },
 ];
 
 function getSavedCustomBlockedDomains(): string {
@@ -1325,7 +1322,8 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
   const [inputValue, setInputValue] = useState('');
   const [activeTab, setActiveTab] = useState<QuickTab>('all');
   const [category, setCategory] = useState<QuickCategory>('auto');
-  const [safeSearchOff, setSafeSearchOff] = useState(false);
+  const [globalSafeMode] = useGlobalSafeMode();
+  const safeSearchOff = !globalSafeMode;
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1471,15 +1469,12 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
       query: string,
       tab: QuickTab,
       page: number,
-      overrides?: { safeSearchOff?: boolean; category?: QuickCategory }
+      overrides?: { category?: QuickCategory }
     ) => {
       const trimmed = query.trim();
       if (!trimmed) return;
       const effectiveCategory = overrides?.category ?? category;
-      const effectiveSafeSearch =
-        effectiveCategory === 'unfiltered'
-          ? true
-          : (overrides?.safeSearchOff ?? safeSearchOff);
+      const effectiveSafeSearch = !globalSafeMode;
 
       setLoading(true);
       setError(null);
@@ -1575,7 +1570,7 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
         setLoading(false);
       }
     },
-    [safeSearchOff, resolvedSearxng, category]
+    [globalSafeMode, resolvedSearxng, category]
   );
 
   const handleLoadMoreImages = async () => {
@@ -1583,7 +1578,7 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
     setLoadingMore(true);
     setError(null);
     try {
-      const effectiveSafeSearch = category === 'unfiltered' ? true : safeSearchOff;
+      const effectiveSafeSearch = !globalSafeMode;
       const customBlockedDomains = getSavedCustomBlockedDomains();
       const blockedList = parseBlockedDomainSet(customBlockedDomains);
 
@@ -1705,15 +1700,10 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
 
   const handleCategoryChange = (nextCategory: QuickCategory) => {
     setCategory(nextCategory);
-    const nextSafe = nextCategory === 'unfiltered' ? true : safeSearchOff;
-    if (nextCategory === 'unfiltered') {
-      setSafeSearchOff(true);
-    }
     if (hasSearched && currentQuery) {
       setPageno(1);
       doSearch(currentQuery, activeTab, 1, {
         category: nextCategory,
-        safeSearchOff: nextSafe,
       });
     }
   };
@@ -2277,7 +2267,7 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
           {/* Category Pills Bar */}
           {renderCategoryPills(false)}
 
-          {/* Sub-tabs + SafeSearch toggle + companion bar */}
+          {/* Sub-tabs + companion bar */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1">
               {TAB_CONFIG.map(({ id, label, Icon }) => (
@@ -2294,28 +2284,6 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
                   {label}
                 </button>
               ))}
-              <button
-                onClick={() => {
-                  const next = !safeSearchOff;
-                  setSafeSearchOff(next);
-                  if (hasSearched && currentQuery) {
-                    doSearch(currentQuery, activeTab, pageno, { safeSearchOff: next });
-                  }
-                }}
-                className={`ml-1 sm:ml-2 inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 text-[11px] font-mono rounded-md border transition-colors ${
-                  safeSearchOff
-                    ? 'bg-orange-500/15 text-orange-400 border-orange-500/30'
-                    : 'bg-[#1E1D1A] text-[#6B6965] border-[#2C2A26] hover:text-[#A6A29A]'
-                }`}
-                title={safeSearchOff ? 'SafeSearch: OFF' : 'SafeSearch: ON'}
-              >
-                {safeSearchOff ? (
-                  <ShieldOff className="w-3 h-3" />
-                ) : (
-                  <Shield className="w-3 h-3" />
-                )}
-                {safeSearchOff ? 'Safe: Off' : 'Safe: On'}
-              </button>
             </div>
             <CompanionBar />
           </div>

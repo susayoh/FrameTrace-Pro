@@ -109,7 +109,6 @@ export const INTENT_CATEGORY_OPTIONS: Array<{
   { id: 'gaming', label: '🎮 Gaming', shortLabel: 'Gaming' },
   { id: 'music', label: '🎵 Music', shortLabel: 'Music' },
   { id: 'social', label: '📱 Social', shortLabel: 'Social' },
-  { id: 'unfiltered', label: '🔓 Unfiltered (18+)', shortLabel: 'Unfiltered (18+)' },
 ];
 
 export const DEFAULT_SEARXNG_INSTANCE_URL = 'https://my-searxng-w0oz.onrender.com';
@@ -218,11 +217,13 @@ export function stripClientSearchEngineNames(
 
 export function detectClientPreviewCategory(
   rawQuery: string,
-  subjectCat?: DescriptionSubjectCategory
+  subjectCat?: DescriptionSubjectCategory,
+  allowUnfiltered = false
 ): Exclude<SearchIntentCategory, 'auto'> | null {
   const q = rawQuery.trim();
   if (!q && (!subjectCat || subjectCat === 'any')) return null;
   if (
+    allowUnfiltered &&
     /\b(adult\s+actress|pornstar|porn\s+star|adult\s+film|adult\s+video|adult\s+performer|adult\s+model|nsfw|18\+|xxx|hentai|rule\s*34|r34|gravure|uncensored|erotic|nude|topless|onlyfans|fansly|manyvids|brazzers|vixen|tushy|blacked|deeper\.com|naughty\s*america|reality\s*kings|bangbros|mofos|babes\.com|twistys|digital\s*playground|wicked\s*pictures|evil\s*angel|dorcel|jav\b|dmm\.co\.jp|fc2\s*ppv|iafd|boobpedia|babepedia|freeones|pornhub|xvideos|xnxx|spankbang|eporner|redgifs|xhamster|youporn|redtube|camgirl|chaturbate|stripchat)\b/i.test(
       q
     )
@@ -1499,8 +1500,8 @@ export function parseDescribeApiResponse(params: {
       googleVideosCount: Number(rawStatus.googleVideosCount ?? nextSerpResults.length),
       googleWebCount: Number(rawStatus.googleWebCount ?? 0),
       yandexWebCount: Number(rawStatus.yandexWebCount ?? 0),
-      safeSearchOff: Boolean(rawStatus.safeSearchOff ?? safeSearchOff),
-      autoSafeSearchOff: Boolean(rawStatus.autoSafeSearchOff),
+      safeSearchOff: Boolean(safeSearchOff),
+      autoSafeSearchOff: false,
       intentDetected: rawStatus.intentDetected,
       intentLabel: rawStatus.intentLabel,
       resolvedCategory:

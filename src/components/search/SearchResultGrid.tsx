@@ -336,11 +336,6 @@ export const SearchResultGrid: React.FC<SearchResultGridProps> = ({
                 Accuracy Geared: {serpapiStatus.intentLabel}
               </span>
             )}
-            {serpapiStatus.autoSafeSearchOff && (
-              <span className="px-2 py-0.5 rounded bg-[#E5A93C]/15 border border-[#E5A93C]/40 text-[#E5A93C]">
-                SafeSearch Off Auto-Enabled
-              </span>
-            )}
             {typeof serpapiStatus.irrelevantFilteredCount === 'number' &&
               serpapiStatus.irrelevantFilteredCount > 0 && (
                 <span className="px-2 py-0.5 rounded bg-[#252422] border border-[#383632] text-[#A6A29A]">

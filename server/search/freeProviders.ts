@@ -229,6 +229,7 @@ export async function fetchDirectRedditSearch(
     for (const child of children) {
       const post = child?.data;
       if (!post || typeof post !== 'object') continue;
+      if (!safeSearchOff && post.over_18 === true) continue;
 
       const rawTitle = decodeHtmlEntities(String(post.title || '').trim());
       if (!rawTitle) continue;

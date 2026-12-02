@@ -48,19 +48,22 @@ import {
   resolveActiveSerperApiKey,
   resolveSearchProviderMode,
 } from './serperProvider';
+import {
+  filterVisualMatchesForSafeMode,
+  FRAMETRACE_UNAVAILABLE_MESSAGE,
+  sanitizeServerErrorMessage,
+} from './qaEngine';
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    throw new Error(
-      'GEMINI_API_KEY is not configured. Please check the Settings > Secrets panel in AI Studio.'
-    );
+    throw new Error(FRAMETRACE_UNAVAILABLE_MESSAGE);
   }
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
       headers: {
-        'User-Agent': 'aistudio-build',
+        'User-Agent': 'FrameTrace-Engine/1.0',
       },
     },
   });
@@ -642,7 +645,9 @@ Use Google Search Grounding to simultaneously:
             }
           }
         }
-        groundedLinks = deprioritizeWikipediaLinks(groundedLinks);
+        groundedLinks = deprioritizeWikipediaLinks(
+          filterVisualMatchesForSafeMode(groundedLinks, safeSearchOff)
+        );
       } else {
         // Gemini failed/quota exhausted, but SerpApi succeeded! Build a report anchored on the top raw visual match.
         const topRaw = rawVisualMatches[0];
@@ -755,28 +760,30 @@ Use Google Search Grounding to simultaneously:
 
       // Synthesize Gemini grounded matches ONLY as secondary context when SerpApi did not return raw matches,
       // and NEVER allow Gemini to overwrite or discard Raw Visual Matches from Google Lens / Yandex!
-      const geminiSynthesizedMatches = synthesizeVisualMatchesFromGeminiReport(
-        currentReport,
-        conditionedFrames
-      )
-        .filter(
-          (m) =>
-            !m.domain.toLowerCase().includes('wikipedia.org') &&
-            !m.url.toLowerCase().includes('wikipedia.org/wiki/')
-        )
-        .map((m) => ({
-          ...m,
-          discoveryTier: 'tier1_fast' as const,
-          publishedDate: parsed.firstSeenOrReleaseDate || '2024-07-28',
-        }));
+      const geminiSynthesizedMatches = filterVisualMatchesForSafeMode(
+        synthesizeVisualMatchesFromGeminiReport(currentReport, conditionedFrames)
+          .filter(
+            (m) =>
+              !m.domain.toLowerCase().includes('wikipedia.org') &&
+              !m.url.toLowerCase().includes('wikipedia.org/wiki/')
+          )
+          .map((m) => ({
+            ...m,
+            discoveryTier: 'tier1_fast' as const,
+            publishedDate: parsed.firstSeenOrReleaseDate || '2024-07-28',
+          })),
+        safeSearchOff
+      );
 
-      const initialMatches =
+      const initialMatches = filterVisualMatchesForSafeMode(
         rawVisualMatches.length > 0
           ? mergePreservingRawVisualMatches({
               rawVisualMatches,
               secondaryMatches: geminiSynthesizedMatches,
             })
-          : geminiSynthesizedMatches;
+          : geminiSynthesizedMatches,
+        safeSearchOff
+      );
 
       const serpDetailSuffix = serpapiStatus.called
         ? ` · SerpApi: ${serpapiStatus.lensMatchesCount} Lens + ${serpapiStatus.yandexMatchesCount} Yandex matches (${serpapiStatus.callsMade} calls)`
@@ -834,13 +841,15 @@ Use Google Search Grounding to simultaneously:
       });
 
       // Keep Raw Visual Matches (ranked by frame hit count) at the top without letting Gemini overwrite them
-      let rankedMatches =
+      let rankedMatches = filterVisualMatchesForSafeMode(
         rawVisualMatches.length > 0
           ? mergePreservingRawVisualMatches({
               rawVisualMatches,
               secondaryMatches: provenanceRanked,
             })
-          : provenanceRanked;
+          : provenanceRanked,
+        safeSearchOff
+      );
 
       currentReport = attachSerpTelemetryAndRawMatches(
         {
@@ -1152,13 +1161,15 @@ Run targeted exact-match quoted searches on extracted @handles, verbatim 5-10 wo
         totalFrames: conditionedFrames.length,
       });
 
-      rankedMatches =
+      rankedMatches = filterVisualMatchesForSafeMode(
         rawVisualMatches.length > 0
           ? mergePreservingRawVisualMatches({
               rawVisualMatches,
               secondaryMatches: tier2Provenance,
             })
-          : tier2Provenance;
+          : tier2Provenance,
+        safeSearchOff
+      );
 
       telemetry = updateStageInTelemetry(
         telemetry,
@@ -1208,18 +1219,19 @@ Run targeted exact-match quoted searches on extracted @handles, verbatim 5-10 wo
       }
     } catch (err: unknown) {
       const rawMessage =
-        err instanceof Error ? err.message : 'Hybrid trace pipeline encountered an error.';
+        err instanceof Error ? err.message : '';
+      const cleanMessage = sanitizeServerErrorMessage(rawMessage);
       if (wantsSse) {
         sendSseEvent({
           type: 'error',
-          error: rawMessage,
+          error: cleanMessage,
           serpapiStatus,
           rawVisualMatches,
         });
         res.end();
       } else {
         res.status(200).json({
-          error: rawMessage,
+          error: cleanMessage,
           serpapiStatus,
           rawVisualMatches,
         });

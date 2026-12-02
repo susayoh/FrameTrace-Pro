@@ -24,6 +24,7 @@ import {
   Users,
   Newspaper,
   Tag,
+  ChevronDown,
 } from 'lucide-react';
 import {
   AggregatedLensMatch,
@@ -48,6 +49,11 @@ import {
 } from '../utils/frameMath';
 import { compressCanvasToJpegUnder450KB, cropFrameDataUrl } from '../utils/videoExtractor';
 import { BrandLogoMark } from './StartupSplashScreen';
+import {
+  FRAMETRACE_RATE_LIMIT_MESSAGE,
+  sanitizeFrameTraceErrorMessage,
+  useGlobalSafeMode,
+} from '../utils/safeModeStore';
 
 export interface ReverseImageSearchPanelProps {
   serpApiKey: string;
@@ -313,8 +319,34 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
   const loupeCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const dropZoneRef = useRef<HTMLDivElement | null>(null);
   const dragDepthRef = useRef<number>(0);
+  const [globalSafeMode] = useGlobalSafeMode();
   const [rateLimitRetryMessage, setRateLimitRetryMessage] = useState<string | null>(null);
   const [isGeminiCooldownFallback, setIsGeminiCooldownFallback] = useState<boolean>(false);
+  const [isImageDemosMenuOpen, setIsImageDemosMenuOpen] = useState<boolean>(false);
+  const imageDemosMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!isImageDemosMenuOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (
+        imageDemosMenuRef.current &&
+        !imageDemosMenuRef.current.contains(event.target as Node)
+      ) {
+        setIsImageDemosMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsImageDemosMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isImageDemosMenuOpen]);
 
   useEffect(() => {
     setRateLimitRetryMessage(null);
@@ -648,7 +680,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
         const callGeminiImageSearch = async (): Promise<{
           ok: boolean;
           status: number;
-          data: { report?: GeminiDetectiveReport; error?: string } | null;
+          data: { report?: GeminiDetectiveReport; error?: string; code?: string } | null;
           errorText: string;
           isRateLimit: boolean;
         }> => {
@@ -667,14 +699,19 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
               videoFilename: loadedImage.filename,
               searchMode: 'standard',
               videoDurationSeconds: 1,
+              safeSearchOff: !globalSafeMode,
             }),
           });
 
           const rawText = await resp.text();
-          let data: { report?: GeminiDetectiveReport; error?: string } | null = null;
+          let data: { report?: GeminiDetectiveReport; error?: string; code?: string } | null = null;
           if (rawText) {
             try {
-              data = JSON.parse(rawText) as { report?: GeminiDetectiveReport; error?: string };
+              data = JSON.parse(rawText) as {
+                report?: GeminiDetectiveReport;
+                error?: string;
+                code?: string;
+              };
             } catch {
               data = null;
             }
@@ -683,7 +720,8 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
             data?.error || (!resp.ok ? rawText || `Image search returned status ${resp.status}` : '');
           const isRateLimit =
             resp.status === 429 ||
-            /429|RESOURCE_EXHAUSTED|rate[\s_-]*limit/i.test(errorText);
+            data?.code === 'GEMINI_QUOTA_EXCEEDED' ||
+            /429|RESOURCE_EXHAUSTED|rate[\s_-]*limit|temporarily busy|quota/i.test(errorText);
 
           return {
             ok: resp.ok && !data?.error,
@@ -712,7 +750,9 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
             setIsGeminiCooldownFallback(true);
           } else {
             setImageGeminiError(
-              geminiAttempt.errorText || `Image search returned status ${geminiAttempt.status}`
+              sanitizeFrameTraceErrorMessage(
+                geminiAttempt.errorText || `Image search returned status ${geminiAttempt.status}`
+              )
             );
           }
         } else if (geminiAttempt.data?.report) {
@@ -750,13 +790,14 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
             formattedTime: 'Still Image',
             dataUrl: activeDataUrl,
             clientSerpApiKey: serpApiKey,
+            safeSearchOff: !globalSafeMode,
           }),
         });
 
         const lensData = await lensResp.json();
         if (!lensResp.ok || lensData.error) {
           if (nextMatches.length === 0) {
-            setImageLensError(lensData.error || 'Google Lens image query failed');
+            setImageLensError(sanitizeFrameTraceErrorMessage(lensData.error));
           }
         } else if (Array.isArray(lensData.matches) && lensData.matches.length > 0) {
           const aggregated = aggregateAndRankLensMatches(
@@ -794,8 +835,8 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
         }
       );
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Unexpected network error during reverse image search.';
-      setImageGeminiError(msg);
+      const msg = err instanceof Error ? err.message : '';
+      setImageGeminiError(sanitizeFrameTraceErrorMessage(msg));
     } finally {
       setRateLimitRetryMessage(null);
       setImageProgressPercent(100);
@@ -1059,6 +1100,46 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
             </span>
           )}
 
+          <div ref={imageDemosMenuRef} className="relative">
+            <button
+              type="button"
+              data-testid="image-demos-dropdown-btn"
+              aria-haspopup="menu"
+              aria-expanded={isImageDemosMenuOpen}
+              onClick={() => setIsImageDemosMenuOpen((prev) => !prev)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#E5A93C] hover:text-[#ECEAE4] bg-[#22211E] hover:bg-[#2C2A26] border border-[#D4A853]/45 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <span>Demos</span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                  isImageDemosMenuOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {isImageDemosMenuOpen && (
+              <div
+                role="menu"
+                data-testid="image-demos-dropdown-menu"
+                className="absolute right-0 mt-1.5 z-40 w-60 rounded-md bg-[#1A1917] border border-[#3E3B36] shadow-2xl py-1 overflow-hidden"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="image-demo-menu-gargantua"
+                  onClick={() => {
+                    setIsImageDemosMenuOpen(false);
+                    handleLoadDemoGargantua();
+                  }}
+                  className="w-full text-left px-3 py-2 text-xs font-medium text-[#ECEAE4] hover:bg-[#2C2A26] hover:text-[#E5A93C] flex items-center gap-2 transition-colors cursor-pointer"
+                >
+                  <span>✨</span>
+                  <span className="truncate">Interstellar — Gargantua (IMAX)</span>
+                </button>
+              </div>
+            )}
+          </div>
+
           {loadedImage && (
             <button
               type="button"
@@ -1201,17 +1282,6 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                 </button>
               </div>
             )}
-          </div>
-
-          <div className="flex items-center justify-center">
-            <button
-              type="button"
-              data-testid="try-demo-photo-gargantua-btn"
-              onClick={handleLoadDemoGargantua}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#141311] hover:bg-[#2C2A26] border border-[#D4A853]/45 text-xs font-mono text-[#E5A93C] hover:text-[#ECEAE4] transition-colors cursor-pointer"
-            >
-              <span>✨ Try Demo Photo: Interstellar Gargantua</span>
-            </button>
           </div>
         </div>
       ) : (
@@ -1651,25 +1721,8 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
               </div>
             )}
 
-            {/* Compact Clickable Demo Pill below dropzone */}
-            <div className="pt-2 border-t border-[#2A2824] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
-              <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
-                <button
-                  type="button"
-                  data-testid="try-demo-photo-gargantua-btn"
-                  onClick={handleLoadDemoGargantua}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border transition-colors cursor-pointer ${
-                    loadedImage.filename === 'gargantua.jpg'
-                      ? 'bg-[#D4A853]/20 border-[#D4A853] text-[#F5D68B] font-semibold'
-                      : 'bg-[#141311] hover:bg-[#2C2A26] border-[#D4A853]/45 text-[#E5A93C] hover:text-[#ECEAE4]'
-                  }`}
-                >
-                  <span>✨ Try Demo Photo: Interstellar Gargantua</span>
-                </button>
-              </div>
-              <span className="text-[10px] text-[#6E6A63]">
-                Isolated from Reverse Video Search
-              </span>
+            <div className="pt-2 border-t border-[#2A2824] flex items-center justify-end text-[10px] font-mono text-[#6E6A63]">
+              <span>Isolated from Reverse Video Search</span>
             </div>
           </div>
         </div>
@@ -1765,7 +1818,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
               >
                 <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
                 <p className="text-amber-100 leading-relaxed font-medium">
-                  Gemini AI temporarily busy (60s cooldown). Use instant visual matchers below.
+                  {FRAMETRACE_RATE_LIMIT_MESSAGE}
                 </p>
               </div>
             )}
@@ -1955,7 +2008,9 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
             <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
             <div className="space-y-0.5">
               <p className="font-semibold text-rose-200">Image Search Notice</p>
-              <p className="text-rose-300/90">{imageGeminiError}</p>
+              <p className="text-rose-300/90">
+                {sanitizeFrameTraceErrorMessage(imageGeminiError)}
+              </p>
             </div>
           </div>
         </div>

@@ -608,13 +608,28 @@ export async function detectSearchIntent(
     aiClient?: GoogleGenAI | null;
     useGeminiFallback?: boolean;
     timeoutMs?: number;
+    safeSearchOff?: boolean;
   } = {}
 ): Promise<DetectedIntentResult> {
-  const heuristicResult = detectSearchIntentHeuristics(
+  let heuristicResult = detectSearchIntentHeuristics(
     query,
     options.requestedCategory || 'auto',
     options.subjectCategory
   );
+
+  // Enforce Global Safe Mode: when safeSearchOff === false, never escalate to 'unfiltered'
+  if (options.safeSearchOff === false && heuristicResult.resolvedCategory === 'unfiltered') {
+    heuristicResult = {
+      category: 'general',
+      resolvedCategory: 'general',
+      reason: 'Global Safe Mode active — filtering under General profile',
+      intentReason: 'Global Safe Mode active — filtering under General profile',
+      profile: SEARCH_PROFILES.general,
+      confidence: 'medium',
+      source: 'fallback',
+      matchedKeywords: [],
+    };
+  }
 
   // If explicit category or local heuristic matched, return immediately (0ms, 0 API quota)
   if (heuristicResult.source === 'explicit' || heuristicResult.source === 'heuristic') {
@@ -636,7 +651,7 @@ export async function detectSearchIntent(
           apiKey: envKey,
           httpOptions: {
             headers: {
-              'User-Agent': 'aistudio-build',
+              'User-Agent': 'FrameTrace-Engine/1.0',
             },
           },
         });

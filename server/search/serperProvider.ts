@@ -934,10 +934,10 @@ export async function serperWebSearch(
   const payload: Record<string, unknown> = {
     q: cleanQuery,
     num: Math.max(1, Math.min(100, num)),
+    safe: options.safeSearchOff ? 'off' : 'active',
   };
   if (options.safeSearchOff) {
     payload.gl = 'us';
-    payload.safe = 'off';
   }
 
   const resp = await fetchImpl('https://google.serper.dev/search', {
@@ -1043,10 +1043,10 @@ export async function serperVideoSearch(
   const payload: Record<string, unknown> = {
     q: cleanQuery,
     num: Math.max(1, Math.min(100, num)),
+    safe: options.safeSearchOff ? 'off' : 'active',
   };
   if (options.safeSearchOff) {
     payload.gl = 'us';
-    payload.safe = 'off';
   }
 
   const resp = await fetchImpl('https://google.serper.dev/videos', {
@@ -1197,6 +1197,7 @@ export async function serperLensSearch(
     },
     body: JSON.stringify({
       url: cleanUrl,
+      safe: options.safeSearchOff ? 'off' : 'active',
     }),
     signal: AbortSignal.timeout(25000),
   });
@@ -1475,6 +1476,7 @@ export async function executeSerperLensForSingleFrame(params: {
   apiKey: string;
   imgbbApiKey?: string;
   preVerifiedPublicImageUrl?: string | null;
+  safeSearchOff?: boolean;
   fetchImpl?: typeof fetch;
 }): Promise<{
   publicImageUrl: string | null;
@@ -1489,6 +1491,7 @@ export async function executeSerperLensForSingleFrame(params: {
     apiKey,
     imgbbApiKey = '',
     preVerifiedPublicImageUrl = null,
+    safeSearchOff = false,
     fetchImpl = fetch,
   } = params;
 
@@ -1527,6 +1530,7 @@ export async function executeSerperLensForSingleFrame(params: {
     // so pass verifyImageContentTypeFirst: false to avoid a duplicate HEAD round-trip.
     const lensResults = await serperLensSearch(publicImageUrl, {
       apiKey,
+      safeSearchOff,
       fetchImpl,
       verifyImageContentTypeFirst: false,
     });

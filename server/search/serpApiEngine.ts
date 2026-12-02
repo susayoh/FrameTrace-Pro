@@ -25,6 +25,7 @@ import {
   SearchProviderUsed,
   upgradeResultImageToHighRes,
 } from './serperProvider';
+import { filterVisualMatchesForSafeMode } from './qaEngine';
 
 export interface SerpApiStatusTelemetry {
   configured: boolean;
@@ -527,26 +528,24 @@ export function resolveSafeSearchOff(
   explicitSafeOff?: boolean | string | null
 ): boolean {
   if (
+    explicitSafeOff === false ||
+    explicitSafeOff === 'false' ||
+    explicitSafeOff === 'active'
+  ) {
+    return false;
+  }
+  if (
     explicitSafeOff === true ||
     explicitSafeOff === 'off' ||
     explicitSafeOff === 'true'
   ) {
     return true;
   }
-  if (explicitSafeOff === false || explicitSafeOff === 'active') {
-    return false;
-  }
-
-  const headers = req?.headers || {};
-  const headerVal = headers['x-serpapi-safe'] || headers['x-safesearch-off'];
-  const fromHeader = (Array.isArray(headerVal) ? headerVal[0] : headerVal || '')
-    .trim()
-    .toLowerCase();
-  if (fromHeader === 'off' || fromHeader === 'true' || fromHeader === '1') {
-    return true;
-  }
 
   const body = (req?.body || {}) as Record<string, unknown>;
+  if (body.safeSearchOff === false || body.safe === 'active') {
+    return false;
+  }
   if (
     body.safeSearchOff === true ||
     body.unfiltered === true ||
@@ -555,8 +554,17 @@ export function resolveSafeSearchOff(
   ) {
     return true;
   }
-  if (body.safeSearchOff === false) {
+
+  const headers = req?.headers || {};
+  const headerVal = headers['x-serpapi-safe'] || headers['x-safesearch-off'];
+  const fromHeader = (Array.isArray(headerVal) ? headerVal[0] : headerVal || '')
+    .trim()
+    .toLowerCase();
+  if (fromHeader === 'active' || fromHeader === 'false' || fromHeader === '0') {
     return false;
+  }
+  if (fromHeader === 'off' || fromHeader === 'true' || fromHeader === '1') {
+    return true;
   }
 
   if (runtimeSerpPreferences.safeSearchOff) {
@@ -1274,9 +1282,7 @@ export async function querySerpApiVisualEnginesForSingleFrame(params: {
       } else if (tempImageUrl) {
         searchUrl.searchParams.set('url', tempImageUrl);
       }
-      if (safeSearchOff) {
-        searchUrl.searchParams.set('safe', 'off');
-      }
+      searchUrl.searchParams.set('safe', safeSearchOff ? 'off' : 'active');
       searchUrl.searchParams.set('api_key', cleanSerpKey);
 
       callsMade += 1;
@@ -1349,6 +1355,7 @@ export async function querySerpApiVisualEnginesForSingleFrame(params: {
       apiKey: cleanSerperKey,
       imgbbApiKey,
       preVerifiedPublicImageUrl: hostUpload.publicImageUrl,
+      safeSearchOff,
       fetchImpl,
     });
 
@@ -1530,9 +1537,17 @@ export async function querySerpApiVisualEnginesForSingleFrame(params: {
     yandexTask,
   ]);
 
+  const filteredLensMatches = filterVisualMatchesForSafeMode(
+    lensOutcome.matches,
+    safeSearchOff
+  );
+  const filteredYandexMatches = filterVisualMatchesForSafeMode(
+    yandexOutcome.matches,
+    safeSearchOff
+  );
   const allMatches: ExtendedRawVisualMatch[] = [
-    ...lensOutcome.matches,
-    ...yandexOutcome.matches,
+    ...filteredLensMatches,
+    ...filteredYandexMatches,
   ];
 
   return {
@@ -1547,8 +1562,8 @@ export async function querySerpApiVisualEnginesForSingleFrame(params: {
         ? yandexOutcome.yandexHostProvider
         : lensOutcome.serperHostProvider || 'skipped',
     yandexError: yandexOutcome.yandexError,
-    lensMatches: lensOutcome.matches,
-    yandexMatches: yandexOutcome.matches,
+    lensMatches: filteredLensMatches,
+    yandexMatches: filteredYandexMatches,
     allMatches,
     callsMade,
     providersUsed: Array.from(providersUsedSet),
@@ -1698,9 +1713,9 @@ export async function executeImmediateTier1SerpApiSearch(params: {
     });
   }
 
-  const rankedRawMatches = aggregateAndRankRawVisualMatches(
-    rawPayloadsForAggregation,
-    frames.length
+  const rankedRawMatches = filterVisualMatchesForSafeMode(
+    aggregateAndRankRawVisualMatches(rawPayloadsForAggregation, frames.length),
+    safeSearchOff
   );
 
   // Enrich top visual matches whose SERP thumbnail is a low-res encrypted-tbn / data: thumbnail

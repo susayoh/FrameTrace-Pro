@@ -103,7 +103,7 @@ async function seekVideoTo(video: HTMLVideoElement, timestamp: number): Promise<
 
     video.addEventListener('seeked', onSeeked, { once: true });
     // Safety timeout so headless browsers never stall on seek
-    setTimeout(finish, 220);
+    setTimeout(finish, 380);
     try {
       video.currentTime = clamped;
     } catch {
@@ -113,7 +113,39 @@ async function seekVideoTo(video: HTMLVideoElement, timestamp: number): Promise<
 }
 
 /**
- * Captures the current video frame onto an offscreen canvas, evaluates sharpness on a 320px analysis grid,
+ * Scores the current decoded frame on a small <=240px offscreen canvas without full-res JPEG encoding.
+ */
+function scoreCurrentVideoFrame(
+  video: HTMLVideoElement,
+  evalCanvas: HTMLCanvasElement,
+  evalCtx: CanvasRenderingContext2D | null
+): FrameQualityMetrics {
+  const rawW = video.videoWidth || 1146;
+  const rawH = video.videoHeight || 480;
+  const evalW = Math.min(240, Math.max(16, rawW));
+  const evalH = Math.max(16, Math.round((rawH / Math.max(16, rawW)) * evalW));
+  if (evalCanvas.width !== evalW || evalCanvas.height !== evalH) {
+    evalCanvas.width = evalW;
+    evalCanvas.height = evalH;
+  }
+  if (!evalCtx) {
+    return {
+      meanLuminance: 120,
+      variance: 500,
+      edgeEnergy: 28,
+      sharpnessScore: 55,
+      isNearBlack: false,
+      isNearWhite: false,
+      isValidContent: true,
+    };
+  }
+  evalCtx.drawImage(video, 0, 0, evalW, evalH);
+  const imgData = evalCtx.getImageData(0, 0, evalW, evalH);
+  return evaluateFrameSharpness(imgData.data, evalW, evalH);
+}
+
+/**
+ * Captures the current video frame onto an offscreen canvas, evaluates sharpness on a 240px analysis grid,
  * and returns both the compressed full-res JPEG (<=1280px, <450KB) and quality metrics.
  */
 export function captureFrameFromVideoElement(
@@ -361,7 +393,7 @@ export async function autoExtractSmartKeyframes(
         } else {
           reject(new Error('Timed out loading video metadata.'));
         }
-      }, 2800);
+      }, 5000);
 
       const onLoaded = () => {
         if (finished) return;
@@ -416,14 +448,17 @@ export async function autoExtractSmartKeyframes(
     const pickedFrames: ExtractedFrame[] = [];
     let validDecodedCount = 0;
     let previousSegmentMeanLum: number | null = null;
+    const evalCanvas = document.createElement('canvas');
+    const evalCtx = evalCanvas.getContext('2d');
 
     for (let s = 0; s < segments.length; s++) {
       const timestamps = segments[s];
-      let bestCandidate: ExtractedFrame | null = null;
+      let bestTimestamp: number | null = null;
       let bestValidScore = -1;
       let bestMeanLum = 120;
-      let fallbackCandidate: ExtractedFrame | null = null;
+      let fallbackTimestamp: number | null = null;
       let fallbackScore = -1;
+      let lastEvaluatedTimestamp: number | null = null;
 
       for (let i = 0; i < timestamps.length; i++) {
         const ts = timestamps[i];
@@ -439,7 +474,8 @@ export async function autoExtractSmartKeyframes(
         });
 
         await seekVideoTo(offscreenVideo, ts);
-        const { frame, metrics } = captureFrameFromVideoElement(offscreenVideo, ts, 'auto', s + 1);
+        lastEvaluatedTimestamp = ts;
+        const metrics = scoreCurrentVideoFrame(offscreenVideo, evalCanvas, evalCtx);
 
         // In DeepSearch mode, boost score when inter-scene luminance delta indicates a distinct scene cut
         const sceneDeltaBonus =
@@ -450,23 +486,27 @@ export async function autoExtractSmartKeyframes(
 
         if (metrics.isValidContent && compositeScore > bestValidScore) {
           bestValidScore = compositeScore;
-          bestCandidate = frame;
+          bestTimestamp = ts;
           bestMeanLum = metrics.meanLuminance;
         }
 
         if (compositeScore > fallbackScore) {
           fallbackScore = compositeScore;
-          fallbackCandidate = frame;
+          fallbackTimestamp = ts;
         }
       }
 
-      if (bestCandidate) {
-        validDecodedCount += 1;
-        previousSegmentMeanLum = bestMeanLum;
-      }
-      const winner = bestCandidate || fallbackCandidate;
-      if (winner) {
-        pickedFrames.push(winner);
+      const winningTimestamp = bestTimestamp ?? fallbackTimestamp;
+      if (winningTimestamp !== null) {
+        if (winningTimestamp !== lastEvaluatedTimestamp) {
+          await seekVideoTo(offscreenVideo, winningTimestamp);
+        }
+        const { frame } = captureFrameFromVideoElement(offscreenVideo, winningTimestamp, 'auto', s + 1);
+        if (bestTimestamp !== null) {
+          validDecodedCount += 1;
+          previousSegmentMeanLum = bestMeanLum;
+        }
+        pickedFrames.push(frame);
       }
     }
 

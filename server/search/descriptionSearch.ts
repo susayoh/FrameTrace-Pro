@@ -63,6 +63,7 @@ import {
   applySmartQueryBoost,
   CustomBoostDomainsMap,
   detectSearchIntent,
+  getSearchProfile,
   getTargetPlatformsSummaryForCategory,
   isProfileOnlySocialLink,
   isValidSearchCategory,
@@ -80,6 +81,7 @@ import {
 } from './deepFanout';
 import {
   fetchZeroKeyDuckDuckGoFallback,
+  isExplicitNsfwResultOnSfwSearch,
   QaTelemetrySummary,
   runQaFusionPipeline,
 } from './qaEngine';
@@ -481,11 +483,13 @@ export function detectSearchIntentProfile(params: {
     .replace(/\s+/g, ' ')
     .trim();
 
-  // 1. Check for Adult Actress / Performer / Adult Video Scene Intent or Explicit 'unfiltered' Category
+  // 1. Check for Adult Actress / Performer / Adult Video Scene Intent ONLY when Global Safe Mode is OFF (safeSearchOff === true)
+  const allowUnfiltered = params.safeSearchOff === true;
   const isAdultIntent =
-    params.resolvedCategory === 'unfiltered' ||
-    ADULT_INTENT_KEYWORDS_REGEX.test(combinedText) ||
-    KNOWN_ADULT_PERFORMER_NAMES_REGEX.test(combinedText);
+    allowUnfiltered &&
+    (params.resolvedCategory === 'unfiltered' ||
+      ADULT_INTENT_KEYWORDS_REGEX.test(combinedText) ||
+      KNOWN_ADULT_PERFORMER_NAMES_REGEX.test(combinedText));
 
   if (isAdultIntent) {
     // Strip redundant generic phrase "adult actress" from core subject when formulating site-targeted query
@@ -1553,7 +1557,16 @@ export function scoreAndFilterDescriptionResults(params: {
     });
 
   const excludeEncyclopedia = params.excludeEncyclopedia !== false;
-  const deduped = mergeAndDeduplicateDescriptionResults(params.items, excludeEncyclopedia);
+  const allowUnfiltered =
+    params.safeSearchOff === true ||
+    (params.safeSearchOff === undefined && intentProfile.effectiveSafeSearchOff === true);
+  const rawDeduped = mergeAndDeduplicateDescriptionResults(params.items, excludeEncyclopedia);
+  const deduped = allowUnfiltered
+    ? rawDeduped
+    : rawDeduped.filter((item) => {
+        const cleanDom = computeResultDisplayDomain(item.url, item.domain);
+        return !isExplicitNsfwResultOnSfwSearch(item, item.url, cleanDom);
+      });
   if (deduped.length === 0) {
     return { results: [], irrelevantFilteredCount: 0, intentProfile };
   }
@@ -1843,9 +1856,7 @@ export async function querySingleSerpApiTextEngine(params: {
     url.searchParams.set('q', formattedQuery);
     url.searchParams.set('hl', 'en');
     url.searchParams.set('gl', 'us');
-    if (params.safeSearchOff) {
-      url.searchParams.set('safe', 'off');
-    }
+    url.searchParams.set('safe', params.safeSearchOff ? 'off' : 'active');
   }
 
   try {
@@ -2633,16 +2644,29 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
     .join(' ')
     .trim();
 
-  // Detect Search Intent & Category Profile (0ms local heuristics first, factoring subjectCategory directly when category === 'auto')
+  const explicitSafeSearchOff = params.safeSearchOff === true;
+  const effectiveRequestedCategory: SearchCategory =
+    !explicitSafeSearchOff && requestedCategory === 'unfiltered'
+      ? 'auto'
+      : requestedCategory;
+
+  // Detect Search Intent & Category Profile (0ms local heuristics first, respecting Global Safe Mode)
   const detectedIntent = await detectSearchIntent(combinedQueryForIntent, {
-    requestedCategory,
+    requestedCategory: effectiveRequestedCategory,
     subjectCategory: cleanLegacySubjectCategory,
     aiClient: params.aiClient,
+    safeSearchOff: explicitSafeSearchOff,
   });
-  const resolvedCategory: ResolvedSearchCategory = detectedIntent.resolvedCategory;
+  const resolvedCategory: ResolvedSearchCategory =
+    !explicitSafeSearchOff && detectedIntent.resolvedCategory === 'unfiltered'
+      ? 'general'
+      : detectedIntent.resolvedCategory;
   const intentReason: string = detectedIntent.intentReason;
-  const activeSearchProfile = detectedIntent.profile;
-  const isUnfilteredCategory = resolvedCategory === 'unfiltered';
+  const activeSearchProfile =
+    resolvedCategory === detectedIntent.resolvedCategory
+      ? detectedIntent.profile
+      : getSearchProfile(resolvedCategory);
+  const isUnfilteredCategory = explicitSafeSearchOff && resolvedCategory === 'unfiltered';
 
   const engineMode: DescriptionSearchEngineMode =
     params.engineMode || params.engine || 'all';
@@ -2653,13 +2677,11 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
     eraOrYearHint: params.eraOrYearHint,
     quoteOrDialogueHint: params.quoteOrDialogueHint,
     visualDetailsHint: params.visualDetailsHint,
-    safeSearchOff: Boolean(params.safeSearchOff || activeSearchProfile.safesearchOff),
+    safeSearchOff: explicitSafeSearchOff,
   });
 
-  // When category === 'unfiltered', automatically force safeSearchOff = true and hideWikipedia (excludeEncyclopedia) = true
-  const safeSearchOff = isUnfilteredCategory
-    ? true
-    : Boolean(activeSearchProfile.safesearchOff || intentProfile.effectiveSafeSearchOff);
+  // Strictly enforce Global Safe Mode: only disable SafeSearch when safeSearchOff === true
+  const safeSearchOff = explicitSafeSearchOff;
   const excludeEncyclopedia = isUnfilteredCategory
     ? true
     : params.excludeEncyclopedia !== undefined
@@ -3282,6 +3304,7 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
     category: resolvedCategory,
     tab: enricherMode === 'video' ? 'videos' : 'all',
     isVideoSearch: enricherMode === 'video',
+    safeSearchOff,
     customBlockedDomains: blockedDomainList,
     customBoostDomains,
   });
@@ -3436,7 +3459,7 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
     googleWebCount,
     yandexWebCount,
     safeSearchOff,
-    autoSafeSearchOff: isUnfilteredCategory || intentProfile.autoSafeSearchOff,
+    autoSafeSearchOff: safeSearchOff && (isUnfilteredCategory || intentProfile.autoSafeSearchOff),
     categoryRequested: requestedCategory,
     resolvedCategory,
     intentReason,
