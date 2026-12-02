@@ -1,7 +1,7 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
@@ -13,7 +13,8 @@
     "start": "npx tsx server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist dist-server server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "build:fast": "npm run build && npm run build:server && electron-builder --win --dir"
   },
   "build": {
     "appId": "com.frametrace.pro",
@@ -35,8 +36,7 @@
     "win": {
       "icon": "electron/icon.ico",
       "target": [
-        "nsis",
-        "portable"
+        "nsis"
       ]
     },
     "nsis": {
@@ -44,7 +44,9 @@
       "uninstallerIcon": "electron/icon.ico",
       "oneClick": true,
       "perMachine": false
-    }
+    },
+    "npmRebuild": false,
+    "compression": "normal"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",
