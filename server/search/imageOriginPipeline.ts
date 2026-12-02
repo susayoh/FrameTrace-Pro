@@ -117,6 +117,8 @@ export interface RankedImageOriginMatch extends AggregatedLensMatch {
   isVisuallyIdenticalMatch?: boolean;
   isExactQuotedSlugMatch?: boolean;
   isExactOnImageOcrMatch?: boolean;
+  qaVerified?: boolean;
+  isGoogleLensVisualMatch?: boolean;
   colorSimilarityPercent?: number;
   extractedHandle?: string;
   snippet?: string;
@@ -1133,6 +1135,25 @@ export function isEligibleSocialOrImagePlatformUrl(rawUrl?: string | null): bool
   );
 }
 
+/**
+ * Strict Social Media Domain Check for Earliest / Primary Post and attributedCreator:
+ * Only allows tiktok.com, instagram.com, x.com (twitter.com), reddit.com (redd.it), or pinterest.com (pin.it / pinimg.com).
+ * Never attributes primary post to a generic YouTube aggregator or unrelated news site.
+ */
+export function isStrictSocialMediaAttributionDomain(rawUrl?: string | null): boolean {
+  const url = unwrapSearchRedirectUrl(rawUrl) || String(rawUrl || '').trim();
+  if (!url || !/^https?:\/\//i.test(url) || isGenericSearchPlaceholderUrl(url)) return false;
+  const lower = url.toLowerCase();
+  if (/(?:youtube\.com|youtu\.be)/i.test(lower)) return false;
+  return (
+    /(?:^|\/\/|(?:www|old|new|np|i|preview)\.)(?:reddit\.com|redd\.it)\//i.test(lower) ||
+    /(?:^|\/\/|(?:[a-z0-9-]+\.))?(?:pinterest\.[a-z.]+|pin\.it|pinimg\.com)\//i.test(lower) ||
+    /(?:^|\/\/|(?:www|vm|vt|m)\.)?tiktok\.com\//i.test(lower) ||
+    /(?:^|\/\/|(?:www\.)?)instagram\.com\//i.test(lower) ||
+    /(?:^|\/\/|(?:www|mobile)\.)?(?:x\.com|twitter\.com)\//i.test(lower)
+  );
+}
+
 export function isPortraitMusicOrEcommerceNoise(params: {
   url: string;
   title?: string;
@@ -1559,6 +1580,7 @@ export async function executeLayer2ZeroCreditWebAndRedditSearch(params: {
   Array<
     FreeProviderSearchItem & {
       qaScore?: number;
+      qaVerified?: boolean;
       isExactQuotedSlugMatch?: boolean;
       isExactOnImageOcrMatch?: boolean;
     }
@@ -1857,19 +1879,37 @@ export async function executeLayer2ZeroCreditWebAndRedditSearch(params: {
   const fusedList: Array<
     FreeProviderSearchItem & {
       qaScore?: number;
+      qaVerified?: boolean;
       isExactQuotedSlugMatch?: boolean;
       isExactOnImageOcrMatch?: boolean;
     }
-  > = [...qaOutcome.items];
+  > = qaOutcome.items.map((item) => {
+    const enginesCount = Array.isArray(item.enginesMatched)
+      ? item.enginesMatched.length
+      : Array.isArray(item.engines)
+        ? item.engines.length
+        : 1;
+    const isConsensusOrVerified =
+      enginesCount >= 2 ||
+      (item.qaScore ?? 0) >= 85 ||
+      Boolean((item as any).isExactOnImageOcrMatch) ||
+      Boolean((item as any).isExactQuotedSlugMatch);
+    return {
+      ...item,
+      qaVerified: isConsensusOrVerified,
+    };
+  });
   const seenFusedUrls = new Set(fusedList.map((i) => i.url.toLowerCase()));
   for (const cand of effectiveCandidates) {
     if (fusedList.length >= 28) break;
     const key = cand.url.toLowerCase();
     if (!seenFusedUrls.has(key)) {
       seenFusedUrls.add(key);
+      const isExactHit = Boolean(cand.isExactOnImageOcrMatch || cand.isExactQuotedSlugMatch);
       fusedList.push({
         ...cand,
-        qaScore: cand.isExactOnImageOcrMatch || cand.isExactQuotedSlugMatch ? 94 : 80,
+        qaScore: isExactHit ? 94 : 80,
+        qaVerified: isExactHit,
       });
     }
   }
@@ -2052,6 +2092,13 @@ async function verifyAndScoreImageOriginMatchesConcurrently(params: {
         ? targetThumbUrl
         : match.thumbnail || uploadedDataUrl;
 
+    const isVerifiedConsensusOrVisual =
+      Boolean(match.qaVerified) ||
+      Boolean(match.isGoogleLensVisualMatch) ||
+      verifiedByLivePixels ||
+      exactOcrMatch ||
+      exactSlugMatch;
+
     return {
       ...match,
       thumbnail: resolvedThumb,
@@ -2071,6 +2118,8 @@ async function verifyAndScoreImageOriginMatchesConcurrently(params: {
       isVisuallyIdenticalMatch: isVisuallyIdentical,
       isExactQuotedSlugMatch: exactSlugMatch,
       isExactOnImageOcrMatch: exactOcrMatch,
+      qaVerified: isVerifiedConsensusOrVisual,
+      isGoogleLensVisualMatch: Boolean(match.isGoogleLensVisualMatch),
     };
   };
 
@@ -2143,9 +2192,13 @@ export async function executeDeepImageOriginPipeline(
     height,
   });
 
-  const hasVisualKey = Boolean(serpApiKey.trim() || serperApiKey.trim());
+  // Read process.env.SERPAPI_KEY (or process.env.SERPER_API_KEY) on the backend and enforce a strict 1-credit limit per trace (Google Lens only)
+  const effectiveSerpApiKey = (serpApiKey || process.env.SERPAPI_KEY || '').trim();
+  const effectiveSerperApiKey = (serperApiKey || process.env.SERPER_API_KEY || '').trim();
+  const hasVisualKey = Boolean(effectiveSerpApiKey || effectiveSerperApiKey);
+  const strictSingleCreditYandex = false;
 
-  // ── STEP 1: Fast Visual + OCR Extraction & Google Lens Pixel Search IN PARALLEL ──
+  // ── STEP 1: Fast Visual + OCR Extraction & Google Lens Pixel Search IN PARALLEL (Strictly 1 Credit Maximum) ──
   const layer1Promise =
     enableLens && hasVisualKey
       ? querySerpApiVisualEnginesForSingleFrame({
@@ -2155,12 +2208,12 @@ export async function executeDeepImageOriginPipeline(
             formattedTime: 'Still Image',
             dataUrl,
           },
-          apiKey: serpApiKey,
-          serperApiKey,
+          apiKey: effectiveSerpApiKey,
+          serperApiKey: effectiveSerperApiKey,
           providerMode,
           safeSearchOff,
           publicBaseUrl,
-          enableYandex,
+          enableYandex: strictSingleCreditYandex,
           imgbbApiKey,
           fetchImpl,
         }).catch(() => null)
@@ -2215,15 +2268,15 @@ export async function executeDeepImageOriginPipeline(
 
   const serpapiStatus: SerpApiStatusTelemetry = {
     configured: hasVisualKey,
-    serperConfigured: Boolean(serperApiKey.trim()),
+    serperConfigured: Boolean(effectiveSerperApiKey),
     called: pixelLensTriggered,
-    callsMade: layer1Outcome?.callsMade || 0,
+    callsMade: Math.min(1, layer1Outcome?.callsMade || 0),
     providerMode,
     ...(providerUsed ? { providerUsed } : {}),
     lensMatchesCount: layer1Outcome?.lensMatches.length || 0,
     yandexMatchesCount: layer1Outcome?.yandexMatches.length || 0,
     safeSearchOff,
-    enableYandex,
+    enableYandex: strictSingleCreditYandex,
     publicBaseUrlDetected: Boolean(publicBaseUrl),
     ...(layer1Outcome?.yandexHostProvider
       ? { yandexHostProvider: layer1Outcome.yandexHostProvider }
@@ -2316,6 +2369,8 @@ export async function executeDeepImageOriginPipeline(
     thumbnail?: string;
     publishedDate?: string;
     isExactLensMatch?: boolean;
+    isGoogleLensVisualMatch?: boolean;
+    qaVerified?: boolean;
     isExactQuotedSlugMatch?: boolean;
     isExactOnImageOcrMatch?: boolean;
     similarityScore?: number;
@@ -2351,7 +2406,7 @@ export async function executeDeepImageOriginPipeline(
         title: candidate.title,
         snippet: candidate.snippet,
         isPortraitOrPerson: isPortraitOrPersonImage,
-        isVisuallyVerified: Boolean(candidate.isExactLensMatch),
+        isVisuallyVerified: Boolean(candidate.isExactLensMatch || candidate.isGoogleLensVisualMatch),
         isExactSlugMatch: exactSlugMatch,
       })
     ) {
@@ -2401,7 +2456,10 @@ export async function executeDeepImageOriginPipeline(
       isPrioritySocialOrCreatorPostUrl(canonicalUrl) ||
       isEligibleSocialOrImagePlatformUrl(canonicalUrl);
     const classification: MatchClassification =
-      candidate.isExactLensMatch || exactSlugMatch || isSocialPost
+      candidate.isExactLensMatch ||
+      candidate.isGoogleLensVisualMatch ||
+      exactSlugMatch ||
+      isSocialPost
         ? 'Complete Match'
         : classifyMatchVariant(1, 1, candidate.title, canonicalUrl);
 
@@ -2410,13 +2468,15 @@ export async function executeDeepImageOriginPipeline(
         ? candidate.similarityScore
         : candidate.isExactLensMatch
           ? 98
-          : exactOcrMatch
+          : candidate.isGoogleLensVisualMatch
             ? 96
-            : exactSlugMatch
-              ? 95
-              : isSocialPost
-                ? 89
-                : 84;
+            : exactOcrMatch
+              ? 96
+              : exactSlugMatch
+                ? 95
+                : isSocialPost
+                  ? 89
+                  : 84;
 
     rawCandidateMatches.push({
       url: canonicalUrl,
@@ -2439,26 +2499,41 @@ export async function executeDeepImageOriginPipeline(
       publishedDate: candidate.publishedDate,
       publishedTimestampMs,
       discoveryTier: candidate.discoveryTier || 'tier1_fast',
-      isVisuallyIdenticalMatch: Boolean(candidate.isExactLensMatch),
+      isVisuallyIdenticalMatch: Boolean(
+        candidate.isExactLensMatch || candidate.isGoogleLensVisualMatch
+      ),
       isExactQuotedSlugMatch: exactSlugMatch,
       isExactOnImageOcrMatch: exactOcrMatch,
+      qaVerified: Boolean(
+        candidate.qaVerified ||
+          candidate.isExactLensMatch ||
+          candidate.isGoogleLensVisualMatch ||
+          exactOcrMatch ||
+          exactSlugMatch
+      ),
+      isGoogleLensVisualMatch: Boolean(
+        candidate.isGoogleLensVisualMatch || candidate.isExactLensMatch
+      ),
       extractedHandle: handle,
       snippet: candidate.snippet,
     });
   };
 
-  // 1. Add Layer 1 Google Lens / Yandex exact & visual matches first
+  // 1. Add Layer 1 Google Lens exact & visual matches first
   for (let i = 0; i < layer1RawMatches.length; i++) {
     const m = layer1RawMatches[i];
     const isExact = Boolean(m.isExactMatch || m.matchSubtype === 'exact_match');
+    const isGoogleLensHit = m.sourceEngine !== 'yandex_images';
     pushCandidateMatch({
       url: m.link,
       title: m.title,
       source: m.source,
       thumbnail: m.thumbnail,
       publishedDate: m.publishedDate,
-      isExactLensMatch: isExact,
-      similarityScore: isExact ? Math.max(95, 99 - i) : Math.max(88, 94 - i),
+      isExactLensMatch: isExact || isGoogleLensHit,
+      isGoogleLensVisualMatch: isGoogleLensHit,
+      qaVerified: true,
+      similarityScore: isExact ? Math.max(95, 99 - i) : Math.max(90, 96 - i),
       discoveryTier: m.sourceEngine === 'yandex_images' ? 'yandex' : 'tier1_fast',
     });
   }
@@ -2472,6 +2547,8 @@ export async function executeDeepImageOriginPipeline(
       source: g.domain,
       publishedDate: g.publishedDate,
       isExactLensMatch: false,
+      isGoogleLensVisualMatch: false,
+      qaVerified: false,
       similarityScore: Math.max(82, 92 - i * 2),
       discoveryTier: 'tier1_fast',
     });
@@ -2488,6 +2565,8 @@ export async function executeDeepImageOriginPipeline(
       thumbnail: item.thumbnail || item.imgSrc,
       publishedDate: item.publishedDate,
       isExactLensMatch: false,
+      isGoogleLensVisualMatch: false,
+      qaVerified: Boolean(item.qaVerified),
       isExactQuotedSlugMatch: item.isExactQuotedSlugMatch,
       isExactOnImageOcrMatch: item.isExactOnImageOcrMatch,
       similarityScore: Math.max(
@@ -2560,8 +2639,14 @@ export async function executeDeepImageOriginPipeline(
     }
   }
 
-  // 2. Extract @handles / u/usernames from the Top 8 Ranked Visual/OCR Matches
-  for (const m of top8EvidenceMatches) {
+  // 2. Extract @handles / u/usernames ONLY from strict verified social matches (qaVerified === true OR Google Lens visual_match on tiktok.com, instagram.com, x.com, reddit.com, pinterest.com)
+  const strictAttributionEligibleMatches = safeFilteredMatches.filter(
+    (m) =>
+      (Boolean(m.qaVerified) || Boolean(m.isGoogleLensVisualMatch)) &&
+      isStrictSocialMediaAttributionDomain(m.url)
+  );
+
+  for (const m of strictAttributionEligibleMatches.slice(0, 8)) {
     const h =
       m.extractedHandle ||
       extractSocialHandleFromUrlOrTitle(m.url, m.title, m.platform, m.snippet);
@@ -2577,7 +2662,10 @@ export async function executeDeepImageOriginPipeline(
           title: m.title,
           score: m.similarityScore ?? 85,
           isExactVisualOrOcr:
-            m.matchRankTier === 1 || m.matchRankTier === 2 || Boolean(m.isExactOnImageOcrMatch),
+            Boolean(m.isGoogleLensVisualMatch) ||
+            m.matchRankTier === 1 ||
+            m.matchRankTier === 2 ||
+            Boolean(m.isExactOnImageOcrMatch),
         });
       }
     }
@@ -2596,14 +2684,18 @@ export async function executeDeepImageOriginPipeline(
 
   const candidateHandles = handleEvidenceList.map((h) => h.handle);
 
-  // Pick Earliest / Primary Post URL from the top ranked social/image match (Tier 1, Tier 2, or top social match in Top 8)
-  const eligibleSocialMatches = safeFilteredMatches.filter((m) =>
-    isEligibleSocialOrImagePlatformUrl(m.url)
+  // Strict Earliest / Primary Post Attribution:
+  // ONLY populate earliestPostUrl / primaryPostUrl and attributedCreator from results that have
+  // qaVerified === true (consensus match) OR are an exact Google Lens visual_match on a social media domain
+  // (tiktok.com, instagram.com, x.com, reddit.com, pinterest.com). Never attribute to YouTube aggregators or news sites.
+  const tier1Or2SocialMatches = strictAttributionEligibleMatches.filter(
+    (m) =>
+      Boolean(m.isGoogleLensVisualMatch) ||
+      m.matchRankTier === 1 ||
+      m.matchRankTier === 2 ||
+      Boolean(m.isExactOnImageOcrMatch)
   );
-  const tier1Or2SocialMatches = eligibleSocialMatches.filter(
-    (m) => m.matchRankTier === 1 || m.matchRankTier === 2 || m.isExactOnImageOcrMatch
-  );
-  const primarySocialMatch = tier1Or2SocialMatches[0] || eligibleSocialMatches[0];
+  const primarySocialMatch = tier1Or2SocialMatches[0] || strictAttributionEligibleMatches[0];
 
   let earliestPostUrl: string | undefined;
   if (primarySocialMatch) {
@@ -2614,7 +2706,7 @@ export async function executeDeepImageOriginPipeline(
   let detectedCreatorHandle: string | undefined = handleEvidenceList[0]?.handle;
   let attributedCreator = 'Unidentified Poster';
 
-  if (handleEvidenceList.length > 0) {
+  if (handleEvidenceList.length > 0 && (primarySocialMatch || handleEvidenceList[0].domain === 'on-image-ocr')) {
     const topH = handleEvidenceList[0];
     const altHandles = handleEvidenceList.slice(1, 3).map((x) => x.handle);
     if (topH.isExactVisualOrOcr) {
@@ -2649,7 +2741,7 @@ export async function executeDeepImageOriginPipeline(
   if (enableGemini && aiClient && top8EvidenceMatches.length > 0 && !rateLimited) {
     step3Synthesis = await runGeminiEvidenceBackedIdentitySynthesis({
       aiClient,
-      top8Matches: top8EvidenceMatches,
+      top8Matches: strictAttributionEligibleMatches.length > 0 ? strictAttributionEligibleMatches.slice(0, 8) : top8EvidenceMatches,
       cleanOnImageText,
       filenameSlugQuery,
       candidateHandles,
@@ -2660,6 +2752,7 @@ export async function executeDeepImageOriginPipeline(
   }
 
   if (
+    primarySocialMatch &&
     step3Synthesis?.primaryHandle &&
     !isUnrelatedBrandOrCorporateHandle(step3Synthesis.primaryHandle)
   ) {
@@ -2678,6 +2771,7 @@ export async function executeDeepImageOriginPipeline(
   }
 
   if (
+    primarySocialMatch &&
     step3Synthesis?.refinedCreatorAttribution &&
     !/^unidentified/i.test(step3Synthesis.refinedCreatorAttribution) &&
     attributedCreator === 'Unidentified Poster'

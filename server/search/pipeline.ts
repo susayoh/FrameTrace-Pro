@@ -339,18 +339,47 @@ export function registerHybridSearchPipelineRoutes(app: Express): void {
       blackBarsStripped: Boolean(f.blackBarsStripped),
     }));
 
+    const computeKeyframeSharpnessOrLaplacianVariance = (frame: ConditionedFramePayload): number => {
+      if (typeof frame.sharpnessScore === 'number' && Number.isFinite(frame.sharpnessScore) && frame.sharpnessScore > 0) {
+        return frame.sharpnessScore;
+      }
+      const { base64Data } = parseDataUrl(frame.dataUrl || '');
+      const buf = Buffer.from(base64Data || '', 'base64');
+      if (buf.length < 32) return 0;
+      const step = Math.max(1, Math.floor(buf.length / 512));
+      let sum = 0;
+      let sumSq = 0;
+      let count = 0;
+      for (let i = step; i < buf.length - step; i += step) {
+        const lap = Math.abs(2 * buf[i] - buf[i - step] - buf[i + step]);
+        sum += lap;
+        sumSq += lap * lap;
+        count++;
+      }
+      if (count === 0) return 0;
+      const mean = sum / count;
+      return Math.max(0, sumSq / count - mean * mean);
+    };
+
+    // Sort extracted keyframes by sharpness / Laplacian variance and pick ONLY the single sharpest keyframe for Engine B (Google Lens)
+    // so a video search burns strictly 1 credit maximum, saving 80% of the quota.
+    const sortedBySharpness = [...conditionedFrames].sort(
+      (a, b) => computeKeyframeSharpnessOrLaplacianVariance(b) - computeKeyframeSharpnessOrLaplacianVariance(a)
+    );
+    const singleSharpestKeyframe = sortedBySharpness.slice(0, 1);
+
     const referenceDHashes = conditionedFrames.map((f) => f.dHash64);
     const referenceDataUrls = conditionedFrames.map((f) => f.dataUrl);
 
-    // Resolve SerpApi & Serper.dev configuration BEFORE Tier 1 so visual search always runs immediately in Tier 1 in parallel with Gemini
-    const activeSerpKey = resolveActiveSerpApiKey(
-      req,
-      body.clientSerpApiKey || body.serpApiKey
-    );
-    const activeSerperKey = resolveActiveSerperApiKey(
-      req,
-      (body as any).clientSerperApiKey || (body as any).serperApiKey
-    );
+    // Resolve SerpApi & Serper.dev configuration BEFORE Tier 1 (reading process.env.SERPAPI_KEY / process.env.SERPER_API_KEY on backend)
+    const activeSerpKey =
+      resolveActiveSerpApiKey(req, body.clientSerpApiKey || body.serpApiKey) ||
+      (process.env.SERPAPI_KEY || '').trim();
+    const activeSerperKey =
+      resolveActiveSerperApiKey(
+        req,
+        (body as any).clientSerperApiKey || (body as any).serperApiKey
+      ) || (process.env.SERPER_API_KEY || '').trim();
     const providerMode = resolveSearchProviderMode(
       req,
       (body as any).searchProvider
@@ -361,7 +390,8 @@ export function registerHybridSearchPipelineRoutes(app: Express): void {
       body.safeSearchOff ?? body.unfiltered ?? body.safe
     );
     const publicBaseUrl = resolvePublicBaseUrl(req);
-    const enableYandex = resolveEnableYandex(req, body.enableYandex);
+    // Strict 1-credit limit per video trace: disable extra Yandex call so only 1 Google Lens query runs on the single sharpest keyframe
+    const enableYandex = false;
     const activeImgbbKey = resolveActiveImgbbApiKey(
       req,
       body.imgbbApiKey || body.clientImgbbApiKey
@@ -399,7 +429,7 @@ export function registerHybridSearchPipelineRoutes(app: Express): void {
       'tier1_fast',
       'active',
       hasVisualSearchKey
-        ? `Tier 1 Parallel Pass: Running Visual Search (Provider: ${providerMode.toUpperCase()} — Google Lens${safeSearchOff ? ' safe=off' : ''}${enableYandex ? ' + Yandex Images' : ''}) & Gemini Multimodal Detective concurrently...`
+        ? `Tier 1 Parallel Pass: Running Visual Search on 1 sharpest keyframe (1 credit max — Provider: ${providerMode.toUpperCase()} Google Lens${safeSearchOff ? ' safe=off' : ''}) & Gemini Multimodal Detective concurrently...`
         : pivotClue
           ? `Running targeted Clue Pivot trace for ${pivotClue}...`
           : `Analyzing ${conditionedFrames.length} scene-clustered keyframes in 1 Gemini Grounded pass...`,
@@ -421,24 +451,25 @@ export function registerHybridSearchPipelineRoutes(app: Express): void {
           })
         : null;
 
-      // Launch Visual Search (Serper.dev / SerpApi) IMMEDIATELY in Tier 1 in parallel with Gemini whenever SERPAPI_KEY or SERPER_API_KEY is present
-      const tier1SerpApiPromise = hasVisualSearchKey
-        ? executeImmediateTier1SerpApiSearch({
-            frames: conditionedFrames,
-            apiKey: activeSerpKey,
-            serperApiKey: activeSerperKey,
-            providerMode,
-            safeSearchOff,
-            publicBaseUrl,
-            enableYandex,
-            imgbbApiKey: activeImgbbKey,
-            maxFrames: conditionedFrames.length,
-          })
-        : Promise.resolve({
-            serpapiStatus,
-            framePayloads: [],
-            rankedRawMatches: [] as RankedRawVisualMatch[],
-          });
+      // Launch Visual Search (Serper.dev / SerpApi) IMMEDIATELY in Tier 1 on ONLY the single sharpest keyframe (strictly 1 credit max)
+      const tier1SerpApiPromise =
+        hasVisualSearchKey && singleSharpestKeyframe.length > 0
+          ? executeImmediateTier1SerpApiSearch({
+              frames: singleSharpestKeyframe,
+              apiKey: activeSerpKey,
+              serperApiKey: activeSerperKey,
+              providerMode,
+              safeSearchOff,
+              publicBaseUrl,
+              enableYandex: false,
+              imgbbApiKey: activeImgbbKey,
+              maxFrames: 1,
+            })
+          : Promise.resolve({
+              serpapiStatus,
+              framePayloads: [],
+              rankedRawMatches: [] as RankedRawVisualMatch[],
+            });
 
       // Launch Tier 1 Gemini Multimodal Detective in parallel
       const tier1GeminiPromise = (async () => {

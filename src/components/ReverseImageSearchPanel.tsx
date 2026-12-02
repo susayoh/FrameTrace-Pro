@@ -148,7 +148,7 @@ function isFakeGenericSearchUrl(rawUrl?: string | null): boolean {
 function isEligibleVerifiedPrimaryPostUrl(rawUrl?: string | null): boolean {
   if (!rawUrl || isFakeGenericSearchUrl(rawUrl)) return false;
   const u = String(rawUrl).trim().toLowerCase();
-  // Never assign Earliest / Primary Post to a generic YouTube video or shopping site
+  // Never assign Earliest / Primary Post to a generic YouTube aggregator, news site, or shopping site
   if (
     /youtube\.com|youtu\.be|hottopic\.com|amazon\.|walmart\.com|ebay\.|etsy\.com|aliexpress\.com|shein\.com|target\.com|poshmark\.com|depop\.com|mercari\.com/i.test(
       u
@@ -156,7 +156,7 @@ function isEligibleVerifiedPrimaryPostUrl(rawUrl?: string | null): boolean {
   ) {
     return false;
   }
-  return /reddit\.com|redd\.it|pinterest\.|pin\.it|tiktok\.com|instagram\.com|x\.com|twitter\.com|tumblr\.com|deviantart\.com|artstation\.com|imgur\.com|flickr\.com/i.test(
+  return /(?:^|\/\/|(?:www|old|new|np|i|preview|vm|vt|m|mobile|[a-z0-9-]+)\.)?(?:tiktok\.com|instagram\.com|x\.com|twitter\.com|reddit\.com|redd\.it|pinterest\.[a-z.]+|pin\.it|pinimg\.com)\//i.test(
     u
   );
 }
@@ -1492,6 +1492,17 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                 </button>
               </div>
             )}
+          </div>
+
+          <div className="flex justify-center">
+            <button
+              type="button"
+              data-testid="try-demo-photo-btn"
+              onClick={handleLoadDemoGargantua}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#1A1917] border border-[#D4A853]/40 text-[#D4A853] hover:bg-[#D4A853]/10 transition-colors cursor-pointer mt-4 text-xs sm:text-sm font-medium"
+            >
+              <span>✨ Try Demo Photo</span>
+            </button>
           </div>
         </div>
       ) : (
