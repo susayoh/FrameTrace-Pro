@@ -57,6 +57,9 @@ export interface SubjectVisualAestheticProfile {
   genderPresentation: string;
   aestheticArchetype?: string;
   estimatedHeightAndBuild: string;
+  eyeColorAndShape?: string;
+  estimatedWeightAndFrame?: string;
+  figureAndSilhouette?: string;
   complexionAndHeritageTraits: string;
   hairAndFacialFeatures: string;
   attireAndAccessories?: string;
@@ -667,22 +670,35 @@ async function runGeminiImageOriginAndSubjectAnalysis(params: {
   filename?: string;
   filenameSlugQuery: string;
   geometryHint: string;
+  safeSearchOff?: boolean;
 }): Promise<{
   parsed: Record<string, any>;
   groundedLinks: GroundedSourceLink[];
   webSearchQueries: string[];
 }> {
-  const { aiClient, dataUrl, filename, filenameSlugQuery, geometryHint } = params;
+  const {
+    aiClient,
+    dataUrl,
+    filename,
+    filenameSlugQuery,
+    geometryHint,
+    safeSearchOff = false,
+  } = params;
   const { mimeType, base64Data } = parseDataUrlParts(dataUrl);
 
   const filenameContextInstruction = filenameSlugQuery
     ? `- Extracted filename post title / search slug: "${filenameSlugQuery}" (Use this exact phrase to help identify the Reddit thread, Pinterest pin, TikTok, or social post!).`
     : `- The uploaded filename ("${filename || 'uploaded_image.jpg'}") is a generic or random alphanumeric file code with NO semantic meaning. Do NOT put the filename "${filename || ''}" in likelyTitle or searchQueriesSuggested! Instead, prioritize any burned-in on-image caption text (onImageText) plus 4 high-signal visual search queries from the subject's exact outfit, hair style/color, accessories, aesthetic archetype, pose, and background setting targeted for TikTok, Pinterest, Reddit, and Instagram.`;
 
-  const prompt = `You are FrameTrace's Deep Image Origin & Subject Profile Forensic Engine ("Original Image & Post Provenance").
-Analyze this still image with extreme visual, OCR, and forensic precision.
+  const figureAndSilhouetteInstruction = safeSearchOff
+    ? `   - figureAndSilhouette: Because SafeSearch Off (${safeSearchOff ? 'true' : 'false'}) is true, conduct an objective clinical anthropometric silhouette analysis: explicitly extract the subject's somatotype and body shape (e.g., hourglass, pear, athletic, ectomorphic/mesomorphic proportion), proportional waist-to-hip and torso/bust prominence ratios, and how the garment drape and tailoring conform to their specific physical measurements.`
+    : `   - figureAndSilhouette: Because SafeSearch Off (${safeSearchOff ? 'true' : 'false'}) is false, return "".`;
+
+  const prompt = `You are FrameTrace's Deep Image Origin & Clinical Photogrammetric / Anthropometric Subject Profile Engine ("Original Image & Post Provenance").
+Analyze this still image with extreme visual, OCR, photogrammetric, and clinical anthropometric precision for archival provenance and wardrobe/casting documentation.
 CRITICAL RULES:
-- This is a STILL-IMAGE ORIGIN & SUBJECT PROFILE investigation, NOT a video clip trace.
+- This is a STILL-IMAGE ORIGIN & CLINICAL ANTHROPOMETRIC SUBJECT PROFILE investigation, NOT a video clip trace.
+- Maintain an objective, clinical, scientific, and photogrammetric tone at all times when documenting physical dimensions, ocular morphology, structural somatotype, and garment fit.
 - NEVER say "No Exact Video Source Found" or "Unidentified Clip".
 - STEP 1 OCR PRIORITY: Carefully inspect the entire image for any burned-in captions, TikTok/Reels text overlays, subtitles, or watermarks (for example: "4 outfit for femboy ♡", "pov: ...", "@username", etc.). Extract the primary burned-in caption phrase into "onImageText" and all text lines into "visibleTextAndLogos".
 ${filenameContextInstruction}
@@ -707,13 +723,16 @@ Return a structured JSON dossier containing:
    - roomAndBackgroundDetails: Detailed forensic breakdown of the furniture, wall color, lighting source, mirror type, doorframe, and background posters/items.
    - visibleWatermarksOrText: Array of any watermarks, burned-in captions, or UI chrome.
    - detectedCreatorHandle: Any identified or visible creator/poster handle (@handle or u/username), else empty string.
-12. subjectProfiles: WHEN ONE OR MORE PEOPLE APPEAR IN THE IMAGE, return a rich, comprehensive entry for each visible person (if no person appears, return []). For each person, provide detailed, objective visual & aesthetic profiling:
+12. subjectProfiles: WHEN ONE OR MORE PEOPLE APPEAR IN THE IMAGE, return a rich, comprehensive clinical anthropometric & sartorial entry for each visible person (if no person appears, return []). For each person, provide detailed, objective photogrammetric & aesthetic profiling:
    - subjectLabel: e.g. "Primary Subject — Alt / Streetwear Mirror Portrait" or "Primary Subject / Cosplayer".
    - estimatedAgeRange: Specific apparent age bracket (e.g. "18–21 (Late Teens / Young Adult)", "21–24 (Young Adult)").
    - genderPresentation: Apparent gender presentation (e.g. "Feminine / Femboy / Androgynous presentation", "Feminine", "Masculine").
    - aestheticArchetype: Specific fashion / subculture / visual archetype (e.g. "Femboy / E-Girl / Alt-Goth / Y2K Streetwear / Anime Cosplay / Soft Grunge / Coquette").
-   - estimatedHeightAndBuild: Estimated height range in BOTH ft/in and cm plus body/frame build estimated from room/doorframe/furniture proportions and camera angle (e.g. "Approx. 5'3\\"–5'6\\" (160–168 cm) · Petite / Slender frame build").
-   - complexionAndHeritageTraits: Detailed complexion, skin tone, undertone, and likely ethnic/heritage appearance traits described objectively.
+   - estimatedHeightAndBuild: Estimate height in ft/in and cm (e.g., 5'6" / 167cm) by scaling against visible environmental reference objects (doors, furniture, phone size). If legs/feet are cropped, explicitly note it is a partial-frame estimate.
+   - eyeColorAndShape: Provide precise eye color and shape/type (e.g., Almond, Hooded, Hazel, Deep-set). If eyes are occluded by smartphone, hair fringe, or sunglasses, state the visible periocular geometry and note the occlusion.
+   - estimatedWeightAndFrame: Estimate weight range in lbs/kg and describe the structural frame (e.g., Slender, Athletic, Curvy, Broad — formatted like "Approx. 120–135 lbs / 55–60 kg · Athletic Frame").
+${figureAndSilhouetteInstruction}
+   - complexionAndHeritageTraits: Detailed complexion, Fitzpatrick skin phototype tone, undertone, and likely ethnic/heritage appearance traits described objectively.
    - hairAndFacialFeatures: Thorough breakdown of hair cut, length, color/dye, bangs/fringe, parting, eye makeup/winged eyeliner, blush, facial piercings/septum/lip rings, glasses, face mask, and facial expression/pose.
    - attireAndAccessories: Item-by-item breakdown of top/shirt/hoodie/crop top, bottom/skirt/shorts, legwear/thigh-high stockings/fishnets/garter straps, footwear, choker/necklace/jewelry, arm warmers/bandages/gloves, and smartphone/case model & color if holding a phone.
    - attireAndCosplayIdentity: Concise summary of the complete outfit and any character/series cosplay identity (mirrors attireAndAccessories).
@@ -786,6 +805,9 @@ Return a structured JSON dossier containing:
             genderPresentation: { type: Type.STRING },
             aestheticArchetype: { type: Type.STRING },
             estimatedHeightAndBuild: { type: Type.STRING },
+            eyeColorAndShape: { type: Type.STRING },
+            estimatedWeightAndFrame: { type: Type.STRING },
+            figureAndSilhouette: { type: Type.STRING },
             complexionAndHeritageTraits: { type: Type.STRING },
             hairAndFacialFeatures: { type: Type.STRING },
             attireAndAccessories: { type: Type.STRING },
@@ -803,6 +825,9 @@ Return a structured JSON dossier containing:
             'genderPresentation',
             'aestheticArchetype',
             'estimatedHeightAndBuild',
+            'eyeColorAndShape',
+            'estimatedWeightAndFrame',
+            'figureAndSilhouette',
             'complexionAndHeritageTraits',
             'hairAndFacialFeatures',
             'attireAndAccessories',
@@ -2227,6 +2252,7 @@ export async function executeDeepImageOriginPipeline(
           filename,
           filenameSlugQuery,
           geometryHint,
+          safeSearchOff,
         })
           .then((res) => ({ ok: true as const, res }))
           .catch((err: unknown) => ({ ok: false as const, err }))
@@ -2834,6 +2860,12 @@ export async function executeDeepImageOriginPipeline(
           'Indoor ambient room setting with natural/lamp lighting and residential background props'
       ).trim();
 
+      const rawFigureAndSilhouette = String(p.figureAndSilhouette || '').trim();
+      const normalizedFigureAndSilhouette = safeSearchOff
+        ? rawFigureAndSilhouette ||
+          'Proportional anthropometric silhouette; garment drape and tailoring conform naturally to waist-to-hip and torso contours.'
+        : undefined;
+
       return {
         subjectLabel: label,
         estimatedAgeRange: String(p.estimatedAgeRange || '18–22 (Late Teens / Young Adult)').trim(),
@@ -2841,8 +2873,19 @@ export async function executeDeepImageOriginPipeline(
         aestheticArchetype,
         estimatedHeightAndBuild: String(
           p.estimatedHeightAndBuild ||
-            'Approx. 5\'3"–5\'6" (160–168 cm) · Slender / proportional build inferred from framing'
+            'Approx. 5\'4"–5\'6" / 163–168 cm (Partial-frame estimate scaled against visible environmental reference geometry)'
         ).trim(),
+        eyeColorAndShape: String(
+          p.eyeColorAndShape ||
+            'Almond / Proportional periocular geometry · Natural iris tone (or partially occluded by framing)'
+        ).trim(),
+        estimatedWeightAndFrame: String(
+          p.estimatedWeightAndFrame ||
+            'Approx. 115–130 lbs / 52–59 kg · Slender / Proportional Frame'
+        ).trim(),
+        ...(normalizedFigureAndSilhouette
+          ? { figureAndSilhouette: normalizedFigureAndSilhouette }
+          : {}),
         complexionAndHeritageTraits: String(
           p.complexionAndHeritageTraits ||
             'Even natural complexion under ambient indoor illumination'

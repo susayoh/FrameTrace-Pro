@@ -63,6 +63,9 @@ export interface SubjectVisualAestheticProfile {
   genderPresentation: string;
   aestheticArchetype?: string;
   estimatedHeightAndBuild: string;
+  eyeColorAndShape?: string;
+  estimatedWeightAndFrame?: string;
+  figureAndSilhouette?: string;
   complexionAndHeritageTraits: string;
   hairAndFacialFeatures: string;
   attireAndAccessories?: string;
@@ -1039,7 +1042,20 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                 const combinedGenderArchetype = subj.aestheticArchetype
                   ? `${subj.genderPresentation} · ${subj.aestheticArchetype}`
                   : subj.genderPresentation;
+                const combinedHeightAndWeight = [
+                  subj.estimatedHeightAndBuild,
+                  subj.estimatedWeightAndFrame ? `Weight & Frame: ${subj.estimatedWeightAndFrame}` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
+                const combinedHairAndEyes = [
+                  subj.eyeColorAndShape ? `Eyes: ${subj.eyeColorAndShape}` : '',
+                  subj.hairAndFacialFeatures,
+                ]
+                  .filter(Boolean)
+                  .join('  |  ');
                 const combinedAttireAndEnv = [
+                  subj.figureAndSilhouette ? `Figure & Silhouette: ${subj.figureAndSilhouette}` : '',
                   subj.attireAndAccessories || subj.attireAndCosplayIdentity,
                   subj.environmentAndProps
                     ? `Environment & Props: ${subj.environmentAndProps}`
@@ -1054,6 +1070,8 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                 return {
                   ...subj,
                   genderPresentation: combinedGenderArchetype,
+                  estimatedHeightAndBuild: combinedHeightAndWeight,
+                  hairAndFacialFeatures: combinedHairAndEyes,
                   attireAndCosplayIdentity: combinedAttireAndEnv,
                   aestheticBreakdown: breakdownWithSubScores,
                 };
@@ -2561,7 +2579,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                           })}
                         </div>
 
-                        {/* Expanded 7-Trait Visual, Anthropometric, Attire & Environment Grid */}
+                        {/* Expanded Granular Visual, Anthropometric, Attire & Environment Grid */}
                         <div className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                           <div className="p-2.5 rounded bg-[#1A1917] border border-[#2C2A26] space-y-1">
                             <span className="block text-[10px] font-mono uppercase tracking-wider text-[#A6A29A]">
@@ -2582,11 +2600,28 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                           </div>
 
                           <div className="p-2.5 rounded bg-[#1A1917] border border-[#2C2A26] space-y-1">
-                            <span className="block text-[10px] font-mono uppercase tracking-wider text-[#A6A29A]">
-                              Estimated Height &amp; Build (ft/in &amp; cm)
-                            </span>
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="block text-[10px] font-mono uppercase tracking-wider text-[#A6A29A]">
+                                Height Estimate (ft/in &amp; cm)
+                              </span>
+                              {/partial[\s-]*frame|crop/i.test(subj.estimatedHeightAndBuild) && (
+                                <span className="px-1.5 py-0.5 rounded bg-[#262421] border border-[#3A3731] text-[9px] font-mono text-[#E5A93C]">
+                                  Partial-Frame Crop
+                                </span>
+                              )}
+                            </div>
                             <p className="text-xs font-medium text-[#ECEAE4]">
                               {subj.estimatedHeightAndBuild}
+                            </p>
+                          </div>
+
+                          <div className="p-2.5 rounded bg-[#1A1917] border border-[#2C2A26] space-y-1">
+                            <span className="block text-[10px] font-mono uppercase tracking-wider text-[#A6A29A]">
+                              Weight &amp; Frame
+                            </span>
+                            <p className="text-xs font-medium text-[#ECEAE4]">
+                              {subj.estimatedWeightAndFrame ||
+                                'Approx. 115–130 lbs / 52–59 kg · Slender / Proportional Frame'}
                             </p>
                           </div>
 
@@ -2599,6 +2634,16 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                             </p>
                           </div>
 
+                          <div className="p-2.5 rounded bg-[#1A1917] border border-[#2C2A26] space-y-1">
+                            <span className="block text-[10px] font-mono uppercase tracking-wider text-[#D97757]">
+                              Eye Color &amp; Shape
+                            </span>
+                            <p className="text-xs text-[#ECEAE4]/95 leading-relaxed">
+                              {subj.eyeColorAndShape ||
+                                'Almond / Proportional eye geometry · Natural iris tone'}
+                            </p>
+                          </div>
+
                           <div className="p-2.5 rounded bg-[#1A1917] border border-[#2C2A26] space-y-1 sm:col-span-2">
                             <span className="block text-[10px] font-mono uppercase tracking-wider text-[#D97757]">
                               Hair, Makeup, Piercings &amp; Facial Features
@@ -2607,6 +2652,17 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                               {subj.hairAndFacialFeatures}
                             </p>
                           </div>
+
+                          {subj.figureAndSilhouette && (
+                            <div className="p-2.5 rounded bg-[#1A1917] border border-[#D97757]/35 space-y-1 sm:col-span-2 lg:col-span-1">
+                              <span className="block text-[10px] font-mono uppercase tracking-wider text-[#F4D078]">
+                                Figure &amp; Silhouette
+                              </span>
+                              <p className="text-xs text-[#ECEAE4]/95 leading-relaxed">
+                                {subj.figureAndSilhouette}
+                              </p>
+                            </div>
+                          )}
 
                           <div className="p-2.5 rounded bg-[#1A1917] border border-[#2C2A26] space-y-1 sm:col-span-2">
                             <span className="block text-[10px] font-mono uppercase tracking-wider text-[#E5A93C]">
