@@ -20,6 +20,8 @@ export const D3ScrubberHeatmap: React.FC<D3ScrubberHeatmapProps> = ({
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [hoveredSegment, setHoveredSegment] = useState<HeatmapSegment | null>(null);
+  const onSeekToTimestampRef = useRef(onSeekToTimestamp);
+  onSeekToTimestampRef.current = onSeekToTimestamp;
 
   const segments = useMemo(
     () =>
@@ -102,7 +104,7 @@ export const D3ScrubberHeatmap: React.FC<D3ScrubberHeatmapProps> = ({
         d3.select(this)
           .attr('stroke', '#ECEAE4')
           .attr('stroke-width', 1.4);
-        setHoveredSegment(d);
+        setHoveredSegment((prev) => (prev?.startTime === d.startTime ? prev : d));
       })
       .on('mouseleave', function (_event, d) {
         d3.select(this)
@@ -111,10 +113,10 @@ export const D3ScrubberHeatmap: React.FC<D3ScrubberHeatmapProps> = ({
             d.similarityScore >= 85 ? 'rgba(245, 158, 11, 0.55)' : '#2C2A26'
           )
           .attr('stroke-width', d.similarityScore >= 85 ? 1 : 0.6);
-        setHoveredSegment(null);
+        setHoveredSegment((prev) => (prev === null ? prev : null));
       })
       .on('click', (_event, d) => {
-        onSeekToTimestamp(d.centerTime);
+        onSeekToTimestampRef.current(d.centerTime);
       })
       .append('title')
       .text(
@@ -193,7 +195,7 @@ export const D3ScrubberHeatmap: React.FC<D3ScrubberHeatmapProps> = ({
       .attr('fill', '#D97757')
       .attr('stroke', '#ECEAE4')
       .attr('stroke-width', 1);
-  }, [segments, videoDuration, currentPlayerTime, frames, onSeekToTimestamp]);
+  }, [segments, videoDuration, currentPlayerTime, frames]);
 
   return (
     <div

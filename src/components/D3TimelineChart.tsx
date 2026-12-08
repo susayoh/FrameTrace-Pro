@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as d3 from 'd3';
 import {
   AggregatedLensMatch,
@@ -24,8 +24,10 @@ export const D3TimelineChart: React.FC<D3TimelineChartProps> = ({
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [hoveredHitInfo, setHoveredHitInfo] = useState<string | null>(null);
+  const onSeekToTimestampRef = useRef(onSeekToTimestamp);
+  onSeekToTimestampRef.current = onSeekToTimestamp;
 
-  const displayedMatches = matches.slice(0, 6);
+  const displayedMatches = useMemo(() => matches.slice(0, 6), [matches]);
 
   useEffect(() => {
     const svgEl = svgRef.current;
@@ -204,20 +206,19 @@ export const D3TimelineChart: React.FC<D3TimelineChartProps> = ({
         .attr('fill', '#D97757')
         .attr('stroke', '#1A1917')
         .attr('stroke-width', 1.75)
-        .style('cursor', onSeekToTimestamp ? 'pointer' : 'default')
+        .style('cursor', onSeekToTimestampRef.current ? 'pointer' : 'default')
         .on('mouseenter', function (_event, d) {
           d3.select(this).attr('r', 7.5).attr('stroke', '#ECEAE4');
-          setHoveredHitInfo(
-            `${match.domain} (${match.hits}/${match.totalFrames} frames) · Matched at TC ${d.formatted}`
-          );
+          const nextInfo = `${match.domain} (${match.hits}/${match.totalFrames} frames) · Matched at TC ${d.formatted}`;
+          setHoveredHitInfo((prev) => (prev === nextInfo ? prev : nextInfo));
         })
         .on('mouseleave', function () {
           d3.select(this).attr('r', 5.5).attr('stroke', '#1A1917');
-          setHoveredHitInfo(null);
+          setHoveredHitInfo((prev) => (prev === null ? prev : null));
         })
         .on('click', (_event, d) => {
-          if (onSeekToTimestamp) {
-            onSeekToTimestamp(d.seconds);
+          if (onSeekToTimestampRef.current) {
+            onSeekToTimestampRef.current(d.seconds);
           }
         });
 
@@ -248,7 +249,7 @@ export const D3TimelineChart: React.FC<D3TimelineChartProps> = ({
       .attr('fill', '#A6A29A')
       .attr('font-family', 'IBM Plex Mono, monospace')
       .attr('font-size', '9.5px');
-  }, [displayedMatches, frames, videoDuration, onSeekToTimestamp, anomalyHeatmap]);
+  }, [displayedMatches, frames, videoDuration, anomalyHeatmap]);
 
   if (displayedMatches.length === 0) {
     return null;

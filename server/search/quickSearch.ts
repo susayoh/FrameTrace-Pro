@@ -26,10 +26,14 @@ import {
   urlMatchesDomainList,
 } from './intentRouter';
 import {
+  calculateKeywordMatch,
   fetchZeroKeyDuckDuckGoFallback,
   filterVisualMatchesForSafeMode,
+  isAnimatedSearchQuery,
   isBlockedByQaThreatShield,
   isExplicitNsfwResultOnSfwSearch,
+  isGifImageUrl,
+  isImageSpamResult,
   QaTelemetrySummary,
   runQaFusionPipeline,
 } from './qaEngine';
@@ -101,6 +105,10 @@ export interface QuickSearchOutcome {
   unresponsiveEngines: string[];
   nextCursor?: string;
   qaTelemetry?: QaTelemetrySummary;
+  error?: boolean;
+  message?: string;
+  paragraphs?: string[];
+  kind?: 'unsupported';
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -583,6 +591,135 @@ function buildImageQueryVariant(
   return pool[angleIndex];
 }
 
+// ─── DuckDuckGo Direct Image Search + SearXNG Image Fallback ────────────────
+
+export async function fetchDuckDuckGoImages(
+  query: string,
+  safeSearchOff: boolean
+): Promise<QuickSearchResultItem[]> {
+  const cleanQuery = String(query || '').trim();
+  if (!cleanQuery) return [];
+
+  const tokenEndpoint = `https://duckduckgo.com/?q=${encodeURIComponent(cleanQuery)}&iax=images&ia=images`;
+  const tokenResp = await fetch(tokenEndpoint, {
+    method: 'GET',
+    headers: {
+      'User-Agent': REALISTIC_UA,
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'en-US,en;q=0.9',
+    },
+    signal: AbortSignal.timeout(4500),
+  });
+
+  let vqd = '';
+  if (tokenResp.ok) {
+    const html = await tokenResp.text();
+    const vqdMatch =
+      html.match(/vqd=['"]([0-9-]+)['"]/i) ||
+      html.match(/vqd=([0-9-]+)\b/i) ||
+      html.match(/"vqd"\s*:\s*"([0-9-]+)"/i);
+    if (vqdMatch?.[1]) {
+      vqd = vqdMatch[1];
+    }
+  }
+
+  if (!vqd) {
+    const fallbackResp = await fetch(
+      `https://html.duckduckgo.com/html/?q=${encodeURIComponent(cleanQuery)}`,
+      {
+        method: 'GET',
+        headers: {
+          'User-Agent': REALISTIC_UA,
+          Accept: 'text/html',
+        },
+        signal: AbortSignal.timeout(3500),
+      }
+    );
+    if (fallbackResp.ok) {
+      const html2 = await fallbackResp.text();
+      const m2 =
+        html2.match(/name="vqd"\s+value="([0-9-]+)"/i) ||
+        html2.match(/vqd=['"]?([0-9-]+)['"]?/i);
+      if (m2?.[1]) {
+        vqd = m2[1];
+      }
+    }
+  }
+
+  if (!vqd) return [];
+
+  const pParam = safeSearchOff ? '-1' : '1';
+  const ijsEndpoint =
+    `https://duckduckgo.com/i.js` +
+    `?l=us-en&o=json&q=${encodeURIComponent(cleanQuery)}` +
+    `&vqd=${encodeURIComponent(vqd)}&f=,,,,,&p=${pParam}`;
+
+  const imgResp = await fetch(ijsEndpoint, {
+    method: 'GET',
+    headers: {
+      'User-Agent': REALISTIC_UA,
+      Accept: 'application/json, text/javascript, */*; q=0.01',
+      'Accept-Language': 'en-US,en;q=0.9',
+      Referer: 'https://duckduckgo.com/',
+      'X-Requested-With': 'XMLHttpRequest',
+    },
+    signal: AbortSignal.timeout(5000),
+  });
+
+  if (!imgResp.ok) return [];
+  const rawText = await imgResp.text();
+  let payload: {
+    results?: Array<{
+      title?: string;
+      image?: string;
+      thumbnail?: string;
+      url?: string;
+      source?: string;
+    }>;
+  };
+  try {
+    payload = JSON.parse(rawText);
+  } catch {
+    return [];
+  }
+
+  const rawResults = Array.isArray(payload?.results) ? payload.results : [];
+  const items: QuickSearchResultItem[] = [];
+  for (const r of rawResults) {
+    const pageUrl = unwrapSearchRedirectUrl(r.url) || String(r.url || r.image || '').trim();
+    if (!pageUrl || !/^https?:\/\//i.test(pageUrl)) continue;
+    const rawImgSrc = typeof r.image === 'string' && r.image.trim() ? r.image.trim() : undefined;
+    const rawThumb =
+      typeof r.thumbnail === 'string' && r.thumbnail.trim()
+        ? r.thumbnail.trim()
+        : rawImgSrc;
+    const imgSrc = upgradeMediaThumbnailResolution(rawImgSrc || rawThumb);
+    const thumbnail = upgradeMediaThumbnailResolution(rawThumb || rawImgSrc, {
+      preferPinterest736: true,
+    });
+    if (!imgSrc && !thumbnail) continue;
+    if (isUntrustedMediaOrMalwareResult(pageUrl, imgSrc, thumbnail)) continue;
+
+    const displayDomain =
+      extractRegistrableDomain(pageUrl) || extractCleanUrlHostname(pageUrl) || 'web';
+    const title = String(r.title || r.source || displayDomain).trim();
+
+    items.push({
+      title,
+      url: pageUrl,
+      snippet: String(r.source || title || displayDomain).trim(),
+      thumbnail,
+      imgSrc,
+      engine: 'duckduckgo_images',
+      engines: ['duckduckgo_images'],
+      enginesMatched: ['duckduckgo_images'],
+      displayDomain,
+    });
+  }
+
+  return items;
+}
+
 // ─── Main exported function ───────────────────────────────────────────────────
 
 async function querySearxngCategory(opts: {
@@ -592,12 +729,21 @@ async function querySearxngCategory(opts: {
   pageno: number;
   safeSearchOff: boolean;
   searxngUrl?: string;
+  forceSafesearchZero?: boolean;
 }): Promise<{ results: QuickSearchResultItem[]; unresponsiveEngines: string[] }> {
-  const { query, baseQueryForMatch, tab, pageno, safeSearchOff, searxngUrl } = opts;
+  const {
+    query,
+    baseQueryForMatch,
+    tab,
+    pageno,
+    safeSearchOff,
+    searxngUrl,
+    forceSafesearchZero,
+  } = opts;
   const matchQuery = baseQueryForMatch || query;
   const baseUrl = resolveBaseUrl(searxngUrl);
   const category = tabToCategory(tab);
-  const safeSearch = safeSearchOff ? 0 : 1;
+  const safeSearch = forceSafesearchZero || safeSearchOff ? 0 : 1;
 
   const searchUrl =
     `${baseUrl}/search` +
@@ -622,7 +768,12 @@ async function querySearxngCategory(opts: {
     if (!resp.ok) {
       throw new Error(`SearXNG returned HTTP ${resp.status}`);
     }
-    rawJson = (await resp.json()) as Record<string, unknown>;
+    const rawText = await resp.text();
+    try {
+      rawJson = JSON.parse(rawText) as Record<string, unknown>;
+    } catch {
+      throw new Error('SearXNG returned non-JSON payload');
+    }
   } finally {
     clearTimeout(timeoutId);
   }
@@ -642,6 +793,7 @@ async function querySearxngCategory(opts: {
       .filter(
         (item) =>
           Boolean(item.imgSrc || item.thumbnail) &&
+          !isImageSpamResult(item, matchQuery) &&
           !isWikimediaImageSpam(item, matchQuery) &&
           isRelevantImageResult(item, matchQuery)
       )
@@ -706,230 +858,341 @@ export async function runQuickSearch(
 ): Promise<QuickSearchOutcome> {
   const { query, tab = 'all', pageno = 1 } = opts;
 
-  // Strictly enforce Global Safe Mode: only allow unfiltered results when safeSearchOff === true
-  const effectiveSafeSearchOff = opts.safeSearchOff === true;
-  const requestedCategory: SearchCategory = isValidSearchCategory(opts.category)
-    ? !effectiveSafeSearchOff && opts.category === 'unfiltered'
-      ? 'auto'
-      : opts.category
-    : 'auto';
-  const intent = await detectSearchIntent(query, {
-    requestedCategory,
-    useGeminiFallback: false,
-    safeSearchOff: effectiveSafeSearchOff,
-  });
-  const effectiveCategory =
-    !effectiveSafeSearchOff && intent.resolvedCategory === 'unfiltered'
-      ? 'general'
-      : intent.resolvedCategory;
-  const profile = getSearchProfile(effectiveCategory);
-  const blockedDomains = normalizeDomainList(opts.customBlockedDomains);
+  try {
+    // Strictly enforce Global Safe Mode: only allow unfiltered results when safeSearchOff === true
+    const effectiveSafeSearchOff = opts.safeSearchOff === true;
+    const requestedCategory: SearchCategory = isValidSearchCategory(opts.category)
+      ? !effectiveSafeSearchOff && opts.category === 'unfiltered'
+        ? 'auto'
+        : opts.category
+      : 'auto';
+    const intent = await detectSearchIntent(query, {
+      requestedCategory,
+      useGeminiFallback: false,
+      safeSearchOff: effectiveSafeSearchOff,
+    });
+    const effectiveCategory =
+      !effectiveSafeSearchOff && intent.resolvedCategory === 'unfiltered'
+        ? 'general'
+        : intent.resolvedCategory;
+    const profile = getSearchProfile(effectiveCategory);
+    const blockedDomains = normalizeDomainList(opts.customBlockedDomains);
 
-  if (tab === 'images') {
-    // Execute 1 clean SearXNG query per call (at SearXNG pageno=1 so `brave.images` and `pinterest`
-    // both run without triggering Brave's concurrent-request rate limiter).
-    const activeVariant = buildImageQueryVariant(query, intent.resolvedCategory, pageno);
-    let searxng: { results: QuickSearchResultItem[]; unresponsiveEngines: string[] } = {
-      results: [],
-      unresponsiveEngines: [],
-    };
-    try {
-      searxng = await querySearxngCategory({
-        query: activeVariant,
-        baseQueryForMatch: query,
-        tab: 'images',
-        pageno: 1,
-        safeSearchOff: effectiveSafeSearchOff,
-        searxngUrl: opts.searxngUrl,
-      });
-    } catch {
-      // Fall through to backup variant
-    }
-
-    let combinedResults = [...searxng.results];
-
-    // If the first angle returned fewer than 15 results, try the next rotated angle sequentially
-    if (combinedResults.length < 15) {
+    if (tab === 'images') {
+      const activeVariant = buildImageQueryVariant(query, intent.resolvedCategory, pageno);
       const backupVariant = buildImageQueryVariant(query, intent.resolvedCategory, pageno + 1);
-      if (backupVariant !== activeVariant) {
+
+      let ddgImages: QuickSearchResultItem[] = [];
+      let ddgFailed = false;
+      try {
+        const rawDdg = await fetchDuckDuckGoImages(activeVariant, effectiveSafeSearchOff);
+        ddgImages = rawDdg.filter(
+          (item) =>
+            Boolean(item.imgSrc || item.thumbnail) &&
+            !isImageSpamResult(item, query) &&
+            !isWikimediaImageSpam(item, query) &&
+            isRelevantImageResult(item, query)
+        );
+      } catch {
+        ddgFailed = true;
+      }
+
+      let combinedResults: QuickSearchResultItem[] = [...ddgImages];
+      let unresponsiveEngines: string[] = [];
+
+      // If fetchDuckDuckGoImages throws an error or returns < 5 images,
+      // await a parallel fallback to SearXNG with categories=images and safesearch=0, merging the results.
+      if (ddgFailed || ddgImages.length < 5) {
+        const searxTasks: Array<
+          Promise<{ results: QuickSearchResultItem[]; unresponsiveEngines: string[] }>
+        > = [
+          querySearxngCategory({
+            query: activeVariant,
+            baseQueryForMatch: query,
+            tab: 'images',
+            pageno: 1,
+            safeSearchOff: true,
+            forceSafesearchZero: true,
+            searxngUrl: opts.searxngUrl,
+          }),
+        ];
+        if (backupVariant !== activeVariant) {
+          searxTasks.push(
+            querySearxngCategory({
+              query: backupVariant,
+              baseQueryForMatch: query,
+              tab: 'images',
+              pageno: 1,
+              safeSearchOff: true,
+              forceSafesearchZero: true,
+              searxngUrl: opts.searxngUrl,
+            })
+          );
+        }
+
+        const settledFallbacks = await Promise.allSettled(searxTasks);
+        for (const s of settledFallbacks) {
+          if (s.status === 'fulfilled') {
+            combinedResults.push(...s.value.results);
+            if (unresponsiveEngines.length === 0) {
+              unresponsiveEngines = s.value.unresponsiveEngines;
+            }
+          }
+        }
+      } else {
+        // Even when DDG returns >= 5 images, enrich with SearXNG images in parallel for deep result pools
         try {
-          const backup = await querySearxngCategory({
-            query: backupVariant,
+          const searxng = await querySearxngCategory({
+            query: activeVariant,
             baseQueryForMatch: query,
             tab: 'images',
             pageno: 1,
             safeSearchOff: effectiveSafeSearchOff,
             searxngUrl: opts.searxngUrl,
           });
-          combinedResults.push(...backup.results);
+          combinedResults.push(...searxng.results);
+          unresponsiveEngines = searxng.unresponsiveEngines;
         } catch {
-          // keep combinedResults
+          // keep DDG images
         }
       }
-    }
 
-    // Apply Stage 1 Threat Shield + customBlockedDomains + Global Safe Mode filtering to images
-    const rawImageCount = combinedResults.length;
-    const shieldFiltered = combinedResults.filter(
-      (item) =>
-        !isBlockedByQaThreatShield(item, blockedDomains) &&
-        (effectiveSafeSearchOff ||
-          !isExplicitNsfwResultOnSfwSearch(item, item.url, item.displayDomain))
-    );
-    const filteredImagePool = effectiveSafeSearchOff
-      ? shieldFiltered
-      : filterVisualMatchesForSafeMode(shieldFiltered, effectiveSafeSearchOff);
-    const blockedCount = rawImageCount - filteredImagePool.length;
-    const merged = deduplicateResults(filteredImagePool, true);
-    const deduplicatedCount = filteredImagePool.length - merged.length;
-    const ranked = applyIntentProfileAndBlocklist(merged, profile, blockedDomains).map(
-      (item) => {
-        const enginesMatched =
-          Array.isArray(item.enginesMatched) && item.enginesMatched.length > 0
-            ? item.enginesMatched
-            : Array.isArray(item.engines) && item.engines.length > 0
-            ? item.engines
-            : [item.engine || 'searxng'];
-        const consensusCount = Math.max(1, enginesMatched.length);
-        const qaVerified = consensusCount >= 2;
-        return {
-          ...item,
-          enginesMatched,
-          consensusCount,
-          qaVerified,
-          qaScore: Math.max(1, Math.min(99, 60 + scoreImageResolution(item) + (qaVerified ? 15 : 0))),
-        };
-      }
-    );
+      // Apply Stage 1 Threat Shield + Image Spam Filter + customBlockedDomains + Global Safe Mode filtering to images
+      const rawImageCount = combinedResults.length;
+      const animatedQuery = isAnimatedSearchQuery(query);
+      const shieldFiltered = combinedResults.filter((item) => {
+        if (!item.imgSrc && !item.thumbnail) return false;
+        if (
+          !animatedQuery &&
+          (isGifImageUrl(item.url) || isGifImageUrl(item.imgSrc) || isGifImageUrl(item.thumbnail))
+        ) {
+          return false;
+        }
+        if (calculateKeywordMatch(query, item.title) < 0.35) {
+          return false;
+        }
+        if (isBlockedByQaThreatShield(item, blockedDomains)) {
+          return false;
+        }
+        if (
+          !effectiveSafeSearchOff &&
+          isExplicitNsfwResultOnSfwSearch(item, item.url, item.displayDomain)
+        ) {
+          return false;
+        }
+        return true;
+      });
+      const filteredImagePool = effectiveSafeSearchOff
+        ? shieldFiltered
+        : filterVisualMatchesForSafeMode(shieldFiltered, effectiveSafeSearchOff);
+      const blockedCount = rawImageCount - filteredImagePool.length;
+      const merged = deduplicateResults(filteredImagePool, true);
+      const deduplicatedCount = filteredImagePool.length - merged.length;
+      const ranked = applyIntentProfileAndBlocklist(merged, profile, blockedDomains).map(
+        (item) => {
+          const enginesMatched =
+            Array.isArray(item.enginesMatched) && item.enginesMatched.length > 0
+              ? item.enginesMatched
+              : Array.isArray(item.engines) && item.engines.length > 0
+              ? item.engines
+              : [item.engine || 'searxng'];
+          const consensusCount = Math.max(1, enginesMatched.length);
+          const qaVerified = consensusCount >= 2;
+          return {
+            ...item,
+            enginesMatched,
+            consensusCount,
+            qaVerified,
+            qaScore: Math.max(
+              1,
+              Math.min(99, 60 + scoreImageResolution(item) + (qaVerified ? 15 : 0))
+            ),
+          };
+        }
+      );
 
-    return {
-      results: ranked,
-      query,
-      tab,
-      pageno,
-      unresponsiveEngines: searxng.unresponsiveEngines,
-      qaTelemetry: {
-        rawCount: rawImageCount,
-        blockedCount,
-        deduplicatedCount,
-        verifiedCount: ranked.filter((r) => r.qaVerified).length,
-      },
-    };
-  }
-
-  const mapFreeItemToQuickResult = (item: FreeProviderSearchItem): QuickSearchResultItem => ({
-    title: item.title,
-    url: item.url,
-    snippet: item.snippet,
-    thumbnail: item.thumbnail,
-    imgSrc: item.imgSrc,
-    duration: item.duration,
-    publishedDate: item.publishedDate,
-    engine: item.engine,
-    engines: item.engines,
-    enginesMatched: item.enginesMatched,
-    displayDomain: item.displayDomain,
-  });
-
-  let combinedResults: QuickSearchResultItem[] = [];
-  let unresponsiveEngines: string[] = [];
-  const isUnfiltered = effectiveSafeSearchOff && effectiveCategory === 'unfiltered';
-
-  if (tab === 'all') {
-    const [searxSettled, ddgSettled, redditSettled] = await Promise.allSettled([
-      querySearxngCategory({
-        query,
-        tab: 'all',
-        pageno,
-        safeSearchOff: effectiveSafeSearchOff,
-        searxngUrl: opts.searxngUrl,
-      }),
-      fetchDirectDuckDuckGoWeb(query, effectiveSafeSearchOff),
-      fetchDirectRedditSearch(query, effectiveSafeSearchOff),
-    ]);
-
-    if (searxSettled.status === 'fulfilled') {
-      combinedResults.push(...searxSettled.value.results);
-      unresponsiveEngines = searxSettled.value.unresponsiveEngines;
-    }
-    if (ddgSettled.status === 'fulfilled' && ddgSettled.value.length > 0) {
-      combinedResults.push(...ddgSettled.value.map(mapFreeItemToQuickResult));
-    }
-    if (redditSettled.status === 'fulfilled' && redditSettled.value.length > 0) {
-      combinedResults.push(...redditSettled.value.map(mapFreeItemToQuickResult));
-    }
-  } else if (tab === 'videos') {
-    const [searxSettled, ytSettled] = await Promise.allSettled([
-      querySearxngCategory({
-        query,
-        tab: 'videos',
-        pageno,
-        safeSearchOff: effectiveSafeSearchOff,
-        searxngUrl: opts.searxngUrl,
-      }),
-      isUnfiltered
-        ? Promise.resolve([] as FreeProviderSearchItem[])
-        : fetchYouTubeDataApiVideos(query, effectiveSafeSearchOff),
-    ]);
-
-    if (searxSettled.status === 'fulfilled') {
-      combinedResults.push(...searxSettled.value.results);
-      unresponsiveEngines = searxSettled.value.unresponsiveEngines;
-    }
-    if (ytSettled.status === 'fulfilled' && ytSettled.value.length > 0) {
-      combinedResults.push(...ytSettled.value.map(mapFreeItemToQuickResult));
-    }
-  } else {
-    try {
-      const searxng = await querySearxngCategory({
+      return {
+        results: ranked,
         query,
         tab,
         pageno,
-        safeSearchOff: effectiveSafeSearchOff,
-        searxngUrl: opts.searxngUrl,
-      });
-      combinedResults = searxng.results;
-      unresponsiveEngines = searxng.unresponsiveEngines;
-    } catch {
-      // SearXNG failed or timed out — fall back to Zero-Key DuckDuckGo below
+        unresponsiveEngines,
+        qaTelemetry: {
+          rawCount: rawImageCount,
+          blockedCount,
+          deduplicatedCount,
+          verifiedCount: ranked.filter((r) => r.qaVerified).length,
+        },
+      };
     }
-  }
 
-  // Zero-key DuckDuckGo fallback if all primary engines returned 0 results
-  if (combinedResults.length === 0) {
-    const ddgFallback = await fetchZeroKeyDuckDuckGoFallback({
-      query,
-      isVideo: tab === 'videos',
-      safeSearchOff: effectiveSafeSearchOff,
+    const mapFreeItemToQuickResult = (item: FreeProviderSearchItem): QuickSearchResultItem => ({
+      title: item.title,
+      url: item.url,
+      snippet: item.snippet,
+      thumbnail: item.thumbnail,
+      imgSrc: item.imgSrc,
+      duration: item.duration,
+      publishedDate: item.publishedDate,
+      engine: item.engine,
+      engines: item.engines,
+      enginesMatched: item.enginesMatched,
+      displayDomain: item.displayDomain,
     });
-    combinedResults = ddgFallback.map((d) => ({
-      title: d.title,
-      url: d.url,
-      snippet: d.snippet,
-      thumbnail: d.thumbnail,
-      engine: d.engine,
-      engines: d.engines,
-      enginesMatched: d.engines,
-      displayDomain: d.displayDomain,
-    }));
+
+    let combinedResults: QuickSearchResultItem[] = [];
+    let unresponsiveEngines: string[] = [];
+    const isUnfiltered = effectiveSafeSearchOff && effectiveCategory === 'unfiltered';
+
+    if (tab === 'all') {
+      const [searxSettled, ddgSettled, redditSettled] = await Promise.allSettled([
+        querySearxngCategory({
+          query,
+          tab: 'all',
+          pageno,
+          safeSearchOff: effectiveSafeSearchOff,
+          searxngUrl: opts.searxngUrl,
+        }),
+        fetchDirectDuckDuckGoWeb(query, effectiveSafeSearchOff),
+        fetchDirectRedditSearch(query, effectiveSafeSearchOff),
+      ]);
+
+      if (searxSettled.status === 'fulfilled') {
+        combinedResults.push(...searxSettled.value.results);
+        unresponsiveEngines = searxSettled.value.unresponsiveEngines;
+      }
+      if (ddgSettled.status === 'fulfilled' && ddgSettled.value.length > 0) {
+        combinedResults.push(...ddgSettled.value.map(mapFreeItemToQuickResult));
+      }
+      if (redditSettled.status === 'fulfilled' && redditSettled.value.length > 0) {
+        combinedResults.push(...redditSettled.value.map(mapFreeItemToQuickResult));
+      }
+    } else if (tab === 'videos') {
+      const [searxSettled, ytSettled] = await Promise.allSettled([
+        querySearxngCategory({
+          query,
+          tab: 'videos',
+          pageno,
+          safeSearchOff: effectiveSafeSearchOff,
+          searxngUrl: opts.searxngUrl,
+        }),
+        isUnfiltered
+          ? Promise.resolve([] as FreeProviderSearchItem[])
+          : fetchYouTubeDataApiVideos(query, effectiveSafeSearchOff),
+      ]);
+
+      if (searxSettled.status === 'fulfilled') {
+        combinedResults.push(...searxSettled.value.results);
+        unresponsiveEngines = searxSettled.value.unresponsiveEngines;
+      }
+      if (ytSettled.status === 'fulfilled' && ytSettled.value.length > 0) {
+        combinedResults.push(...ytSettled.value.map(mapFreeItemToQuickResult));
+      }
+    } else {
+      try {
+        const searxng = await querySearxngCategory({
+          query,
+          tab,
+          pageno,
+          safeSearchOff: effectiveSafeSearchOff,
+          searxngUrl: opts.searxngUrl,
+        });
+        combinedResults = searxng.results;
+        unresponsiveEngines = searxng.unresponsiveEngines;
+      } catch {
+        // SearXNG failed or timed out — fall back to Zero-Key DuckDuckGo below
+      }
+    }
+
+    // Zero-key DuckDuckGo fallback if all primary engines returned 0 results
+    if (combinedResults.length === 0) {
+      const ddgFallback = await fetchZeroKeyDuckDuckGoFallback({
+        query,
+        isVideo: tab === 'videos',
+        safeSearchOff: effectiveSafeSearchOff,
+      });
+      combinedResults = ddgFallback.map((d) => ({
+        title: d.title,
+        url: d.url,
+        snippet: d.snippet,
+        thumbnail: d.thumbnail,
+        engine: d.engine,
+        engines: d.engines,
+        enginesMatched: d.engines,
+        displayDomain: d.displayDomain,
+      }));
+    }
+
+    const qaOutcome = runQaFusionPipeline(combinedResults, {
+      query,
+      category: effectiveCategory,
+      tab,
+      isVideoSearch: tab === 'videos',
+      safeSearchOff: effectiveSafeSearchOff,
+      customBlockedDomains: opts.customBlockedDomains,
+      customBoostDomains: opts.customBoostDomains,
+    });
+
+    return {
+      results: qaOutcome.items,
+      query,
+      tab,
+      pageno,
+      unresponsiveEngines,
+      qaTelemetry: qaOutcome.qaTelemetry,
+    };
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Quick search failed';
+    return {
+      error: true,
+      message,
+      paragraphs: [],
+      kind: 'unsupported',
+      results: [],
+      query,
+      tab,
+      pageno,
+      unresponsiveEngines: [],
+    };
   }
+}
 
-  const qaOutcome = runQaFusionPipeline(combinedResults, {
-    query,
-    category: effectiveCategory,
-    tab,
-    isVideoSearch: tab === 'videos',
-    safeSearchOff: effectiveSafeSearchOff,
-    customBlockedDomains: opts.customBlockedDomains,
-    customBoostDomains: opts.customBoostDomains,
-  });
-
-  return {
-    results: qaOutcome.items,
-    query,
-    tab,
-    pageno,
-    unresponsiveEngines,
-    qaTelemetry: qaOutcome.qaTelemetry,
-  };
+export async function handleQuickSearchRoute(
+  req: { body?: Record<string, unknown> },
+  res: { status: (code: number) => { json: (body: unknown) => void } }
+): Promise<void> {
+  try {
+    const body = req?.body || {};
+    const query = typeof body.query === 'string' ? body.query.trim() : '';
+    if (!query) {
+      res.status(200).json({
+        error: true,
+        message: 'Missing query',
+        paragraphs: [],
+        kind: 'unsupported',
+        results: [],
+      });
+      return;
+    }
+    const outcome = await runQuickSearch({
+      query,
+      tab: (body.tab as QuickSearchTab) || 'all',
+      pageno: typeof body.pageno === 'number' ? body.pageno : 1,
+      safeSearchOff: Boolean(body.safeSearchOff),
+      searxngUrl: typeof body.searxngUrl === 'string' ? body.searxngUrl : undefined,
+      nextCursor: typeof body.nextCursor === 'string' ? body.nextCursor : undefined,
+      category: typeof body.category === 'string' ? body.category : undefined,
+      customBlockedDomains: body.customBlockedDomains as string[] | string | undefined,
+    });
+    res.status(200).json(outcome);
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Quick search failed';
+    res.status(200).json({
+      error: true,
+      message,
+      paragraphs: [],
+      kind: 'unsupported',
+      results: [],
+    });
+  }
 }

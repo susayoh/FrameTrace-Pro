@@ -142,6 +142,7 @@ export interface ImageOriginPipelineParams {
   publicBaseUrl?: string | null;
   enableGemini?: boolean;
   enableLens?: boolean;
+  forceRefresh?: boolean;
   aiClient?: GoogleGenAI | null;
   fetchImpl?: typeof fetch;
 }
@@ -160,6 +161,7 @@ export interface ImageOriginPipelineOutcome {
   attributedCreator?: string;
   earliestPostUrl?: string;
   primaryPostUrl?: string;
+  cacheMeta?: SerpApiStatusTelemetry['cacheMeta'];
   rateLimited?: boolean;
   error?: string;
 }
@@ -2240,6 +2242,7 @@ export async function executeDeepImageOriginPipeline(
           publicBaseUrl,
           enableYandex: strictSingleCreditYandex,
           imgbbApiKey,
+          forceRefresh: Boolean(params.forceRefresh),
           fetchImpl,
         }).catch(() => null)
       : Promise.resolve(null);
@@ -2295,7 +2298,7 @@ export async function executeDeepImageOriginPipeline(
   const serpapiStatus: SerpApiStatusTelemetry = {
     configured: hasVisualKey,
     serperConfigured: Boolean(effectiveSerperApiKey),
-    called: pixelLensTriggered,
+    called: pixelLensTriggered || Boolean(layer1Outcome?.cacheMeta?.cached),
     callsMade: Math.min(1, layer1Outcome?.callsMade || 0),
     providerMode,
     ...(providerUsed ? { providerUsed } : {}),
@@ -2304,6 +2307,7 @@ export async function executeDeepImageOriginPipeline(
     safeSearchOff,
     enableYandex: strictSingleCreditYandex,
     publicBaseUrlDetected: Boolean(publicBaseUrl),
+    ...(layer1Outcome?.cacheMeta ? { cacheMeta: layer1Outcome.cacheMeta } : {}),
     ...(layer1Outcome?.yandexHostProvider
       ? { yandexHostProvider: layer1Outcome.yandexHostProvider }
       : {}),
@@ -3095,6 +3099,13 @@ export async function executeDeepImageOriginPipeline(
     videoFilename: cleanOnImageText || filenameSlugQuery || cleanTitle,
   });
 
+  if (layer1Outcome?.cacheMeta) {
+    report.cacheMeta = layer1Outcome.cacheMeta;
+    for (const m of safeFilteredMatches) {
+      m.cacheMeta = layer1Outcome.cacheMeta;
+    }
+  }
+
   return {
     report,
     matches: safeFilteredMatches,
@@ -3104,6 +3115,7 @@ export async function executeDeepImageOriginPipeline(
     originAnalysis,
     filenameSlugQuery,
     attributedCreator,
+    ...(layer1Outcome?.cacheMeta ? { cacheMeta: layer1Outcome.cacheMeta } : {}),
     ...(cleanOnImageText ? { onImageText: cleanOnImageText } : {}),
     ...(candidateHandles.length > 0 ? { candidateHandles } : {}),
     ...(detectedCreatorHandle ? { detectedCreatorHandle } : {}),

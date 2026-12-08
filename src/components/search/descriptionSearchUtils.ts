@@ -103,12 +103,12 @@ export const INTENT_CATEGORY_OPTIONS: Array<{
   label: string;
   shortLabel: string;
 }> = [
-  { id: 'auto', label: '✨ Auto', shortLabel: 'Auto' },
-  { id: 'anime', label: '🎌 Anime', shortLabel: 'Anime' },
-  { id: 'movies_tv', label: '🎬 Movies/TV', shortLabel: 'Movies/TV' },
-  { id: 'gaming', label: '🎮 Gaming', shortLabel: 'Gaming' },
-  { id: 'music', label: '🎵 Music', shortLabel: 'Music' },
-  { id: 'social', label: '📱 Social', shortLabel: 'Social' },
+  { id: 'auto', label: 'Auto', shortLabel: 'Auto' },
+  { id: 'anime', label: 'Anime', shortLabel: 'Anime' },
+  { id: 'movies_tv', label: 'Movies/TV', shortLabel: 'Movies/TV' },
+  { id: 'gaming', label: 'Gaming', shortLabel: 'Gaming' },
+  { id: 'music', label: 'Music', shortLabel: 'Music' },
+  { id: 'social', label: 'Social', shortLabel: 'Social' },
 ];
 
 export const DEFAULT_SEARXNG_INSTANCE_URL = 'https://my-searxng-w0oz.onrender.com';

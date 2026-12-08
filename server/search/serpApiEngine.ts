@@ -26,6 +26,13 @@ import {
   upgradeResultImageToHighRes,
 } from './serperProvider';
 import { filterVisualMatchesForSafeMode } from './qaEngine';
+import {
+  CacheCropRegion,
+  CacheHitMetadata,
+  normalizeHexDHash64,
+} from '../../src/types/cache';
+import { computeServerBufferDHash64 } from './thumbnailVerifier';
+import { globalCacheManager } from '../services/cacheManager';
 
 export interface SerpApiStatusTelemetry {
   configured: boolean;
@@ -42,6 +49,7 @@ export interface SerpApiStatusTelemetry {
   yandexHostProvider?: 'imgbb' | 'litterbox' | 'skipped';
   yandexError?: string;
   error?: string;
+  cacheMeta?: CacheHitMetadata;
 }
 
 export interface ExtendedRawVisualMatch extends RawVisualMatch {
@@ -1146,7 +1154,10 @@ export function aggregateAndRankRawVisualMatches(
  * - `serpapi`: Forces SerpApi only.
  */
 export async function querySerpApiVisualEnginesForSingleFrame(params: {
-  frame: Pick<ConditionedFramePayload, 'id' | 'timestamp' | 'formattedTime' | 'dataUrl'>;
+  frame: Pick<ConditionedFramePayload, 'id' | 'timestamp' | 'formattedTime' | 'dataUrl'> & {
+    dHash64?: string;
+    cropRegion?: Partial<CacheCropRegion>;
+  };
   apiKey?: string;
   serperApiKey?: string;
   providerMode?: SearchProviderMode;
@@ -1154,6 +1165,8 @@ export async function querySerpApiVisualEnginesForSingleFrame(params: {
   publicBaseUrl?: string | null;
   enableYandex?: boolean;
   imgbbApiKey?: string;
+  forceRefresh?: boolean;
+  cropRegion?: Partial<CacheCropRegion>;
   fetchImpl?: typeof fetch;
 }): Promise<{
   imageId?: string;
@@ -1167,6 +1180,7 @@ export async function querySerpApiVisualEnginesForSingleFrame(params: {
   callsMade: number;
   providersUsed: Array<'serper' | 'serpapi'>;
   errors: string[];
+  cacheMeta: CacheHitMetadata;
 }> {
   const {
     frame,
@@ -1177,11 +1191,87 @@ export async function querySerpApiVisualEnginesForSingleFrame(params: {
     publicBaseUrl = null,
     enableYandex = false, // Default false so users don't burn 2x credits unless enabled
     imgbbApiKey = '',
+    forceRefresh = false,
+    cropRegion,
     fetchImpl = fetch,
   } = params;
 
   const cleanSerpKey = (apiKey || '').trim();
   const cleanSerperKey = (serperApiKey || '').trim();
+
+  // Compute 64-bit hex dHash for perceptual Hamming distance cache lookup
+  const frameDHash = (() => {
+    if (frame.dHash64 && /^[0-9a-fA-F]{16}$/.test(frame.dHash64.trim())) {
+      return normalizeHexDHash64(frame.dHash64);
+    }
+    try {
+      const { base64Data } = parseBase64DataUrl(frame.dataUrl || '');
+      const buf = Buffer.from(base64Data, 'base64');
+      return computeServerBufferDHash64(buf);
+    } catch {
+      return '0000000000000000';
+    }
+  })();
+
+  const activeCropRegion = cropRegion || frame.cropRegion;
+
+  // Smart perceptual-hash cache lookup (matches exact key or dHash Hamming distance <= 3 bits on same crop region)
+  // Only use the global singleton cache when standard fetch is used (not custom mock fetchImpl in isolated unit tests)
+  const isCustomTestFetch = fetchImpl !== fetch;
+  if (!forceRefresh && !isCustomTestFetch && frameDHash !== '0000000000000000') {
+    const cacheHit = globalCacheManager.lookup<Record<string, any>>({
+      engine: 'serpapi_lens',
+      dHash: frameDHash,
+      cropRegion: activeCropRegion,
+      forceRefresh: false,
+    });
+    if (cacheHit.hit && cacheHit.entry && cacheHit.entry.data) {
+      const cachedPayload = cacheHit.entry.data;
+      const parsedFromRaw = parseGoogleLensSerpApiResponse(
+        cachedPayload,
+        frame.dataUrl
+      );
+      const cachedLensRaw: ExtendedRawVisualMatch[] =
+        parsedFromRaw.length > 0
+          ? parsedFromRaw
+          : Array.isArray(cachedPayload.lensMatches)
+            ? cachedPayload.lensMatches
+            : [];
+      const cachedYandexRaw: ExtendedRawVisualMatch[] = Array.isArray(
+        cachedPayload.yandexMatches
+      )
+        ? cachedPayload.yandexMatches
+        : [];
+      const filteredCachedLens = filterVisualMatchesForSafeMode(
+        cachedLensRaw,
+        safeSearchOff
+      ).map((m) => ({ ...m, cacheMeta: cacheHit.metadata }));
+      const filteredCachedYandex = filterVisualMatchesForSafeMode(
+        cachedYandexRaw,
+        safeSearchOff
+      ).map((m) => ({ ...m, cacheMeta: cacheHit.metadata }));
+      const allCachedMatches = [...filteredCachedLens, ...filteredCachedYandex];
+
+      if (allCachedMatches.length > 0) {
+        return {
+          imageId: `cached_${cacheHit.entry.dHash}`,
+          lensMatches: filteredCachedLens,
+          yandexMatches: filteredCachedYandex,
+          allMatches: allCachedMatches,
+          callsMade: 0,
+          providersUsed: ['serpapi'],
+          errors: [],
+          cacheMeta: cacheHit.metadata,
+        };
+      }
+    }
+  }
+
+  const freshCacheMeta: CacheHitMetadata = {
+    cached: false,
+    currentBuildVersion: globalCacheManager.getCurrentBuildVersion(),
+    isLegacyBuild: false,
+  };
 
   if (!cleanSerpKey && !cleanSerperKey) {
     return {
@@ -1191,6 +1281,7 @@ export async function querySerpApiVisualEnginesForSingleFrame(params: {
       callsMade: 0,
       providersUsed: [],
       errors: [],
+      cacheMeta: freshCacheMeta,
     };
   }
 
@@ -1223,6 +1314,8 @@ export async function querySerpApiVisualEnginesForSingleFrame(params: {
     }
     return sharedHostUploadPromise;
   };
+
+  let capturedRawLensJson: Record<string, any> | null = null;
 
   // Helper: Run Google Lens via SerpApi (POST https://serpapi.com/image -> GET engine=google_lens&type=all)
   const runSerpApiGoogleLens = async (): Promise<{
@@ -1283,6 +1376,9 @@ export async function querySerpApiVisualEnginesForSingleFrame(params: {
         searchUrl.searchParams.set('url', tempImageUrl);
       }
       searchUrl.searchParams.set('safe', safeSearchOff ? 'off' : 'active');
+      if (forceRefresh) {
+        searchUrl.searchParams.set('no_cache', 'true');
+      }
       searchUrl.searchParams.set('api_key', cleanSerpKey);
 
       callsMade += 1;
@@ -1308,6 +1404,7 @@ export async function querySerpApiVisualEnginesForSingleFrame(params: {
         };
       }
 
+      capturedRawLensJson = lensJson;
       const matches = parseGoogleLensSerpApiResponse(lensJson, frame.dataUrl);
       return { imageId, matches, failedWithQuotaOrError: false };
     } catch (err: unknown) {
@@ -1493,6 +1590,9 @@ export async function querySerpApiVisualEnginesForSingleFrame(params: {
       const yandexUrl = new URL('https://serpapi.com/search.json');
       yandexUrl.searchParams.set('engine', 'yandex_images');
       yandexUrl.searchParams.set('url', hostUpload.publicImageUrl);
+      if (forceRefresh) {
+        yandexUrl.searchParams.set('no_cache', 'true');
+      }
       yandexUrl.searchParams.set('api_key', cleanSerpKey);
 
       callsMade += 1;
@@ -1550,6 +1650,29 @@ export async function querySerpApiVisualEnginesForSingleFrame(params: {
     ...filteredYandexMatches,
   ];
 
+  // Write to build-versioned cache if confidence guard passes (>= 2 visual_matches or knowledge_graph)
+  if (!isCustomTestFetch && frameDHash !== '0000000000000000') {
+    const rawKg =
+      capturedRawLensJson &&
+      typeof capturedRawLensJson === 'object' &&
+      (capturedRawLensJson as Record<string, any>).knowledge_graph
+        ? (capturedRawLensJson as Record<string, any>).knowledge_graph
+        : undefined;
+    globalCacheManager.set({
+      engine: 'serpapi_lens',
+      dHash: frameDHash,
+      cropRegion: activeCropRegion,
+      data: {
+        visual_matches: filteredLensMatches,
+        ...(rawKg ? { knowledge_graph: rawKg } : {}),
+        lensMatches: filteredLensMatches,
+        yandexMatches: filteredYandexMatches,
+      },
+      label: frame.formattedTime ? `Keyframe @ ${frame.formattedTime}` : frame.id,
+      forceOverwrite: Boolean(forceRefresh),
+    });
+  }
+
   return {
     imageId: lensOutcome.imageId,
     tempImageUrl,
@@ -1568,6 +1691,7 @@ export async function querySerpApiVisualEnginesForSingleFrame(params: {
     callsMade,
     providersUsed: Array.from(providersUsedSet),
     errors,
+    cacheMeta: freshCacheMeta,
   };
 }
 
@@ -1578,7 +1702,9 @@ export async function querySerpApiVisualEnginesForSingleFrame(params: {
  */
 export async function executeImmediateTier1SerpApiSearch(params: {
   frames: Array<
-    Pick<ConditionedFramePayload, 'id' | 'timestamp' | 'formattedTime' | 'dataUrl'>
+    Pick<ConditionedFramePayload, 'id' | 'timestamp' | 'formattedTime' | 'dataUrl'> & {
+      dHash64?: string;
+    }
   >;
   apiKey?: string;
   serperApiKey?: string;
@@ -1588,11 +1714,13 @@ export async function executeImmediateTier1SerpApiSearch(params: {
   enableYandex?: boolean;
   imgbbApiKey?: string;
   maxFrames?: number;
+  forceRefresh?: boolean;
   fetchImpl?: typeof fetch;
 }): Promise<{
   serpapiStatus: SerpApiStatusTelemetry;
   framePayloads: FrameMatchPayload[];
   rankedRawMatches: RankedRawVisualMatch[];
+  cacheMeta: CacheHitMetadata;
 }> {
   const {
     frames,
@@ -1604,12 +1732,18 @@ export async function executeImmediateTier1SerpApiSearch(params: {
     enableYandex = false,
     imgbbApiKey = '',
     maxFrames = 4,
+    forceRefresh = false,
     fetchImpl = fetch,
   } = params;
 
   const cleanSerpKey = (apiKey || '').trim();
   const cleanSerperKey = (serperApiKey || '').trim();
   const hasAnyKey = Boolean(cleanSerpKey || cleanSerperKey);
+  const defaultCacheMeta: CacheHitMetadata = {
+    cached: false,
+    currentBuildVersion: globalCacheManager.getCurrentBuildVersion(),
+    isLegacyBuild: false,
+  };
 
   if (!hasAnyKey) {
     return {
@@ -1624,9 +1758,11 @@ export async function executeImmediateTier1SerpApiSearch(params: {
         safeSearchOff,
         enableYandex,
         publicBaseUrlDetected: Boolean(publicBaseUrl),
+        cacheMeta: defaultCacheMeta,
       },
       framePayloads: [],
       rankedRawMatches: [],
+      cacheMeta: defaultCacheMeta,
     };
   }
 
@@ -1644,9 +1780,11 @@ export async function executeImmediateTier1SerpApiSearch(params: {
         safeSearchOff,
         enableYandex,
         publicBaseUrlDetected: Boolean(publicBaseUrl),
+        cacheMeta: defaultCacheMeta,
       },
       framePayloads: [],
       rankedRawMatches: [],
+      cacheMeta: defaultCacheMeta,
     };
   }
 
@@ -1661,6 +1799,7 @@ export async function executeImmediateTier1SerpApiSearch(params: {
         publicBaseUrl,
         enableYandex,
         imgbbApiKey,
+        forceRefresh,
         fetchImpl,
       });
       return {
@@ -1755,10 +1894,19 @@ export async function executeImmediateTier1SerpApiSearch(params: {
     providerUsed = 'serpapi';
   }
 
+  const activeCacheMeta =
+    perFrameResults.find((r) => r.outcome.cacheMeta?.cached)?.outcome.cacheMeta ||
+    perFrameResults[0]?.outcome.cacheMeta ||
+    defaultCacheMeta;
+
+  for (const match of rankedRawMatches) {
+    match.cacheMeta = activeCacheMeta;
+  }
+
   const serpapiStatus: SerpApiStatusTelemetry = {
     configured: hasAnyKey,
     serperConfigured: Boolean(cleanSerperKey),
-    called: totalCallsMade > 0,
+    called: totalCallsMade > 0 || Boolean(activeCacheMeta.cached),
     callsMade: totalCallsMade,
     providerMode,
     providerUsed,
@@ -1768,6 +1916,7 @@ export async function executeImmediateTier1SerpApiSearch(params: {
     enableYandex,
     yandexHostProvider,
     publicBaseUrlDetected: Boolean(publicBaseUrl),
+    cacheMeta: activeCacheMeta,
     ...(uniqueYandexErrors.length > 0 ? { yandexError: uniqueYandexErrors[0] } : {}),
     ...(uniqueErrors.length > 0 ? { error: uniqueErrors[0] } : {}),
   };
@@ -1776,6 +1925,7 @@ export async function executeImmediateTier1SerpApiSearch(params: {
     serpapiStatus,
     framePayloads: rawPayloadsForAggregation,
     rankedRawMatches,
+    cacheMeta: activeCacheMeta,
   };
 }
 

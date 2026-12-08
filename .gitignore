@@ -8,3 +8,4 @@ coverage/
 !.env.example
 dist-server/
 release/
+data/runtime-cache.json

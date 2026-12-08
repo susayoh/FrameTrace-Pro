@@ -502,7 +502,7 @@ export const SearchFilterToolbar: React.FC<SearchFilterToolbarProps> = ({
                     className="px-2.5 py-1 rounded-md text-xs font-semibold border bg-[#6B9E78]/20 text-[#CBE3D0] border-[#6B9E78]/50 cursor-pointer"
                     title="Click to return to Auto intent detection"
                   >
-                    🌐 General (Pinned)
+                    General (Pinned)
                   </button>
                 )}
               </div>

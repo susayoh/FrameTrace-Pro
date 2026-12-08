@@ -36,6 +36,7 @@ import {
   GeminiDetectiveReport,
   StandaloneImageHistorySnapshot,
 } from '../types/frametrace';
+import { CacheHitMetadata, formatRelativeCacheAge } from '../types/cache';
 import {
   BatchCropAspectRatio,
   buildEnrichedWebIntelligence,
@@ -52,6 +53,7 @@ import { compressCanvasToJpegUnder450KB, cropFrameDataUrl } from '../utils/video
 import { exportReverseImageDossierPdf } from '../utils/pdfExporter';
 import { BrandLogoMark } from './StartupSplashScreen';
 import {
+  evaluateSafeModeContent,
   FRAMETRACE_RATE_LIMIT_MESSAGE,
   sanitizeFrameTraceErrorMessage,
   useGlobalSafeMode,
@@ -119,7 +121,9 @@ export interface ExtendedImageForensicReport extends GeminiDetectiveReport {
     lensMatchesCount?: number;
     yandexMatchesCount?: number;
     providerUsed?: string;
+    cacheMeta?: CacheHitMetadata;
   };
+  cacheMeta?: CacheHitMetadata;
 }
 
 export type RankedStillLensMatch = AggregatedLensMatch & {
@@ -315,6 +319,13 @@ const SAMPLE_FORENSIC_STILLS: Array<{
         bestPosition: 3,
         matchClassification: 'Partial Match',
         similarityScore: 92,
+        cacheMeta: {
+          cached: true,
+          cachedAt: Date.now() - 3 * 60 * 60 * 1000,
+          sourceBuildVersion: '1.0.0',
+          currentBuildVersion: '1.0.1',
+          isLegacyBuild: true,
+        },
       },
     ],
   },
@@ -760,7 +771,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
     showNotice(`Imported Keyframe #${index + 1} (TC ${frame.formattedTime}) for standalone image search`);
   };
 
-  const handleRunStandaloneImageSearch = async () => {
+  const handleRunStandaloneImageSearch = async (forceRefresh = false) => {
     if (!loadedImage) {
       setImageGeminiError('Please upload, paste, or load a photo before running a search.');
       return;
@@ -803,7 +814,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
       setImageProgressPercent(28);
       setImageRemainingSeconds(5);
       setImageSearchStep(
-        `3-Layer Origin & Subject Profile Scan: "${loadedImage.filename}" (${loadedImage.width}×${loadedImage.height} px)...`
+        `${forceRefresh ? 'Force-Refreshing (no_cache=true) ' : ''}3-Layer Origin & Subject Profile Scan: "${loadedImage.filename}" (${loadedImage.width}×${loadedImage.height} px)...`
       );
 
       const callImageOriginPipeline = async (): Promise<{
@@ -823,6 +834,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
           primaryPostUrl?: string;
           pixelLensStatus?: PixelLensDiagnosticStatus;
           serpapiStatus?: ExtendedImageForensicReport['serpapiStatus'];
+          cacheMeta?: CacheHitMetadata;
           rateLimited?: boolean;
           error?: string;
           code?: string;
@@ -842,6 +854,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
             safeSearchOff: !globalSafeMode,
             enableGemini: enableImageGemini,
             enableLens: enableImageLens,
+            forceRefresh: Boolean(forceRefresh),
           }),
         });
 
@@ -940,6 +953,9 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
           serpapiStatus:
             originAttempt.data.serpapiStatus ||
             originAttempt.data.report.serpapiStatus,
+          cacheMeta:
+            originAttempt.data.cacheMeta ||
+            originAttempt.data.report.cacheMeta,
         };
         nextReport = enrichedReport;
         setImageGeminiReport(enrichedReport);
@@ -1253,11 +1269,13 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
       const midY = Math.floor(canvas.height / 2);
       const pixel = ctx.getImageData(midX, midY, 1, 1).data;
       const toHex = (n: number) => n.toString(16).padStart(2, '0').toUpperCase();
-      setLoupeSampledHex(`#${toHex(pixel[0])}${toHex(pixel[1])}${toHex(pixel[2])}`);
-      setLoupeSampledCoords({
-        x: Math.round(imgNormX * (loadedImage?.width || 1)),
-        y: Math.round(imgNormY * (loadedImage?.height || 1)),
-      });
+      const nextHex = `#${toHex(pixel[0])}${toHex(pixel[1])}${toHex(pixel[2])}`;
+      const nextX = Math.round(imgNormX * (loadedImage?.width || 1));
+      const nextY = Math.round(imgNormY * (loadedImage?.height || 1));
+      setLoupeSampledHex((prev) => (prev === nextHex ? prev : nextHex));
+      setLoupeSampledCoords((prev) =>
+        prev.x === nextX && prev.y === nextY ? prev : { x: nextX, y: nextY }
+      );
     } catch {
       // Fallback if cross-origin taint occurs
     }
@@ -2108,7 +2126,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
               type="button"
               data-testid="run-standalone-image-search-btn"
               disabled={isImageSearching}
-              onClick={handleRunStandaloneImageSearch}
+              onClick={() => handleRunStandaloneImageSearch(false)}
               className="w-full py-2.5 px-4 rounded-md bg-[#D97757] hover:bg-[#E28769] disabled:opacity-40 text-xs font-semibold text-[#141311] transition-colors flex items-center justify-center gap-2 cursor-pointer"
             >
               {isImageSearching ? (
@@ -2352,6 +2370,17 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                       <span>{imageGeminiReport.detectedCreatorHandle}</span>
                     </span>
                   )}
+                <button
+                  type="button"
+                  onClick={() => void handleRunStandaloneImageSearch(true)}
+                  disabled={isImageSearching}
+                  data-testid="reverse-image-force-refresh-btn"
+                  title="Bypass local dHash cache (forceRefresh: true, SerpApi no_cache=true) and overwrite with fresh build results"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#141311] hover:bg-[#252422] border border-[#312F2B] hover:border-[#D4A853]/60 text-[#ECEAE4] text-[11px] font-mono transition-colors cursor-pointer disabled:opacity-40"
+                >
+                  <RefreshCw className={`w-3 h-3 text-[#D4A853] ${isImageSearching ? 'animate-spin' : ''}`} />
+                  <span>Refresh</span>
+                </button>
                 <button
                   type="button"
                   onClick={handleExportImageDossierPdf}
@@ -2811,7 +2840,19 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
             <div className="p-5 space-y-3">
               {(() => {
                 const verifiedMatches = imageLensMatches.filter(
-                  (m) => m && m.url && !isFakeGenericSearchUrl(m.url)
+                  (m) =>
+                    m &&
+                    m.url &&
+                    !isFakeGenericSearchUrl(m.url) &&
+                    evaluateSafeModeContent(
+                      {
+                        title: m.title,
+                        url: m.url,
+                        domain: m.domain,
+                        thumbnail: m.thumbnail,
+                      },
+                      globalSafeMode
+                    ).action !== 'hide'
                 );
                 return (
                   <>
@@ -2851,6 +2892,16 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                             /reddit\.com|redd\.it|pinterest\.|tiktok\.com|instagram\.com|x\.com|twitter\.com|tumblr\.com|deviantart\.com|artstation\.com/i.test(
                               match.domain
                             );
+                          const safeVerdict = evaluateSafeModeContent(
+                            {
+                              title: match.title,
+                              url: match.url,
+                              domain: match.domain,
+                              thumbnail: thumbSrc,
+                            },
+                            globalSafeMode
+                          );
+                          const shouldBlurMatchThumb = safeVerdict.action === 'blur';
                           return (
                             <a
                               key={match.normalizedUrl || `${match.url}_${idx}`}
@@ -2866,7 +2917,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                                   : 'border-[#312F2B] hover:border-[#D97757]/60'
                               }`}
                             >
-                              <div className="w-16 h-11 rounded-xs bg-[#1A1917] border border-[#312F2B] overflow-hidden shrink-0">
+                              <div className="relative w-16 h-11 rounded-xs bg-[#1A1917] border border-[#312F2B] overflow-hidden shrink-0">
                                 <img
                                   src={thumbSrc}
                                   alt={`Visual match preview for ${match.title}`}
@@ -2878,8 +2929,17 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                                       imgEl.src = loadedImage.dataUrl;
                                     }
                                   }}
-                                  className="w-full h-full object-cover"
+                                  className={`w-full h-full object-cover transition-all duration-200 ${
+                                    shouldBlurMatchThumb
+                                      ? 'blur-md scale-110 brightness-75 group-hover:blur-none group-hover:brightness-100'
+                                      : ''
+                                  }`}
                                 />
+                                {shouldBlurMatchThumb && (
+                                  <span className="absolute inset-0 flex items-center justify-center bg-[#141311]/70 text-[8px] font-mono text-emerald-300 group-hover:opacity-0 transition-opacity">
+                                    🛡️ Blurred
+                                  </span>
+                                )}
                               </div>
                               <div className="min-w-0 flex-1 space-y-1">
                                 <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] font-mono">
@@ -2906,6 +2966,19 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                                     {handleBadge && (
                                       <span className="px-1.5 py-0.2 rounded bg-[#E5A93C]/15 border border-[#E5A93C]/45 text-[#F4D078] text-[10px] font-semibold">
                                         {handleBadge}
+                                      </span>
+                                    )}
+                                    {(match.cacheMeta || imageGeminiReport?.cacheMeta)?.cached && (
+                                      <span className="px-1.5 py-0.2 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-[10px] font-semibold">
+                                        Cached · {formatRelativeCacheAge((match.cacheMeta || imageGeminiReport?.cacheMeta)?.cachedAt)}
+                                      </span>
+                                    )}
+                                    {(match.cacheMeta || imageGeminiReport?.cacheMeta)?.isLegacyBuild && (
+                                      <span
+                                        title={`Cached on older build v${(match.cacheMeta || imageGeminiReport?.cacheMeta)?.sourceBuildVersion}`}
+                                        className="px-1.5 py-0.2 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[10px] font-semibold"
+                                      >
+                                        Older Build (v{(match.cacheMeta || imageGeminiReport?.cacheMeta)?.sourceBuildVersion})
                                       </span>
                                     )}
                                   </div>

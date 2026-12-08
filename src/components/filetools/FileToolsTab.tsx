@@ -905,8 +905,8 @@ export const FileToolsTab: React.FC<FileToolsTabProps> = ({
         )}
       </div>
 
-      {/* Active Utility Workspace */}
-      {activeSubMode === 'dup-images' && (
+      {/* Active Utility Workspace — kept mounted so switching sub-tabs never loses progress */}
+      <div className={activeSubMode === 'dup-images' ? 'block' : 'hidden'}>
         <DuplicateImagesPanel
           items={imageItems}
           isAnalyzing={isAnalyzing || isHydratingHdSnapshot}
@@ -915,33 +915,33 @@ export const FileToolsTab: React.FC<FileToolsTabProps> = ({
           restoredClusters={activeRestoredSnapshot?.clusterSnapshots}
           isRestoredSnapshotView={Boolean(activeRestoredSnapshot)}
         />
-      )}
+      </div>
 
-      {activeSubMode === 'dup-videos' && (
+      <div className={activeSubMode === 'dup-videos' ? 'block' : 'hidden'}>
         <DuplicateVideosPanel
           items={videoItems}
           isAnalyzing={isAnalyzing}
           onClearAll={handleClearVideos}
         />
-      )}
+      </div>
 
-      {activeSubMode === 'quality-sorter' && (
+      <div className={activeSubMode === 'quality-sorter' ? 'block' : 'hidden'}>
         <QualityAndBatchPanel
           mode="quality"
           items={imageItems}
           isAnalyzing={isAnalyzing || isHydratingHdSnapshot}
           onClearAll={handleClearImages}
         />
-      )}
+      </div>
 
-      {activeSubMode === 'batch-convert' && (
+      <div className={activeSubMode === 'batch-convert' ? 'block' : 'hidden'}>
         <QualityAndBatchPanel
           mode="batch"
           items={imageItems}
           isAnalyzing={isAnalyzing || isHydratingHdSnapshot}
           onClearAll={handleClearImages}
         />
-      )}
+      </div>
     </section>
   );
 };

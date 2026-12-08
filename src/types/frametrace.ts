@@ -313,6 +313,16 @@ export interface GeminiDetectiveReport {
   trimmedRange?: VideoTrimRange;
   webIntelligence?: WebIntelligenceProfile;
   contentAutoTags?: VideoContentAutoTagProfile;
+  cacheMeta?: {
+    cached: boolean;
+    cachedAt?: number;
+    sourceBuildVersion?: string;
+    currentBuildVersion: string;
+    isLegacyBuild?: boolean;
+    matchedKey?: string;
+    hammingDistance?: number;
+    ttlRemainingMs?: number;
+  };
 }
 
 export interface VideoTrimRange {
@@ -342,6 +352,16 @@ export interface RawVisualMatch {
   verifiedVisualMatchPercent?: number;
   dHashHammingDistance?: number;
   thumbnailHammingDistance?: number;
+  cacheMeta?: {
+    cached: boolean;
+    cachedAt?: number;
+    sourceBuildVersion?: string;
+    currentBuildVersion: string;
+    isLegacyBuild?: boolean;
+    matchedKey?: string;
+    hammingDistance?: number;
+    ttlRemainingMs?: number;
+  };
 }
 
 export interface FrameMatchPayload {
@@ -373,6 +393,16 @@ export interface AggregatedLensMatch {
   isEarliestKnownSource?: boolean;
   isMostFramesMatched?: boolean;
   discoveryTier?: 'tier0_cache' | 'tier1_fast' | 'tier2_deep' | 'trace_moe' | 'yandex';
+  cacheMeta?: {
+    cached: boolean;
+    cachedAt?: number;
+    sourceBuildVersion?: string;
+    currentBuildVersion: string;
+    isLegacyBuild?: boolean;
+    matchedKey?: string;
+    hammingDistance?: number;
+    ttlRemainingMs?: number;
+  };
 }
 
 export interface StandaloneImageHistorySnapshot {

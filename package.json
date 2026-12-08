@@ -26,12 +26,14 @@
       "dist/**/*",
       "dist-server/**/*",
       "electron/**/*",
+      "data/seed-cache.json",
       "package.json",
       "!node_modules/**/*"
     ],
     "asarUnpack": [
       "dist-server/**/*",
-      "dist/**/*"
+      "dist/**/*",
+      "data/seed-cache.json"
     ],
     "win": {
       "icon": "electron/icon.ico",

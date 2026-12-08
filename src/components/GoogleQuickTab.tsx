@@ -37,7 +37,7 @@ import {
   recordQuickSearchHistory,
   recordQuickViewedHistory,
 } from './GoogleQuickHistoryDrawer';
-import { useGlobalSafeMode } from '../utils/safeModeStore';
+import { evaluateSafeModeContent, useGlobalSafeMode } from '../utils/safeModeStore';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -52,12 +52,12 @@ type QuickCategory =
   | 'social';
 
 const CATEGORY_PILLS: { id: QuickCategory; label: string }[] = [
-  { id: 'auto', label: '✨ Auto' },
-  { id: 'anime', label: '🎌 Anime' },
-  { id: 'movies_tv', label: '🎬 Movies/TV' },
-  { id: 'gaming', label: '🎮 Gaming' },
-  { id: 'music', label: '🎵 Music' },
-  { id: 'social', label: '📱 Social' },
+  { id: 'auto', label: 'Auto' },
+  { id: 'anime', label: 'Anime' },
+  { id: 'movies_tv', label: 'Movies/TV' },
+  { id: 'gaming', label: 'Gaming' },
+  { id: 'music', label: 'Music' },
+  { id: 'social', label: 'Social' },
 ];
 
 function getSavedCustomBlockedDomains(): string {
@@ -1059,9 +1059,22 @@ function ImageGridTile({
   const [hidden, setHidden] = useState(!primarySrc);
   const [showDownloadMenu, setShowDownloadMenu] = useState(false);
 
-  if (hidden || !activeSrc) {
+  const [globalSafeMode] = useGlobalSafeMode();
+  const safeVerdict = evaluateSafeModeContent(
+    {
+      title: result.title,
+      snippet: result.snippet,
+      url: result.url,
+      domain: result.displayDomain,
+      thumbnail: activeSrc,
+    },
+    globalSafeMode
+  );
+
+  if (hidden || !activeSrc || safeVerdict.action === 'hide') {
     return null;
   }
+  const shouldBlurTile = safeVerdict.action === 'blur';
 
   return (
     <div
@@ -1087,7 +1100,11 @@ function ImageGridTile({
         src={activeSrc}
         alt={result.title}
         referrerPolicy="no-referrer"
-        className="w-full h-full object-cover transition-transform group-hover:scale-105"
+        className={`w-full h-full object-cover transition-all duration-200 ${
+          shouldBlurTile
+            ? 'blur-xl scale-110 brightness-75 group-hover:blur-none group-hover:brightness-100'
+            : 'group-hover:scale-105'
+        }`}
         onError={() => {
           if (!triedFallback && fallbackSrc) {
             setTriedFallback(true);
@@ -1097,6 +1114,11 @@ function ImageGridTile({
           }
         }}
       />
+      {shouldBlurTile && (
+        <span className="absolute inset-x-2 top-1/2 -translate-y-1/2 z-10 px-2 py-1 rounded bg-[#141311]/90 border border-emerald-500/45 text-[10px] font-mono text-emerald-300 text-center pointer-events-none group-hover:opacity-0 transition-opacity">
+          🛡️ Safe Mode · Blurred
+        </span>
+      )}
       {onBlockDomain && (result.displayDomain || result.url) && (
         <button
           type="button"
@@ -1191,12 +1213,28 @@ function VideoResultCard({
   const consensusCount = Math.max(2, result.consensusCount ?? 2);
   const displayQaScore = Math.max(1, Math.min(99, Math.round(result.qaScore ?? 92)));
 
+  const [globalSafeMode] = useGlobalSafeMode();
+  const safeVerdict = evaluateSafeModeContent(
+    {
+      title: result.title,
+      snippet: result.snippet,
+      url: result.url,
+      domain: result.displayDomain,
+      thumbnail: result.thumbnail,
+    },
+    globalSafeMode
+  );
+  if (safeVerdict.action === 'hide') {
+    return null;
+  }
+  const shouldBlurVideoThumb = safeVerdict.action === 'blur';
+
   return (
     <div className="flex gap-3 py-3 border-b border-[#1E1D1A]">
       {/* Thumbnail with duration badge — omitted cleanly when no thumbnail is available */}
       {hasThumb && (
         <div
-          className={`relative shrink-0 w-32 h-20 rounded-md overflow-hidden bg-[#1A1917] border border-[#312F2B] ${canPreview ? 'cursor-pointer hover:border-[#C8A44A]/60 hover:ring-1 hover:ring-[#C8A44A]/30 transition-all' : ''}`}
+          className={`group/vthumb relative shrink-0 w-32 h-20 rounded-md overflow-hidden bg-[#1A1917] border border-[#312F2B] ${canPreview ? 'cursor-pointer hover:border-[#C8A44A]/60 hover:ring-1 hover:ring-[#C8A44A]/30 transition-all' : ''}`}
           onClick={canPreview ? () => onPreview(result) : undefined}
           title={canPreview ? 'Preview in-app' : undefined}
         >
@@ -1204,9 +1242,18 @@ function VideoResultCard({
             src={result.thumbnail}
             alt={result.title}
             referrerPolicy="no-referrer"
-            className="w-full h-full object-cover object-top"
+            className={`w-full h-full object-cover object-top transition-all duration-200 ${
+              shouldBlurVideoThumb
+                ? 'blur-xl scale-110 brightness-75 group-hover/vthumb:blur-none group-hover/vthumb:brightness-100'
+                : ''
+            }`}
             onError={() => setThumbFailed(true)}
           />
+          {shouldBlurVideoThumb && (
+            <span className="absolute inset-x-1 top-1 px-1 py-0.5 rounded bg-[#141311]/90 border border-emerald-500/40 text-[9px] font-mono text-emerald-300 text-center pointer-events-none group-hover/vthumb:opacity-0 transition-opacity">
+              🛡️ Blurred
+            </span>
+          )}
           {result.duration && (
             <span className="absolute bottom-1 right-1 px-1 py-0.5 text-[10px] font-mono font-bold bg-black/80 text-white rounded">
               {result.duration}
@@ -2338,21 +2385,63 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
               {/* Images grid */}
               {activeTab === 'images' && (
                 <div className="mt-3 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2">
-                  {results.map((r, i) => renderImageResult(r, i))}
+                  {results
+                    .filter(
+                      (r) =>
+                        evaluateSafeModeContent(
+                          {
+                            title: r.title,
+                            snippet: r.snippet,
+                            url: r.url,
+                            domain: r.displayDomain,
+                            thumbnail: r.imgSrc || r.thumbnail,
+                          },
+                          globalSafeMode
+                        ).action !== 'hide'
+                    )
+                    .map((r, i) => renderImageResult(r, i))}
                 </div>
               )}
 
               {/* Video cards */}
               {activeTab === 'videos' && (
                 <div className="mt-3 max-w-2xl">
-                  {results.map((r, i) => renderVideoResult(r, i))}
+                  {results
+                    .filter(
+                      (r) =>
+                        evaluateSafeModeContent(
+                          {
+                            title: r.title,
+                            snippet: r.snippet,
+                            url: r.url,
+                            domain: r.displayDomain,
+                            thumbnail: r.thumbnail,
+                          },
+                          globalSafeMode
+                        ).action !== 'hide'
+                    )
+                    .map((r, i) => renderVideoResult(r, i))}
                 </div>
               )}
 
               {/* All / News single-column */}
               {(activeTab === 'all' || activeTab === 'news') && (
                 <div className="mt-2 max-w-2xl">
-                  {results.map((r, i) => renderWebResult(r, i))}
+                  {results
+                    .filter(
+                      (r) =>
+                        evaluateSafeModeContent(
+                          {
+                            title: r.title,
+                            snippet: r.snippet,
+                            url: r.url,
+                            domain: r.displayDomain,
+                            thumbnail: r.thumbnail,
+                          },
+                          globalSafeMode
+                        ).action !== 'hide'
+                    )
+                    .map((r, i) => renderWebResult(r, i))}
                 </div>
               )}
 

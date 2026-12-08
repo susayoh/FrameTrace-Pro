@@ -28,6 +28,7 @@ import {
   computeVideoContentAutoTags,
 } from '../../utils/frameMath';
 import { resolveVideoPreviewTarget } from '../SearchVideoPreviewModal';
+import { evaluateSafeModeContent, useGlobalSafeMode } from '../../utils/safeModeStore';
 import {
   buildDescribeHighResThumbnailChain,
   buildSeenQueryKey,
@@ -119,6 +120,7 @@ export const SearchResultGrid: React.FC<SearchResultGridProps> = ({
   onRunSuggestedQuery,
   onBlockDomain,
 }) => {
+  const [globalSafeMode] = useGlobalSafeMode();
   const [activePhotoIndexByCard, setActivePhotoIndexByCard] = useState<Record<string, number>>({});
   const [failedImageUrls, setFailedImageUrls] = useState<Record<string, boolean>>({});
   const [loadedImageDims, setLoadedImageDims] = useState<Record<string, { w: number; h: number }>>(
@@ -403,7 +405,23 @@ export const SearchResultGrid: React.FC<SearchResultGridProps> = ({
               ? 0.65
               : 0.5;
 
-        const unblockedSerpResults = serpResults.filter((item) => !isItemDomainBlocked(item));
+        const unblockedSerpResults = serpResults.filter(
+          (item) =>
+            !isItemDomainBlocked(item) &&
+            evaluateSafeModeContent(
+              {
+                title: item.title,
+                snippet: item.snippet,
+                url: item.url,
+                domain: item.domain,
+                thumbnail: item.thumbnail,
+                imageUrl: item.imageUrl,
+                previewImageUrl: item.previewImageUrl,
+                channelOrAuthor: item.channelOrAuthor,
+              },
+              globalSafeMode
+            ).action !== 'hide'
+        );
 
         const displayedSerpResults = unblockedSerpResults.filter((item) => {
           const bestRawImage = item.imageUrl || item.previewImageUrl || item.thumbnail;
@@ -600,6 +618,18 @@ export const SearchResultGrid: React.FC<SearchResultGridProps> = ({
                 const cleanCardChannel = stripClientSearchEngineNames([
                   item.channelOrAuthor,
                 ])[0];
+                const safeModeVerdict = evaluateSafeModeContent(
+                  {
+                    title: item.title,
+                    snippet: item.snippet,
+                    url: cleanItemUrl,
+                    domain: item.domain,
+                    thumbnail: resolvedThumb,
+                    channelOrAuthor: item.channelOrAuthor,
+                  },
+                  globalSafeMode
+                );
+                const shouldBlurCardThumb = safeModeVerdict.action === 'blur';
 
                 return (
                   <div
@@ -747,8 +777,20 @@ export const SearchResultGrid: React.FC<SearchResultGridProps> = ({
                                         }));
                                       }
                                     }}
-                                    className="relative z-10 w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-300"
+                                    className={`relative z-10 w-full h-full object-cover object-top transition-all duration-300 ${
+                                      shouldBlurCardThumb
+                                        ? 'blur-xl scale-110 brightness-75 group-hover:blur-none group-hover:brightness-100'
+                                        : 'group-hover:scale-105'
+                                    }`}
                                   />
+                                  {shouldBlurCardThumb && (
+                                    <span
+                                      data-testid={`describe-safe-mode-blur-badge-${idx}`}
+                                      className="absolute top-2 left-2 z-20 px-2 py-0.5 rounded bg-[#141311]/90 border border-emerald-500/45 text-[10px] font-mono text-emerald-300 pointer-events-none group-hover:opacity-0 transition-opacity"
+                                    >
+                                      🛡️ Safe Mode · Blurred
+                                    </span>
+                                  )}
                                 </>
                               )
                             ) : (

@@ -1141,14 +1141,89 @@ export interface LoadedVideoMetadata {
  * Infers the normalized MIME type from an explicit File.type or filename/URL extension.
  */
 export function inferVideoMimeType(filenameOrSrc: string, explicitMimeType?: string): string {
-  if (explicitMimeType && explicitMimeType.trim().startsWith('video/')) {
-    return explicitMimeType.trim().toLowerCase();
+  if (explicitMimeType) {
+    const cleanExplicit = explicitMimeType.trim().toLowerCase().split(';')[0].trim();
+    if (cleanExplicit.startsWith('video/') || cleanExplicit.startsWith('image/')) {
+      return cleanExplicit;
+    }
   }
-  const lower = (filenameOrSrc || '').trim().toLowerCase();
+  const lower = (filenameOrSrc || '').trim().toLowerCase().split(/[?#]/)[0];
   if (lower.endsWith('.webm')) return 'video/webm';
   if (lower.endsWith('.mov') || lower.endsWith('.qt')) return 'video/quicktime';
   if (lower.endsWith('.mp4') || lower.endsWith('.m4v')) return 'video/mp4';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.avif')) return 'image/avif';
   return 'video/mp4';
+}
+
+/**
+ * Resolves a candidate media URL or filename into a playable video stream URL,
+ * automatically mapping `/assets/aistudio/gargantua_accretion_horizon.jpg` (or `/sample/gargantua.jpg`)
+ * to its associated Interstellar WebM video stream (`/sample/interstellar_docking.webm`) and
+ * detecting when a source is a still image so `<video>` never fails trying to decode a JPEG.
+ */
+export function resolvePlayableVideoStreamSource(
+  candidateUrl: string | null | undefined,
+  filenameHint?: string
+): {
+  streamUrl: string | null;
+  posterUrl: string | null;
+  mimeType: string;
+  isInterstellarStream: boolean;
+  isStillImageOnly: boolean;
+} {
+  const rawUrl = (candidateUrl || '').trim();
+  const cleanUrlPath = rawUrl.toLowerCase().split(/[?#]/)[0];
+  const lowerName = (filenameHint || '').trim().toLowerCase();
+
+  const isInterstellarAsset =
+    cleanUrlPath.includes('interstellar_docking') ||
+    cleanUrlPath.includes('gargantua_accretion_horizon') ||
+    cleanUrlPath.includes('endurance_photon_slingshot') ||
+    cleanUrlPath.endsWith('/sample/gargantua.jpg') ||
+    lowerName.includes('interstellar_docking');
+
+  if (isInterstellarAsset) {
+    return {
+      streamUrl: '/sample/interstellar_docking.webm',
+      posterUrl: '/assets/aistudio/gargantua_accretion_horizon.jpg',
+      mimeType: 'video/webm',
+      isInterstellarStream: true,
+      isStillImageOnly: false,
+    };
+  }
+
+  if (!rawUrl) {
+    return {
+      streamUrl: null,
+      posterUrl: null,
+      mimeType: inferVideoMimeType(lowerName),
+      isInterstellarStream: false,
+      isStillImageOnly: false,
+    };
+  }
+
+  const detectedMime = inferVideoMimeType(rawUrl);
+  if (detectedMime.startsWith('image/') || rawUrl.startsWith('data:image/')) {
+    return {
+      streamUrl: null,
+      posterUrl: rawUrl,
+      mimeType: detectedMime,
+      isInterstellarStream: false,
+      isStillImageOnly: true,
+    };
+  }
+
+  return {
+    streamUrl: rawUrl,
+    posterUrl: null,
+    mimeType: detectedMime,
+    isInterstellarStream: false,
+    isStillImageOnly: false,
+  };
 }
 
 /**
@@ -5193,12 +5268,17 @@ export function restorePastTraceResult(params: {
     item.lensMatches?.[0]?.thumbnail ||
     '/sample/frames/doomsday_1.jpg';
 
+  const resolvedStream = resolvePlayableVideoStreamSource(
+    item.videoObjectUrl,
+    item.videoFilename
+  );
   const videoObjectUrl =
-    typeof item.videoObjectUrl === 'string'
-      ? item.videoObjectUrl
-      : item.videoFilename === 'marvel_doomsday_trailer.mp4'
-        ? '/sample/marvel_doomsday_trailer.mp4'
-        : '';
+    mediaType === 'video'
+      ? resolvedStream.streamUrl ||
+        (item.videoFilename === 'marvel_doomsday_trailer.mp4'
+          ? '/sample/marvel_doomsday_trailer.mp4'
+          : '')
+      : '';
 
   const videoDuration =
     typeof item.videoDuration === 'number' && item.videoDuration > 0

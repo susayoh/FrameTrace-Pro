@@ -1118,7 +1118,7 @@ test('Global Safe Mode strictly enforces SafeSearch params, qaEngine NSFW blocki
     safeSearchOff: false,
   });
   assert.equal(safeQa.items.length, 1);
-  assert.equal(safeQa.items[0].displayDomain, 'youtube.com');
+  assert.equal(safeQa.items[0].domain, 'youtube.com');
 
   // When Global Safe Mode is turned OFF (safeSearchOff: true), unfiltered results are allowed
   const unfilteredQa = runQaFusionPipeline(mixedResults, {

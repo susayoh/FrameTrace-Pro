@@ -90,6 +90,7 @@ import {
   LoadedVideoMetadata,
   normalizeVideoTrimRange,
   resolveBookmarkTooltipPreview,
+  resolvePlayableVideoStreamSource,
   restorePastTraceResult,
   serializeAutoSavedSessionSnapshot,
   sliceVideoBase64ForTrimRange,
@@ -690,6 +691,7 @@ export default function App() {
   const [isVideoDemosMenuOpen, setIsVideoDemosMenuOpen] = useState<boolean>(false);
   const videoDemosMenuRef = useRef<HTMLDivElement | null>(null);
   const pendingDemoAutoplayRef = useRef<string | null>(null);
+  const videoErrorRecoveryAttemptRef = useRef<number>(0);
   const unlockToastTimeoutRef = useRef<number | null>(null);
   const [isHoldingLogo, setIsHoldingLogo] = useState<boolean>(false);
   const logoHoldTimerRef = useRef<number | null>(null);
@@ -999,6 +1001,24 @@ export default function App() {
           ) {
             setLastAutoSavedAt(restored.savedAt);
             setVideoFilename(restored.videoFilename);
+            const autoResolvedStream = resolvePlayableVideoStreamSource(
+              restored.videoFilename === INTERSTELLAR_DOCKING_FILENAME
+                ? INTERSTELLAR_DOCKING_VIDEO_URL
+                : '',
+              restored.videoFilename
+            );
+            if (autoResolvedStream.streamUrl) {
+              setVideoObjectUrl(autoResolvedStream.streamUrl);
+              if (autoResolvedStream.posterUrl) {
+                setActiveTracePreviewImageUrl(autoResolvedStream.posterUrl);
+              }
+              setLoadedVideoMetadata({
+                width: 1920,
+                height: 1080,
+                frameRate: 24,
+                mimeType: autoResolvedStream.mimeType,
+              });
+            }
             if (restored.videoSizeBytes > 0) {
               setVideoSizeBytes(restored.videoSizeBytes);
             }
@@ -2046,15 +2066,29 @@ export default function App() {
 
     if (hasLiveVideo) {
       setInterstellarFallbackHint(null);
+      videoErrorRecoveryAttemptRef.current = 0;
       pendingDemoAutoplayRef.current = INTERSTELLAR_DOCKING_VIDEO_URL;
       setVideoObjectUrl(INTERSTELLAR_DOCKING_VIDEO_URL);
+      if (
+        videoObjectUrl &&
+        videoObjectUrl.split('?')[0] === INTERSTELLAR_DOCKING_VIDEO_URL &&
+        videoRef.current
+      ) {
+        pendingDemoAutoplayRef.current = null;
+        videoRef.current.currentTime = 0;
+        videoRef.current.play().catch(() => {
+          if (videoRef.current) {
+            videoRef.current.muted = true;
+            videoRef.current.play().catch(() => {});
+          }
+        });
+      }
       setLoadedVideoMetadata({
-        width: 2560,
-        height: 1440,
+        width: 1920,
+        height: 1080,
         frameRate: 24,
         mimeType: 'video/webm',
       });
-      void runSmartAutoExtraction(INTERSTELLAR_DOCKING_VIDEO_URL, frameCountOption, false, 'video/webm');
     } else {
       pendingDemoAutoplayRef.current = null;
       setVideoObjectUrl(null);
@@ -4065,35 +4099,6 @@ export default function App() {
               );
             })}
           </div>
-
-          {studioWorkstationMode !== 'describe' &&
-            studioWorkstationMode !== 'google' &&
-            studioWorkstationMode !== 'codebase' && (
-            <button
-              type="button"
-              data-testid="topbar-trace-btn"
-              disabled={selectedFramesCount === 0}
-              onClick={() => handleRunSearchPipeline()}
-              className="px-3 sm:px-4 py-1.5 text-xs font-semibold text-[#141311] bg-[#D97757] hover:bg-[#E28769] disabled:opacity-40 rounded-md transition-colors whitespace-nowrap shrink-0 shadow-sm cursor-pointer"
-            >
-              {isSearching ? (
-                <>
-                  <span className="sm:hidden">
-                    Queue{searchTaskQueue.length > 0 ? ` (${searchTaskQueue.length})` : ''}
-                  </span>
-                  <span className="hidden sm:inline">
-                    Searching · Queue Next
-                    {searchTaskQueue.length > 0 ? ` (${searchTaskQueue.length} Pending)` : ''}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <span className="sm:hidden">Search ({selectedFramesCount})</span>
-                  <span className="hidden sm:inline">Find Video Source ({selectedFramesCount} Frames)</span>
-                </>
-              )}
-            </button>
-          )}
         </div>
       </header>
 
@@ -4502,7 +4507,7 @@ export default function App() {
                   }`}
                 >
                   <Globe className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">Google</span>
+                  <span className="truncate">Search</span>
                 </button>
                 <button
                   type="button"
@@ -4585,8 +4590,8 @@ export default function App() {
             </div>
           )}
 
-          {/* Standalone Reverse Image Search Panel when 'image' mode is active (Strictly Isolated from Reverse Video Search) */}
-          {studioWorkstationMode === 'image' && (
+          {/* Standalone Reverse Image Search Panel — kept mounted so switching tabs never loses work or in-flight searches */}
+          <div className={studioWorkstationMode === 'image' ? 'block' : 'hidden'}>
             <ReverseImageSearchPanel
               serpApiKey={serpApiKey}
               videoFrames={[]}
@@ -4628,10 +4633,10 @@ export default function App() {
                 });
               }}
             />
-          )}
+          </div>
 
-          {/* Describe & Match Engine Panel when 'describe' mode is active (Strictly Isolated from Video & Image Search) */}
-          {studioWorkstationMode === 'describe' && (
+          {/* Describe & Match Engine Panel — kept mounted so switching tabs never loses work or in-flight searches */}
+          <div className={studioWorkstationMode === 'describe' ? 'block' : 'hidden'}>
             <DescriptionSearchPanel
               restoredSnapshot={restoredDescriptionTrace}
               onRecordHistoryTrace={({
@@ -4649,10 +4654,10 @@ export default function App() {
                 });
               }}
             />
-          )}
+          </div>
 
-          {/* Google Quick Tab — 0-credit SearXNG Google-style search */}
-          {studioWorkstationMode === 'google' && (
+          {/* Search Quick Tab — kept mounted so switching tabs never loses work or active search results */}
+          <div className={studioWorkstationMode === 'google' ? 'block' : 'hidden'}>
             <GoogleQuickTab
               searxngUrl={
                 (() => {
@@ -4664,10 +4669,10 @@ export default function App() {
                 })()
               }
             />
-          )}
+          </div>
 
-          {/* Local 100% Client-Side File Tools Tab */}
-          {studioWorkstationMode === 'filetools' && (
+          {/* Local 100% Client-Side File Tools Tab — kept mounted so switching tabs never interrupts multi-file/folder imports or batch processing */}
+          <div className={studioWorkstationMode === 'filetools' ? 'block' : 'hidden'}>
             <FileToolsTab
               restoredSnapshot={restoredFileToolsScan}
               onRecordHistoryScan={(scanSnapshot, scanId, sidebarThumbUrl) => {
@@ -4709,7 +4714,7 @@ export default function App() {
                 setActiveHistoryId(newItem.id);
               }}
             />
-          )}
+          </div>
 
           {/* Section 1: Unified Studio Monitor & Pipeline Control Deck */}
           <div
@@ -4764,7 +4769,7 @@ export default function App() {
                 data-testid="source-monitor-metadata-panel"
                 className="px-4 sm:px-5 py-3 border-b border-[#312F2B] space-y-2.5 bg-[#1A1917]/50 min-w-0"
               >
-                {/* Row 1: Primary Video Title, Resolution Info & Upload Video CTA */}
+                {/* Row 1: Primary Video Title, Resolution Info & Upload Video CTA + Demos Dropdown to the right */}
                 <div className="flex flex-wrap items-center justify-between gap-2.5 min-w-0">
                   <div className="flex flex-wrap items-center gap-2 min-w-0">
                     <h2 className="text-base font-serif-editorial font-semibold text-[#ECEAE4] tracking-tight">
@@ -4790,6 +4795,25 @@ export default function App() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept=".mp4,.mov,.webm,video/mp4,video/quicktime,video/webm"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) handleVideoFileSelected(f);
+                      }}
+                      className="hidden"
+                      id="video-upload-input"
+                    />
+                    <label
+                      htmlFor="video-upload-input"
+                      data-testid="header-upload-video-btn"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#141311] bg-[#D97757] hover:bg-[#E28769] rounded-md cursor-pointer transition-colors whitespace-nowrap shadow-xs"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Upload Video (.mp4, .mov, .webm)</span>
+                    </label>
                     <div ref={videoDemosMenuRef} className="relative">
                       <button
                         type="button"
@@ -4842,37 +4866,16 @@ export default function App() {
                         </div>
                       )}
                     </div>
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept=".mp4,.mov,.webm,video/mp4,video/quicktime,video/webm"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (f) handleVideoFileSelected(f);
-                      }}
-                      className="hidden"
-                      id="video-upload-input"
-                    />
                     {hasLoadedVideo && (
-                      <>
-                        <label
-                          htmlFor="video-upload-input"
-                          data-testid="header-upload-video-btn"
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#141311] bg-[#D97757] hover:bg-[#E28769] rounded-md cursor-pointer transition-colors whitespace-nowrap shadow-xs"
-                        >
-                          <Upload className="w-3.5 h-3.5" />
-                          <span>Upload Video (.mp4, .mov, .webm)</span>
-                        </label>
-                        <button
-                          type="button"
-                          onClick={handleClearLoadedVideo}
-                          data-testid="video-monitor-clear-btn"
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-mono bg-[#1A1917] hover:bg-rose-950/40 border border-[#312F2B] hover:border-rose-500/40 text-[#A6A29A] hover:text-rose-300 transition-colors cursor-pointer whitespace-nowrap"
-                        >
-                          <X className="w-3 h-3" />
-                          <span>Clear</span>
-                        </button>
-                      </>
+                      <button
+                        type="button"
+                        onClick={handleClearLoadedVideo}
+                        data-testid="video-monitor-clear-btn"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-mono bg-[#1A1917] hover:bg-rose-950/40 border border-[#312F2B] hover:border-rose-500/40 text-[#A6A29A] hover:text-rose-300 transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <X className="w-3 h-3" />
+                        <span>Clear</span>
+                      </button>
                     )}
                   </div>
                 </div>
@@ -5451,178 +5454,269 @@ export default function App() {
                   )}
                 </AnimatePresence>
 
-                {videoObjectUrl && !videoPlaybackError ? (
-                  <video
-                    key={videoObjectUrl}
-                    ref={videoRef}
-                    src={
-                      videoObjectUrl === DEFAULT_SAMPLE_VIDEO_URL &&
-                      typeof document !== 'undefined' &&
-                      document
-                        .createElement('video')
-                        .canPlayType('video/mp4; codecs="avc1.42E01E"') === ''
-                        ? undefined
-                        : videoObjectUrl
-                    }
-                    poster={
-                      videoObjectUrl === DEFAULT_SAMPLE_VIDEO_URL
-                        ? getSamplePosterForTime(currentPlayerTime)
-                        : undefined
-                    }
-                    controls
-                    playsInline
-                    preload="metadata"
-                    data-testid="source-monitor-video"
-                    style={{
-                      filter: getHighContrastVideoFilter(isHighContrast),
-                      backgroundImage:
-                        videoObjectUrl === DEFAULT_SAMPLE_VIDEO_URL
-                          ? `url(${getSamplePosterForTime(currentPlayerTime)})`
-                          : undefined,
-                      backgroundSize: 'contain',
-                      backgroundPosition: 'center',
-                      backgroundRepeat: 'no-repeat',
-                    }}
-                    onPlay={() => setIsVideoPlaying(true)}
-                    onPause={() => setIsVideoPlaying(false)}
-                    onEnded={() => setIsVideoPlaying(false)}
-                    onCanPlay={(e) => {
-                      const el = e.currentTarget;
-                      if (pendingDemoAutoplayRef.current === videoObjectUrl) {
-                        pendingDemoAutoplayRef.current = null;
-                        if (videoObjectUrl === DEFAULT_SAMPLE_VIDEO_URL) {
+                {(() => {
+                  const resolvedStream = resolvePlayableVideoStreamSource(
+                    videoObjectUrl,
+                    videoFilename
+                  );
+                  const effectiveStreamUrl = resolvedStream.streamUrl;
+                  const isInterstellarActive = resolvedStream.isInterstellarStream;
+                  const effectivePosterUrl =
+                    videoObjectUrl === DEFAULT_SAMPLE_VIDEO_URL
+                      ? getSamplePosterForTime(currentPlayerTime)
+                      : isInterstellarActive
+                        ? resolvedStream.posterUrl || INTERSTELLAR_DOCKING_FALLBACK_PREVIEW_URL
+                        : undefined;
+
+                  const activeVideoFilter = isHighContrast
+                    ? getHighContrastVideoFilter(true)
+                    : isInterstellarActive
+                      ? 'url(#frametrace-cinema-hd-filter) contrast(1.06) saturate(1.06)'
+                      : getHighContrastVideoFilter(false);
+
+                  return effectiveStreamUrl && !videoPlaybackError ? (
+                    <>
+                      <svg
+                        aria-hidden="true"
+                        className="sr-only pointer-events-none absolute w-0 h-0 overflow-hidden"
+                      >
+                        <defs>
+                          <filter id="frametrace-cinema-hd-filter" colorInterpolationFilters="sRGB">
+                            <feConvolveMatrix
+                              order="3"
+                              kernelMatrix="0 -0.22 0 -0.22 1.88 -0.22 0 -0.22 0"
+                              preserveAlpha="true"
+                            />
+                          </filter>
+                        </defs>
+                      </svg>
+                      <video
+                        key={effectiveStreamUrl}
+                        ref={videoRef}
+                        src={
+                          effectiveStreamUrl === DEFAULT_SAMPLE_VIDEO_URL &&
+                          typeof document !== 'undefined' &&
+                          document
+                            .createElement('video')
+                            .canPlayType('video/mp4; codecs="avc1.42E01E"') === ''
+                            ? undefined
+                            : effectiveStreamUrl
+                        }
+                        poster={effectivePosterUrl}
+                        controls
+                        playsInline
+                        preload="auto"
+                        data-testid="source-monitor-video"
+                        style={{
+                          filter: activeVideoFilter,
+                          backgroundImage: effectivePosterUrl
+                            ? `url(${effectivePosterUrl})`
+                            : undefined,
+                          backgroundSize: 'contain',
+                          backgroundPosition: 'center',
+                          backgroundRepeat: 'no-repeat',
+                        }}
+                        onPlay={() => {
+                          setIsVideoPlaying(true);
+                          setVideoPlaybackError(null);
+                        }}
+                        onPause={() => setIsVideoPlaying(false)}
+                        onEnded={() => setIsVideoPlaying(false)}
+                        onCanPlay={(e) => {
+                          const el = e.currentTarget;
+                          setVideoPlaybackError(null);
+                          if (
+                            pendingDemoAutoplayRef.current &&
+                            (pendingDemoAutoplayRef.current === videoObjectUrl ||
+                              pendingDemoAutoplayRef.current === effectiveStreamUrl.split('?')[0])
+                          ) {
+                            pendingDemoAutoplayRef.current = null;
+                            if (
+                              effectiveStreamUrl === DEFAULT_SAMPLE_VIDEO_URL ||
+                              isInterstellarActive
+                            ) {
+                              el.currentTime = 0;
+                              setCurrentPlayerTime(0);
+                            }
+                            el.play().catch(() => {
+                              el.muted = true;
+                              el.play().catch(() => {});
+                            });
+                          }
+                        }}
+                        onError={(e) => {
+                          setIsVideoPlaying(false);
+                          // Automatic error state recovery: if a stale or image URL fails, retry once on the canonical stream
+                          if (videoErrorRecoveryAttemptRef.current < 1) {
+                            videoErrorRecoveryAttemptRef.current += 1;
+                            const fallbackStream = isInterstellarActive
+                              ? `${INTERSTELLAR_DOCKING_VIDEO_URL}?recover=${Date.now()}`
+                              : effectiveStreamUrl !== videoObjectUrl
+                                ? effectiveStreamUrl
+                                : null;
+                            if (fallbackStream) {
+                              setVideoPlaybackError(null);
+                              setVideoObjectUrl(fallbackStream);
+                              return;
+                            }
+                          }
+                          const mediaErr = e.currentTarget.error;
+                          const detail =
+                            mediaErr?.message?.trim() ||
+                            (mediaErr?.code === 4
+                              ? 'Unsupported media format or codec in this player.'
+                              : 'Unable to decode video stream in this player.');
+                          setVideoPlaybackError(detail);
+                        }}
+                        onTimeUpdate={(e) => setCurrentPlayerTime(e.currentTarget.currentTime)}
+                        onLoadedMetadata={(e) => {
+                          const el = e.currentTarget;
+                          setVideoPlaybackError(null);
+                          videoErrorRecoveryAttemptRef.current = 0;
+                          if (el.duration && Number.isFinite(el.duration)) {
+                            setVideoDuration(el.duration);
+                          }
+
+                          // Pull resolution, frame rate, and MIME type from the loaded video element
+                          const width = isInterstellarActive
+                            ? Math.max(el.videoWidth || 0, 1920)
+                            : el.videoWidth || 1146;
+                          const height = isInterstellarActive
+                            ? Math.max(el.videoHeight || 0, 1080)
+                            : el.videoHeight || 480;
+                        let detectedFps =
+                          effectiveStreamUrl === DEFAULT_SAMPLE_VIDEO_URL || isInterstellarActive
+                            ? 24
+                            : 30;
+                        try {
+                          const streamEl = el as HTMLVideoElement & {
+                            captureStream?: () => MediaStream;
+                          };
+                          const trackFps = streamEl
+                            .captureStream?.()
+                            ?.getVideoTracks?.()?.[0]
+                            ?.getSettings?.()?.frameRate;
+                          if (typeof trackFps === 'number' && trackFps > 0) {
+                            detectedFps = Math.round(trackFps);
+                          }
+                        } catch {
+                          // Use default cinema/broadcast frame rate when captureStream is idle
+                        }
+
+                        const mimeType = inferVideoMimeType(
+                          effectiveStreamUrl || videoFilename || el.currentSrc,
+                          videoFile?.type || resolvedStream.mimeType
+                        );
+                        setLoadedVideoMetadata({
+                          width,
+                          height,
+                          frameRate: detectedFps,
+                          mimeType,
+                        });
+
+                        if (
+                          effectiveStreamUrl === DEFAULT_SAMPLE_VIDEO_URL ||
+                          isInterstellarActive
+                        ) {
                           el.currentTime = 0;
                           setCurrentPlayerTime(0);
                         }
-                        el.play().catch(() => {
-                          el.muted = true;
-                          el.play().catch(() => {});
-                        });
-                      }
-                    }}
-                    onError={(e) => {
-                      setIsVideoPlaying(false);
-                      const mediaErr = e.currentTarget.error;
-                      const detail = mediaErr?.message?.trim() || (
-                        mediaErr?.code === 4
-                          ? 'Unsupported media format or codec in this player.'
-                          : 'Unable to decode video stream in this player.'
-                      );
-                      setVideoPlaybackError(detail);
-                    }}
-                    onTimeUpdate={(e) => setCurrentPlayerTime(e.currentTarget.currentTime)}
-                    onLoadedMetadata={(e) => {
-                      const el = e.currentTarget;
-                      setVideoPlaybackError(null);
-                      if (el.duration && Number.isFinite(el.duration)) {
-                        setVideoDuration(el.duration);
-                      }
-
-                      // Pull resolution, frame rate, and MIME type from the loaded video element
-                      const width = el.videoWidth || 1146;
-                      const height = el.videoHeight || 480;
-                      let detectedFps =
-                        videoObjectUrl === DEFAULT_SAMPLE_VIDEO_URL ||
-                        videoObjectUrl === INTERSTELLAR_DOCKING_VIDEO_URL
-                          ? 24
-                          : 30;
-                      try {
-                        const streamEl = el as HTMLVideoElement & {
-                          captureStream?: () => MediaStream;
-                        };
-                        const trackFps = streamEl
-                          .captureStream?.()
-                          ?.getVideoTracks?.()?.[0]
-                          ?.getSettings?.()?.frameRate;
-                        if (typeof trackFps === 'number' && trackFps > 0) {
-                          detectedFps = Math.round(trackFps);
+                        if (
+                          pendingDemoAutoplayRef.current &&
+                          (pendingDemoAutoplayRef.current === videoObjectUrl ||
+                            pendingDemoAutoplayRef.current === effectiveStreamUrl.split('?')[0])
+                        ) {
+                          pendingDemoAutoplayRef.current = null;
+                          el.play().catch(() => {
+                            el.muted = true;
+                            el.play().catch(() => {});
+                          });
                         }
-                      } catch {
-                        // Use default cinema/broadcast frame rate when captureStream is idle
-                      }
-
-                      const mimeType = inferVideoMimeType(
-                        videoFilename || el.currentSrc,
-                        videoFile?.type
-                      );
-                      setLoadedVideoMetadata({
-                        width,
-                        height,
-                        frameRate: detectedFps,
-                        mimeType,
-                      });
-
-                      // Start Avengers: Doomsday demo cleanly from 00:00.0
-                      if (videoObjectUrl === DEFAULT_SAMPLE_VIDEO_URL) {
-                        el.currentTime = 0;
-                        setCurrentPlayerTime(0);
-                      }
-                      if (pendingDemoAutoplayRef.current === videoObjectUrl) {
-                        pendingDemoAutoplayRef.current = null;
-                        el.play().catch(() => {
-                          el.muted = true;
-                          el.play().catch(() => {});
-                        });
-                      }
-                    }}
-                    className="w-full aspect-video max-h-[340px] object-contain bg-black transition-[filter] duration-150"
-                  />
-                ) : frames[0] || activeTracePreviewImageUrl ? (
-                  <div className="relative aspect-video max-h-[340px] w-full bg-black flex flex-col justify-between overflow-hidden">
-                    <img
-                      src={
-                        frames.find(
-                          (f) => Math.abs(f.timestamp - currentPlayerTime) < 2.5
-                        )?.dataUrl ||
-                        frames[0]?.dataUrl ||
-                        activeTracePreviewImageUrl
-                      }
-                      alt={`Active preview for ${videoFilename}`}
-                      data-testid="source-monitor-restored-media-preview"
-                      referrerPolicy="no-referrer"
-                      style={{ filter: getHighContrastVideoFilter(isHighContrast) }}
-                      className="w-full h-full object-contain transition-[filter] duration-150"
+                      }}
+                      className="w-full aspect-video max-h-[340px] object-contain bg-black transition-[filter] duration-150"
                     />
-                    {(interstellarFallbackHint || videoPlaybackError) && (
-                      <div
-                        data-testid={
-                          videoPlaybackError
-                            ? 'video-playback-error-hint'
-                            : 'interstellar-fallback-hint'
+                    </>
+                  ) : frames[0] || activeTracePreviewImageUrl || resolvedStream.posterUrl ? (
+                    <div className="relative aspect-video max-h-[340px] w-full bg-black flex flex-col justify-between overflow-hidden">
+                      <img
+                        src={
+                          frames.find(
+                            (f) => Math.abs(f.timestamp - currentPlayerTime) < 2.5
+                          )?.dataUrl ||
+                          frames[0]?.dataUrl ||
+                          activeTracePreviewImageUrl ||
+                          resolvedStream.posterUrl ||
+                          INTERSTELLAR_DOCKING_FALLBACK_PREVIEW_URL
                         }
-                        className="absolute bottom-2.5 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-[#0B0C0E]/85 border border-[#D4A853]/40 text-[11px] font-mono text-[#E5A93C] backdrop-blur-xs whitespace-nowrap pointer-events-none"
-                      >
-                        {videoPlaybackError || interstellarFallbackHint}
+                        alt={`Active preview for ${videoFilename}`}
+                        data-testid="source-monitor-restored-media-preview"
+                        referrerPolicy="no-referrer"
+                        onError={(e) => {
+                          const imgEl = e.currentTarget;
+                          if (!imgEl.src.endsWith('/sample/gargantua.jpg')) {
+                            imgEl.src = '/sample/gargantua.jpg';
+                          }
+                        }}
+                        style={{ filter: getHighContrastVideoFilter(isHighContrast) }}
+                        className="w-full h-full object-contain transition-[filter] duration-150"
+                      />
+                      {(interstellarFallbackHint || videoPlaybackError) && (
+                        <div
+                          data-testid={
+                            videoPlaybackError
+                              ? 'video-playback-error-hint'
+                              : 'interstellar-fallback-hint'
+                          }
+                          className="absolute bottom-2.5 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-[#0B0C0E]/90 border border-[#D4A853]/45 text-[11px] font-mono text-[#E5A93C] backdrop-blur-xs flex items-center gap-2 whitespace-nowrap"
+                        >
+                          <span>{videoPlaybackError || interstellarFallbackHint}</span>
+                          {videoPlaybackError && effectiveStreamUrl && (
+                            <button
+                              type="button"
+                              data-testid="video-playback-retry-btn"
+                              onClick={() => {
+                                videoErrorRecoveryAttemptRef.current = 0;
+                                setVideoPlaybackError(null);
+                                const cleanBase = effectiveStreamUrl.split('?')[0];
+                                pendingDemoAutoplayRef.current = cleanBase;
+                                setVideoObjectUrl(`${cleanBase}?retry=${Date.now()}`);
+                              }}
+                              className="px-2 py-0.5 rounded bg-[#D97757] hover:bg-[#E28769] text-[#141311] font-semibold text-[10px] transition-colors cursor-pointer"
+                            >
+                              Retry Stream
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div
+                      data-testid="empty-video-dropzone"
+                      className="relative flex-1 min-h-[340px] w-full bg-[#0B0C0E] flex flex-col items-center justify-center text-center p-6 sm:p-8 gap-3.5 border-2 border-dashed border-[#383530] hover:border-[#D97757]/65 transition-colors"
+                    >
+                      <div className="w-12 h-12 rounded-2xl bg-[#D97757]/15 border border-[#D97757]/40 flex items-center justify-center text-[#D97757]">
+                        <Film className="w-5 h-5" />
                       </div>
-                    )}
-                  </div>
-                ) : (
-                  <div
-                    data-testid="empty-video-dropzone"
-                    className="relative flex-1 min-h-[340px] w-full bg-[#0B0C0E] flex flex-col items-center justify-center text-center p-6 sm:p-8 gap-3.5 border-2 border-dashed border-[#383530] hover:border-[#D97757]/65 transition-colors"
-                  >
-                    <div className="w-12 h-12 rounded-2xl bg-[#D97757]/15 border border-[#D97757]/40 flex items-center justify-center text-[#D97757]">
-                      <Film className="w-5 h-5" />
+                      <div className="space-y-1 max-w-md">
+                        <p className="text-sm sm:text-base font-serif-editorial font-semibold text-[#ECEAE4]">
+                          Drop a video clip here to inspect keyframes
+                        </p>
+                        <p className="text-xs text-[#A6A29A]">
+                          Supports .mp4, .mov, and .webm · 100% local HTML5 keyframe extraction &amp; reverse video search.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-center gap-2.5">
+                        <label
+                          htmlFor="video-upload-input"
+                          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#141311] bg-[#D97757] hover:bg-[#E28769] rounded-md cursor-pointer transition-colors shadow"
+                        >
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>Upload Video (.mp4, .mov, .webm)</span>
+                        </label>
+                      </div>
                     </div>
-                    <div className="space-y-1 max-w-md">
-                      <p className="text-sm sm:text-base font-serif-editorial font-semibold text-[#ECEAE4]">
-                        Drop a video clip here to inspect keyframes
-                      </p>
-                      <p className="text-xs text-[#A6A29A]">
-                        Supports .mp4, .mov, and .webm · 100% local HTML5 keyframe extraction &amp; reverse video search.
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap items-center justify-center gap-2.5">
-                      <label
-                        htmlFor="video-upload-input"
-                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#141311] bg-[#D97757] hover:bg-[#E28769] rounded-md cursor-pointer transition-colors shadow"
-                      >
-                        <Upload className="w-3.5 h-3.5" />
-                        <span>Upload Video (.mp4, .mov, .webm)</span>
-                      </label>
-                    </div>
-                  </div>
-                )}
+                  );
+                })()}
               </motion.div>
 
               {/* Simple AI Check Strip below Video Player when AI Check is enabled */}

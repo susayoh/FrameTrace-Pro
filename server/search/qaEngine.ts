@@ -228,13 +228,40 @@ const EXPLICIT_NSFW_ADULT_DOMAINS = [
   'missav.com',
   'missav.ws',
   'jable.tv',
+  'rule34.us',
+  'rule34.world',
+  'sankakucomplex.com',
+  'yande.re',
+  'konachan.com',
+  'hitomi.la',
+  'tsumino.com',
+  '8muses.com',
+  'luscious.net',
+  'multporn.net',
+  'fakku.net',
+  'e621.net',
+  'furaffinity.net',
+  'loyalfans.com',
+  'imagefap.com',
+  'pornpics.com',
+  'hdzog.com',
+  'tubegalore.com',
+  'heavy-r.com',
+  'efukt.com',
+  'kaotic.com',
+  'theync.com',
+  'crazyshit.com',
+  'bestgore.com',
 ];
 
 const EXPLICIT_NSFW_HOST_SUBSTRING_RE =
-  /(?:porn|xxx|xvideos|xhamster|xnxx|hentai|maturetube|spankbang|eporner|redtube|youporn|sexvid|camgirl|chaturbate|stripchat|fapello|erome|rule34|nhentai|boobpedia|babepedia|iafd|freeones|brazzers|missav|jable)/i;
+  /(?:porn|xxx|xvideos|xhamster|xnxx|hentai|maturetube|spankbang|eporner|redtube|youporn|sexvid|camgirl|chaturbate|stripchat|fapello|erome|rule34|nhentai|boobpedia|babepedia|iafd|freeones|brazzers|missav|jable|redgifs|hitomi|sankakucomplex|e-hentai|exhentai|gelbooru|danbooru|bestgore|kaotic|heavy-r|efukt)/i;
+
+const EXPLICIT_NSFW_URL_PATH_RE =
+  /\/r\/(?:nsfw|gonewild|realgirls|rule34|hentai|ecchi|tiktoknsfw|tiktokthots|celebsnsfw|nsfw_gif|nsfw_gifs|boobs|tits|ass|pawg|milf|cumsluts|sluts|nudes|leaks|onlyfans|babe|babes|busty)\b/i;
 
 const EXPLICIT_NSFW_TITLE_OR_URL_SPAM_RE =
-  /\b(?:porn|porno|pornhub|xxx|nsfw|hentai|xhamster|xvideos|xnxx|maturetube|spankbang|eporner|redtube|youporn|tube8|tnaflix|motherless|chaturbate|stripchat|camgirl|onlyfans|fansly|rule34|nhentai|fapello|erome|brazzers|bangbros|naughtyamerica|realitykings|nude\s+girls?|naked\s+girls?|sex\s+tape|sex\s+videos?|sex\s+scenes?|blowjob|handjob|cumshot|creampie|gangbang|milf\s+porn|teen\s+porn|lesbian\s+porn|anal\s+porn|hardcore\s+porn|erotic\s+video|uncensored\s+hentai|boobs|tits|pussy|cock|fuck|fucking|bdsm)\b/i;
+  /\b(?:porn|porno|pornhub|pornstar|xxx|nsfw|nsfl|hentai|xhamster|xvideos|xnxx|maturetube|spankbang|eporner|redtube|youporn|tube8|tnaflix|motherless|chaturbate|stripchat|camgirl|onlyfans|fansly|rule34|nhentai|fapello|erome|brazzers|bangbros|naughtyamerica|realitykings|nudes?|nudity|naked|topless|sex\s+tape|sex\s+videos?|sex\s+scenes?|hardcore\s+sex|anal\s+sex|oral\s+sex|blowjob|handjob|titjob|footjob|cumshot|creampie|gangbang|milf\s+porn|teen\s+porn|lesbian\s+porn|anal\s+porn|hardcore\s+porn|erotic\s+video|uncensored\s+hentai|ahegao|futanari|masturbat(?:e|ion|ing)|boobs|tits|nipples?|pussy|vagina|penis|cock|fuck|fucking|bdsm|bondage|slut|whore|camwhore|deepthroat|squirting|bukkake|bestgore|gore\s+video|beheading|dismemberment|snuff\s+film)\b/i;
 
 const PINTEREST_IDEA_BOARD_TITLE_RE =
   /\b(?:ideas?|hairstyles?|haircuts?|cuts?|boards?|looks?|styles?|inspo|inspiration|pin\s+on|best\s+\d+|\d+\s+best)\b/i;
@@ -253,12 +280,19 @@ export function isExplicitNsfwResultOnSfwSearch(
 ): boolean {
   const host = extractCleanUrlHostname(unwrappedUrl).toLowerCase();
   const dom = String(cleanDomain || '').toLowerCase();
+  const thumbUrl = String(
+    item.thumbnail || item.imageUrl || (item as Record<string, unknown>).previewImageUrl || ''
+  );
+  const thumbHost = extractCleanUrlHostname(thumbUrl).toLowerCase();
 
   if (
     EXPLICIT_NSFW_HOST_SUBSTRING_RE.test(host) ||
     EXPLICIT_NSFW_HOST_SUBSTRING_RE.test(dom) ||
+    (thumbHost && EXPLICIT_NSFW_HOST_SUBSTRING_RE.test(thumbHost)) ||
+    EXPLICIT_NSFW_URL_PATH_RE.test(unwrappedUrl) ||
     urlMatchesDomainList(unwrappedUrl, EXPLICIT_NSFW_ADULT_DOMAINS) ||
-    (dom && urlMatchesDomainList(dom, EXPLICIT_NSFW_ADULT_DOMAINS))
+    (dom && urlMatchesDomainList(dom, EXPLICIT_NSFW_ADULT_DOMAINS)) ||
+    (thumbUrl && urlMatchesDomainList(thumbUrl, EXPLICIT_NSFW_ADULT_DOMAINS))
   ) {
     return true;
   }
@@ -549,6 +583,96 @@ function tokenizeQuery(query: string): string[] {
   );
 }
 
+const TITLE_CONCEPT_SYNONYMS: Record<string, string[]> = {
+  girl: ['girl', 'girls', 'woman', 'women', 'female', 'lady', 'ladies', 'model', 'brunette', 'blonde'],
+  girls: ['girl', 'girls', 'woman', 'women', 'female', 'lady', 'ladies', 'model'],
+  woman: ['woman', 'women', 'girl', 'girls', 'female', 'lady', 'ladies', 'model'],
+  women: ['woman', 'women', 'girl', 'girls', 'female', 'lady', 'ladies', 'model'],
+  hair: ['hair', 'hairstyle', 'hairstyles', 'haircut', 'haircuts', 'bob', 'pixie', 'wolfcut', 'bangs', 'shorthair', 'locks'],
+  short: ['short', 'shorthair', 'bob', 'pixie', 'cropped', 'crop'],
+  hot: ['hot', 'sexy', 'attractive', 'beautiful', 'pretty', 'cute', 'gorgeous', 'stunning', 'glamour', 'model', 'aesthetic'],
+  sexy: ['sexy', 'hot', 'attractive', 'beautiful', 'pretty', 'glamour', 'model', 'stunning', 'sensual'],
+  cute: ['cute', 'pretty', 'beautiful', 'sweet', 'aesthetic', 'lovely'],
+};
+
+/**
+ * Computes the keyword overlap ratio (0.0 to 1.0) between a search query and a target title/text.
+ * Used to enforce the >= 35% (0.35) title keyword overlap rule on image search results.
+ */
+export function calculateKeywordMatch(query: string, targetTitle: string): number {
+  const queryTokens = tokenizeQuery(query);
+  if (queryTokens.length === 0) return 1;
+
+  const titleLower = String(targetTitle || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s'-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!titleLower) return 0;
+
+  let matchedCount = 0;
+  for (const tok of queryTokens) {
+    const synonyms = TITLE_CONCEPT_SYNONYMS[tok] || [tok];
+    const stem = tok.length >= 4 && tok.endsWith('s') ? tok.slice(0, -1) : tok;
+    const matched =
+      synonyms.some((syn) => titleLower.includes(syn)) ||
+      (stem.length >= 3 && titleLower.includes(stem));
+    if (matched) {
+      matchedCount++;
+    }
+  }
+
+  return matchedCount / queryTokens.length;
+}
+
+export function isAnimatedSearchQuery(query: string): boolean {
+  return /\b(?:gif|gifs|animated|animation|animations|anim|sticker|stickers|meme|memes|emote|emotes|loop|looping)\b/i.test(
+    String(query || '')
+  );
+}
+
+export function isGifImageUrl(rawUrl?: string | null): boolean {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return false;
+  return (
+    /\.gif(?:v)?(?:$|[?#&])/i.test(clean) ||
+    /[?&](?:format|ext|fm|type)=gif\b/i.test(clean)
+  );
+}
+
+/**
+ * Image Spam Filter:
+ * - Drops any image result where `imgSrc` and `thumbnail` are both null/empty.
+ * - Drops any image result where `url`, `imgSrc`, or `thumbnail` points to `.gif` when searching for non-animated terms.
+ * - Enforces `calculateKeywordMatch(query, item.title) >= 0.35` (35% overlap rule) strictly on image titles
+ *   to kill random off-topic Pinterest / Stock photo spam.
+ */
+export function isImageSpamResult(item: QaFusionItemInput, query: string): boolean {
+  const cleanImgSrc = String(item.imgSrc || '').trim();
+  const cleanThumb = String(item.thumbnail || '').trim();
+  if (!cleanImgSrc && !cleanThumb) {
+    return true;
+  }
+
+  const rawUrl = String(item.url || item.link || '').trim();
+  if (!isAnimatedSearchQuery(query)) {
+    if (
+      isGifImageUrl(rawUrl) ||
+      isGifImageUrl(cleanImgSrc) ||
+      isGifImageUrl(cleanThumb)
+    ) {
+      return true;
+    }
+  }
+
+  const titleOverlap = calculateKeywordMatch(query, String(item.title || ''));
+  if (titleOverlap < 0.35) {
+    return true;
+  }
+
+  return false;
+}
+
 /**
  * Resolves a clean displayDomain via extractRegistrableDomain(url) so cards never show
  * generic "Web" when a real hostname exists.
@@ -586,7 +710,7 @@ function resolveCleanDisplayDomain(
 
 /**
  * Unified 4-Stage QA Fusion Pipeline:
- * - Stage 1: Threat & Spam Shield (+ Automatic NSFW Leakage Shield on SFW searches)
+ * - Stage 1: Threat & Spam Shield (+ Automatic NSFW Leakage Shield on SFW searches + Image Spam Filter)
  * - Stage 2: Cross-Engine Consensus & Canonical Dedup (True multi-hit merge tracking)
  * - Stage 3: Quality, Playability & Intent Scoring (qaScore 1-99, +18 thumbnail bonus, -25 Pinterest non-video idea board penalty)
  * - Stage 4: Domain Diversity Soft Cap (-12 penalty after 3 results from same displayDomain in Web/Video modes)
@@ -639,6 +763,10 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
 
   for (const item of items) {
     if (!item || typeof item !== 'object') {
+      blockedCount++;
+      continue;
+    }
+    if (isImageTab && isImageSpamResult(item, cleanQuery)) {
       blockedCount++;
       continue;
     }

@@ -7,9 +7,10 @@ import {
 
 export const INTERSTELLAR_DOCKING_VIDEO_URL = '/sample/interstellar_docking.webm';
 export const INTERSTELLAR_DOCKING_FILENAME = 'interstellar_docking.webm';
-export const INTERSTELLAR_DOCKING_FALLBACK_PREVIEW_URL = '/sample/gargantua.jpg';
-export const INTERSTELLAR_DOCKING_DURATION_SECONDS = 258.72;
-export const INTERSTELLAR_DOCKING_SIZE_BYTES = 68_077_868;
+export const INTERSTELLAR_DOCKING_FALLBACK_PREVIEW_URL =
+  '/assets/aistudio/gargantua_accretion_horizon.jpg';
+export const INTERSTELLAR_DOCKING_DURATION_SECONDS = 258.78;
+export const INTERSTELLAR_DOCKING_SIZE_BYTES = 74_339_965;
 
 export const INTERSTELLAR_DOCKING_BOOKMARKS: VideoBookmark[] = [
   {
@@ -17,7 +18,7 @@ export const INTERSTELLAR_DOCKING_BOOKMARKS: VideoBookmark[] = [
     timestamp: 42.0,
     formattedTime: '00:42.0',
     label: '"It\'s not possible." — "No, it\'s necessary."',
-    thumbnailDataUrl: INTERSTELLAR_DOCKING_FALLBACK_PREVIEW_URL,
+    thumbnailDataUrl: '/sample/frames/interstellar_2.jpg',
     createdAt: '2026-12-01T16:00:00.000Z',
   },
   {
@@ -25,7 +26,7 @@ export const INTERSTELLAR_DOCKING_BOOKMARKS: VideoBookmark[] = [
     timestamp: 128.0,
     formattedTime: '02:08.0',
     label: '"Come on, TARS!" · Retro-Thruster Spin Lock (68 RPM)',
-    thumbnailDataUrl: INTERSTELLAR_DOCKING_FALLBACK_PREVIEW_URL,
+    thumbnailDataUrl: '/sample/frames/interstellar_4.jpg',
     createdAt: '2026-12-01T16:01:00.000Z',
   },
 ];
@@ -299,6 +300,7 @@ export function buildInterstellarFallbackKeyframes(): ExtractedFrame[] {
       formattedTime: '00:18.0',
       label: 'Endurance Spinning Orbit Over Ice Planet',
       sharpnessScore: 92,
+      frameUrl: '/sample/frames/interstellar_1.jpg',
     },
     {
       id: 'frame_interstellar_2',
@@ -306,6 +308,7 @@ export function buildInterstellarFallbackKeyframes(): ExtractedFrame[] {
       formattedTime: '00:42.0',
       label: '"No, it\'s necessary." — Ranger Alignment',
       sharpnessScore: 95,
+      frameUrl: '/sample/frames/interstellar_2.jpg',
     },
     {
       id: 'frame_interstellar_3',
@@ -313,6 +316,7 @@ export function buildInterstellarFallbackKeyframes(): ExtractedFrame[] {
       formattedTime: '01:36.0',
       label: 'TARS & Cooper Spin Match (68 RPM)',
       sharpnessScore: 94,
+      frameUrl: '/sample/frames/interstellar_3.jpg',
     },
     {
       id: 'frame_interstellar_4',
@@ -320,6 +324,7 @@ export function buildInterstellarFallbackKeyframes(): ExtractedFrame[] {
       formattedTime: '02:08.0',
       label: '"Come on, TARS!" — Docking Lock & Retro Burn',
       sharpnessScore: 96,
+      frameUrl: '/sample/frames/interstellar_4.jpg',
     },
   ];
 
@@ -327,16 +332,17 @@ export function buildInterstellarFallbackKeyframes(): ExtractedFrame[] {
     id: s.id,
     timestamp: s.timestamp,
     formattedTime: s.formattedTime,
-    dataUrl: INTERSTELLAR_DOCKING_FALLBACK_PREVIEW_URL,
-    originalDataUrl: INTERSTELLAR_DOCKING_FALLBACK_PREVIEW_URL,
+    dataUrl: s.frameUrl,
+    originalDataUrl: s.frameUrl,
     width: 1920,
     height: 1080,
     originalWidth: 1920,
     originalHeight: 1080,
-    sizeBytes: 185_000,
+    sizeBytes: 94_000,
     sharpnessScore: s.sharpnessScore,
     selected: true,
     isCropped: false,
+    source: 'auto' as const,
     label: s.label,
   }));
 }

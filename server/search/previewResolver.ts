@@ -3,7 +3,12 @@ import { URL } from 'url';
 export type PreviewResolveResult =
   | { kind: 'video'; streamUrl: string }
   | { kind: 'iframe'; embedUrl: string }
-  | { kind: 'unsupported' };
+  | {
+      kind: 'unsupported';
+      error?: boolean;
+      message?: string;
+      paragraphs?: string[];
+    };
 
 interface CacheEntry {
   result: PreviewResolveResult;
@@ -47,13 +52,47 @@ const KNOWN_PLAYER_PATHS = [
   '/watch/',
 ];
 
-function isKnownPlayerUrl(urlString: string): boolean {
+function isKnownPlayerUrl(urlString: string, baseUrl?: string): boolean {
+  const rawLower = String(urlString || '').toLowerCase();
+  if (
+    rawLower.includes('/embed/') ||
+    rawLower.includes('/player/') ||
+    rawLower.includes('?video=') ||
+    rawLower.includes('&video=')
+  ) {
+    return true;
+  }
   try {
-    const u = new URL(urlString);
-    const lower = u.pathname.toLowerCase();
-    return KNOWN_PLAYER_PATHS.some((p) => lower.includes(p));
+    const u = baseUrl ? new URL(urlString, baseUrl) : new URL(urlString);
+    const lowerPath = u.pathname.toLowerCase();
+    const lowerSearch = u.search.toLowerCase();
+    if (
+      lowerSearch.includes('?video=') ||
+      lowerSearch.includes('&video=') ||
+      u.searchParams.has('video')
+    ) {
+      return true;
+    }
+    return KNOWN_PLAYER_PATHS.some((p) => lowerPath.includes(p));
   } catch {
     return false;
+  }
+}
+
+function resolveCandidateUrl(rawCandidate: string, baseUrl: string): string | null {
+  const cleaned = String(rawCandidate || '')
+    .replace(/&amp;/gi, '&')
+    .trim();
+  if (!cleaned) return null;
+  try {
+    const normalized = cleaned.startsWith('//') ? `https:${cleaned}` : cleaned;
+    const resolved = new URL(normalized, baseUrl);
+    if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') {
+      return null;
+    }
+    return resolved.toString();
+  } catch {
+    return null;
   }
 }
 
@@ -79,11 +118,13 @@ function extractMetaContent(html: string, pattern: RegExp): string | null {
 function extractFirstVideoSource(html: string): string | null {
   const videoTag = html.match(/<video[\s\S]*?<\/video>/i);
   if (videoTag) {
+    const directSrc = videoTag[0].match(/<video[^>]+src=["']([^"']+)["']/i);
+    if (directSrc?.[1]) return directSrc[1];
     const source = videoTag[0].match(/<source[^>]+src=["']([^"']+)["']/i);
-    if (source) return source[1];
+    if (source?.[1]) return source[1];
   }
   const anySource = html.match(/<source[^>]+src=["']([^"']+)["']/i);
-  if (anySource) return anySource[1];
+  if (anySource?.[1]) return anySource[1];
   return null;
 }
 
@@ -95,8 +136,73 @@ function isDirectVideoUrl(urlString: string): boolean {
     lower.endsWith('.m3u8') ||
     lower.includes('.mp4?') ||
     lower.includes('.webm?') ||
-    lower.includes('.m3u8?')
+    lower.includes('.m3u8?') ||
+    /\.(?:mp4|webm|m3u8)(?:$|[?#&])/i.test(lower)
   );
+}
+
+function isValidMediaStreamCandidate(rawCandidate: string): string | null {
+  const unescaped = String(rawCandidate || '')
+    .replace(/\\\//g, '/')
+    .replace(/\\u0026/gi, '&')
+    .replace(/&amp;/gi, '&')
+    .replace(/[\\),;\]}]+$/g, '')
+    .trim();
+  if (!unescaped || !/^https?:\/\//i.test(unescaped)) return null;
+
+  try {
+    const parsed = new URL(unescaped);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    const lowerUrl = parsed.toString().toLowerCase();
+    const lowerPath = parsed.pathname.toLowerCase();
+    // Reject obvious non-media assets (.js, .css, .jpg, .png, .gif, .svg, .woff)
+    if (/\.(?:js|css|jpe?g|png|gif|svg|webp|woff2?|ttf|json|xml|html?)(?:$|[?#])/i.test(lowerPath)) {
+      return null;
+    }
+    if (
+      isDirectVideoUrl(lowerUrl) ||
+      /\.(?:m3u8|mp4|webm)(?:$|[?#&/])/i.test(lowerUrl) ||
+      /(?:manifest\.m3u8|master\.m3u8|index\.m3u8|playlist\.m3u8)/i.test(lowerUrl)
+    ) {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Aggressively scans raw HTML and inline JavaScript payloads for embedded
+ * `.m3u8`, `.mp4`, or `.webm` media stream URLs.
+ */
+function extractAggressiveJsVideoStream(html: string): string | null {
+  const candidates: string[] = [];
+  const rawRegex = /(https?:\/\/[^\s"'<>]+(?:m3u8|mp4|webm)[^\s"'<>]*)/gi;
+
+  let match: RegExpExecArray | null;
+  while ((match = rawRegex.exec(html)) !== null) {
+    if (match[1]) candidates.push(match[1]);
+  }
+
+  // Also scan unescaped JS strings where slashes are escaped as `https:\/\/...`
+  if (html.includes('\\/')) {
+    const unescapedHtml = html.replace(/\\\//g, '/');
+    const unescapedRegex = /(https?:\/\/[^\s"'<>\\]+(?:m3u8|mp4|webm)[^\s"'<>\\]*)/gi;
+    while ((match = unescapedRegex.exec(unescapedHtml)) !== null) {
+      if (match[1]) candidates.push(match[1]);
+    }
+  }
+
+  for (const candidate of candidates) {
+    const validStreamUrl = isValidMediaStreamCandidate(candidate);
+    if (validStreamUrl) {
+      return validStreamUrl;
+    }
+  }
+  return null;
 }
 
 function extractJsonLdField(html: string, field: string): string | null {
@@ -123,134 +229,206 @@ export async function resolvePreviewTarget(
   url: string,
   timeoutMs = 4000
 ): Promise<PreviewResolveResult> {
-  const trimmed = String(url || '').trim();
-  if (!trimmed) return { kind: 'unsupported' };
-
-  let parsed: URL;
   try {
-    parsed = new URL(trimmed.startsWith('http') ? trimmed : `https://${trimmed}`);
-  } catch {
-    return { kind: 'unsupported' };
-  }
+    const trimmed = String(url || '').trim();
+    if (!trimmed) return { kind: 'unsupported' };
 
-  const protocol = parsed.protocol.toLowerCase();
-  if (protocol !== 'http:' && protocol !== 'https:') {
-    return { kind: 'unsupported' };
-  }
-
-  const host = parsed.hostname.toLowerCase();
-  if (
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === '0.0.0.0' ||
-    host === '::1' ||
-    host.endsWith('.local') ||
-    host.endsWith('.invalid')
-  ) {
-    return { kind: 'unsupported' };
-  }
-
-  const cacheKey = trimmed;
-  const cached = getCached(cacheKey);
-  if (cached) return cached;
-
-  let ip = '';
-  try {
-    const { lookup } = await import('dns/promises');
-    const resolved = await lookup(parsed.hostname, { family: 0 });
-    ip = resolved.address;
-    if (isPrivateIp(ip)) {
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed.startsWith('http') ? trimmed : `https://${trimmed}`);
+    } catch {
       return { kind: 'unsupported' };
     }
-  } catch {
-    // If DNS fails, proceed — the fetch will fail and return unsupported
-  }
 
-  let html: string;
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-    const resp = await fetch(trimmed, {
-      signal: controller.signal,
-      headers: {
-        'User-Agent': BROWSER_UA,
-        Accept: 'text/html,application/xhtml+xml',
-      },
-      redirect: 'follow',
-    });
-    clearTimeout(timeoutId);
-    if (!resp.ok) {
+    const protocol = parsed.protocol.toLowerCase();
+    if (protocol !== 'http:' && protocol !== 'https:') {
       return { kind: 'unsupported' };
     }
-    html = await resp.text();
-  } catch {
-    return { kind: 'unsupported' };
-  }
 
-  // ---- Priority 1: Direct video URL (.mp4/.webm/.m3u8) ----
-  const ogVideoSecureUrl = extractMetaContent(html, /<meta[^>]+property=["']og:video:secure_url["'][^>]+content=["']([^"']+)["']/i);
-  if (ogVideoSecureUrl && isDirectVideoUrl(ogVideoSecureUrl)) {
-    const result: PreviewResolveResult = { kind: 'video', streamUrl: ogVideoSecureUrl };
-    setCached(cacheKey, result);
-    return result;
-  }
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host.endsWith('.local') ||
+      host.endsWith('.invalid')
+    ) {
+      return { kind: 'unsupported' };
+    }
 
-  const ogVideoUrl = extractMetaContent(html, /<meta[^>]+property=["']og:video:url["'][^>]+content=["']([^"']+)["']/i);
-  if (ogVideoUrl && isDirectVideoUrl(ogVideoUrl)) {
-    const result: PreviewResolveResult = { kind: 'video', streamUrl: ogVideoUrl };
-    setCached(cacheKey, result);
-    return result;
-  }
+    const cacheKey = trimmed;
+    const cached = getCached(cacheKey);
+    if (cached) return cached;
 
-  const ogVideo = extractMetaContent(html, /<meta[^>]+property=["']og:video["'][^>]+content=["']([^"']+)["']/i);
-  if (ogVideo && isDirectVideoUrl(ogVideo)) {
-    const result: PreviewResolveResult = { kind: 'video', streamUrl: ogVideo };
-    setCached(cacheKey, result);
-    return result;
-  }
+    let ip = '';
+    try {
+      const { lookup } = await import('dns/promises');
+      const resolved = await lookup(parsed.hostname, { family: 0 });
+      ip = resolved.address;
+      if (isPrivateIp(ip)) {
+        return { kind: 'unsupported' };
+      }
+    } catch {
+      // If DNS fails, proceed — the fetch will fail and return unsupported
+    }
 
-  const jsonLdContentUrl = extractJsonLdField(html, 'contentUrl');
-  if (jsonLdContentUrl && isDirectVideoUrl(jsonLdContentUrl)) {
-    const result: PreviewResolveResult = { kind: 'video', streamUrl: jsonLdContentUrl };
-    setCached(cacheKey, result);
-    return result;
-  }
+    let html: string;
+    let basePageUrl = parsed.toString();
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+      const resp = await fetch(basePageUrl, {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': BROWSER_UA,
+          Accept: 'text/html,application/xhtml+xml',
+        },
+        redirect: 'follow',
+      });
+      clearTimeout(timeoutId);
+      if (!resp.ok) {
+        return { kind: 'unsupported' };
+      }
+      if (resp.url) {
+        basePageUrl = resp.url;
+      }
+      html = await resp.text();
+    } catch {
+      return { kind: 'unsupported' };
+    }
 
-  const videoSource = extractFirstVideoSource(html);
-  if (videoSource && isDirectVideoUrl(videoSource)) {
-    const result: PreviewResolveResult = { kind: 'video', streamUrl: videoSource };
-    setCached(cacheKey, result);
-    return result;
-  }
+    // ---- Priority 1: Direct video URL (.mp4/.webm/.m3u8) ----
+    const ogVideoSecureUrl = extractMetaContent(
+      html,
+      /<meta[^>]+property=["']og:video:secure_url["'][^>]+content=["']([^"']+)["']/i
+    );
+    if (ogVideoSecureUrl && isDirectVideoUrl(ogVideoSecureUrl)) {
+      const resolved = resolveCandidateUrl(ogVideoSecureUrl, basePageUrl) || ogVideoSecureUrl;
+      const result: PreviewResolveResult = { kind: 'video', streamUrl: resolved };
+      setCached(cacheKey, result);
+      return result;
+    }
 
-  // ---- Priority 2: Embed player URL ----
-  const twitterPlayer = extractMetaContent(html, /<meta[^>]+name=["']twitter:player["'][^>]+content=["']([^"']+)["']/i);
-  if (twitterPlayer && isKnownPlayerUrl(twitterPlayer)) {
-    const result: PreviewResolveResult = { kind: 'iframe', embedUrl: twitterPlayer };
-    setCached(cacheKey, result);
-    return result;
-  }
+    const ogVideoUrl = extractMetaContent(
+      html,
+      /<meta[^>]+property=["']og:video:url["'][^>]+content=["']([^"']+)["']/i
+    );
+    if (ogVideoUrl && isDirectVideoUrl(ogVideoUrl)) {
+      const resolved = resolveCandidateUrl(ogVideoUrl, basePageUrl) || ogVideoUrl;
+      const result: PreviewResolveResult = { kind: 'video', streamUrl: resolved };
+      setCached(cacheKey, result);
+      return result;
+    }
 
-  const jsonLdEmbedUrl = extractJsonLdField(html, 'embedUrl');
-  if (jsonLdEmbedUrl && isKnownPlayerUrl(jsonLdEmbedUrl)) {
-    const result: PreviewResolveResult = { kind: 'iframe', embedUrl: jsonLdEmbedUrl };
-    setCached(cacheKey, result);
-    return result;
-  }
+    const ogVideo = extractMetaContent(
+      html,
+      /<meta[^>]+property=["']og:video["'][^>]+content=["']([^"']+)["']/i
+    );
+    if (ogVideo && isDirectVideoUrl(ogVideo)) {
+      const resolved = resolveCandidateUrl(ogVideo, basePageUrl) || ogVideo;
+      const result: PreviewResolveResult = { kind: 'video', streamUrl: resolved };
+      setCached(cacheKey, result);
+      return result;
+    }
 
-  const iframeMatches = html.match(/<iframe[^>]+src=["']([^"']+)["']/gi);
-  if (iframeMatches) {
-    for (const tag of iframeMatches) {
-      const srcMatch = tag.match(/src=["']([^"']+)["']/i);
-      if (srcMatch && isKnownPlayerUrl(srcMatch[1])) {
-        const result: PreviewResolveResult = { kind: 'iframe', embedUrl: srcMatch[1] };
-        setCached(cacheKey, result);
-        return result;
+    const jsonLdContentUrl = extractJsonLdField(html, 'contentUrl');
+    if (jsonLdContentUrl && isDirectVideoUrl(jsonLdContentUrl)) {
+      const resolved = resolveCandidateUrl(jsonLdContentUrl, basePageUrl) || jsonLdContentUrl;
+      const result: PreviewResolveResult = { kind: 'video', streamUrl: resolved };
+      setCached(cacheKey, result);
+      return result;
+    }
+
+    const videoSource = extractFirstVideoSource(html);
+    if (videoSource && isDirectVideoUrl(videoSource)) {
+      const resolved = resolveCandidateUrl(videoSource, basePageUrl) || videoSource;
+      const result: PreviewResolveResult = { kind: 'video', streamUrl: resolved };
+      setCached(cacheKey, result);
+      return result;
+    }
+
+    // Aggressive raw HTML / inline JavaScript stream discovery for .m3u8, .mp4, .webm
+    const jsDiscoveredStream = extractAggressiveJsVideoStream(html);
+    if (jsDiscoveredStream) {
+      const result: PreviewResolveResult = { kind: 'video', streamUrl: jsDiscoveredStream };
+      setCached(cacheKey, result);
+      return result;
+    }
+
+    // ---- Priority 2: Embed player URL ----
+    const twitterPlayer = extractMetaContent(
+      html,
+      /<meta[^>]+name=["']twitter:player["'][^>]+content=["']([^"']+)["']/i
+    );
+    if (twitterPlayer && isKnownPlayerUrl(twitterPlayer, basePageUrl)) {
+      const resolved = resolveCandidateUrl(twitterPlayer, basePageUrl) || twitterPlayer;
+      const result: PreviewResolveResult = { kind: 'iframe', embedUrl: resolved };
+      setCached(cacheKey, result);
+      return result;
+    }
+
+    const jsonLdEmbedUrl = extractJsonLdField(html, 'embedUrl');
+    if (jsonLdEmbedUrl && isKnownPlayerUrl(jsonLdEmbedUrl, basePageUrl)) {
+      const resolved = resolveCandidateUrl(jsonLdEmbedUrl, basePageUrl) || jsonLdEmbedUrl;
+      const result: PreviewResolveResult = { kind: 'iframe', embedUrl: resolved };
+      setCached(cacheKey, result);
+      return result;
+    }
+
+    const iframeMatches = html.match(/<iframe\b[^>]*>/gi);
+    if (iframeMatches) {
+      for (const tag of iframeMatches) {
+        const srcMatch =
+          tag.match(/\bsrc=["']([^"']+)["']/i) ||
+          tag.match(/\bdata-src=["']([^"']+)["']/i);
+        if (srcMatch?.[1] && isKnownPlayerUrl(srcMatch[1], basePageUrl)) {
+          const resolvedEmbed = resolveCandidateUrl(srcMatch[1], basePageUrl) || srcMatch[1];
+          const result: PreviewResolveResult = { kind: 'iframe', embedUrl: resolvedEmbed };
+          setCached(cacheKey, result);
+          return result;
+        }
       }
     }
-  }
 
-  const result: PreviewResolveResult = { kind: 'unsupported' };
-  setCached(cacheKey, result);
-  return result;
+    const result: PreviewResolveResult = { kind: 'unsupported' };
+    setCached(cacheKey, result);
+    return result;
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Preview resolution failed';
+    return {
+      error: true,
+      message,
+      paragraphs: [],
+      kind: 'unsupported',
+    };
+  }
+}
+
+export async function handlePreviewResolveRoute(
+  req: { query?: Record<string, unknown> },
+  res: { status: (code: number) => { json: (body: unknown) => void } }
+): Promise<void> {
+  try {
+    const rawUrl = typeof req?.query?.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl) {
+      res.status(200).json({
+        error: true,
+        message: 'Missing ?url query parameter',
+        paragraphs: [],
+        kind: 'unsupported',
+      });
+      return;
+    }
+    const result = await resolvePreviewTarget(rawUrl, 4000);
+    res.status(200).json(result);
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Preview resolution failed';
+    res.status(200).json({
+      error: true,
+      message,
+      paragraphs: [],
+      kind: 'unsupported',
+    });
+  }
 }

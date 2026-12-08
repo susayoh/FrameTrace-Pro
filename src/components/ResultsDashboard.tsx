@@ -25,7 +25,9 @@ import {
   Tag,
   ChevronDown,
   ChevronUp,
+  RefreshCw,
 } from 'lucide-react';
+import { formatRelativeCacheAge } from '../types/cache';
 import {
   AggregatedLensMatch,
   ExponentialBackoffRetryState,
@@ -45,6 +47,7 @@ import {
   WebMentionCategory,
 } from '../types/frametrace';
 import {
+  evaluateSafeModeContent,
   sanitizeFrameTraceErrorMessage,
   useGlobalSafeMode,
 } from '../utils/safeModeStore';
@@ -812,8 +815,20 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
       });
     }
 
-    return Array.from(byKey.values());
-  }, [rawVisualMatchesRanked, lensMatches, geminiReport?.groundedLinks, totalSelectedFrames, frames]);
+    const allMerged = Array.from(byKey.values());
+    return allMerged.filter(
+      (m) =>
+        evaluateSafeModeContent(
+          {
+            title: m.title,
+            url: m.url,
+            domain: m.domain,
+            thumbnail: m.thumbnail,
+          },
+          globalSafeMode
+        ).action !== 'hide'
+    );
+  }, [rawVisualMatchesRanked, lensMatches, geminiReport?.groundedLinks, totalSelectedFrames, frames, globalSafeMode]);
 
   const platformFilteredMatches =
     activePlatform === 'All'
@@ -3110,6 +3125,16 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                       matchView.matchSubtype === 'exact_match' ||
                       classification === 'Complete Match'
                   );
+                  const safeModeVerdict = evaluateSafeModeContent(
+                    {
+                      title: match.title,
+                      url: match.url,
+                      domain: match.domain,
+                      thumbnail: resolvedThumbUrl,
+                    },
+                    globalSafeMode
+                  );
+                  const shouldBlurThumb = safeModeVerdict.action === 'blur';
                   return (
                     <article
                       key={`${match.normalizedUrl}_${idx}`}
@@ -3156,8 +3181,20 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                                 }));
                               }
                             }}
-                            className="w-full h-full object-cover transition-transform duration-200 group-hover/thumb:scale-105"
+                            className={`w-full h-full object-cover transition-all duration-200 ${
+                              shouldBlurThumb
+                                ? 'blur-xl scale-110 brightness-75 group-hover/thumb:blur-none group-hover/thumb:brightness-100'
+                                : 'group-hover/thumb:scale-105'
+                            }`}
                           />
+                          {shouldBlurThumb && (
+                            <span
+                              data-testid={`safe-mode-blurred-badge-${idx}`}
+                              className="absolute inset-x-1 top-1 px-1.5 py-0.5 rounded bg-[#141311]/90 border border-emerald-500/40 text-[9px] font-mono text-emerald-300 text-center pointer-events-none group-hover/thumb:opacity-0 transition-opacity"
+                            >
+                              🛡️ Safe Mode · Blurred
+                            </span>
+                          )}
                           <span className="absolute bottom-1 right-1 px-1.5 py-0.2 rounded bg-[#141311]/90 border border-[#312F2B] text-[9px] font-mono text-[#ECEAE4] shadow">
                             {primaryTimecode}
                           </span>
@@ -3233,6 +3270,44 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                             <span className="text-[#ECEAE4] truncate">{match.domain}</span>
                             <span aria-hidden="true">·</span>
                             <span>{match.platform}</span>
+
+                            {(() => {
+                              const itemCacheMeta =
+                                match.cacheMeta ||
+                                geminiReport?.cacheMeta ||
+                                (activeSerpApiStatus as unknown as { cacheMeta?: typeof match.cacheMeta })?.cacheMeta;
+                              if (!itemCacheMeta?.cached) return null;
+                              const currentVer =
+                                itemCacheMeta.currentBuildVersion ||
+                                (typeof import.meta !== 'undefined' &&
+                                  (import.meta as unknown as { env?: { VITE_APP_VERSION?: string } }).env
+                                    ?.VITE_APP_VERSION) ||
+                                '1.0.1';
+                              const isLegacy =
+                                Boolean(itemCacheMeta.isLegacyBuild) ||
+                                (Boolean(itemCacheMeta.sourceBuildVersion) &&
+                                  itemCacheMeta.sourceBuildVersion !== currentVer);
+                              return (
+                                <>
+                                  <span
+                                    data-testid={`result-card-cached-badge-${idx}`}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-[10px] font-mono text-[#A6A29A]"
+                                  >
+                                    <span>Cached · {formatRelativeCacheAge(itemCacheMeta.cachedAt)}</span>
+                                  </span>
+                                  {isLegacy && itemCacheMeta.sourceBuildVersion && (
+                                    <span
+                                      data-testid={`result-card-legacy-build-badge-${idx}`}
+                                      title={`Generated on older build v${itemCacheMeta.sourceBuildVersion} (current build v${currentVer})`}
+                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/50 text-[10px] font-mono font-semibold text-amber-300"
+                                    >
+                                      <AlertTriangle className="w-2.5 h-2.5 text-amber-400 shrink-0" />
+                                      <span>Older Build (v{itemCacheMeta.sourceBuildVersion})</span>
+                                    </span>
+                                  )}
+                                </>
+                              );
+                            })()}
                           </div>
 
                           <h3 className="text-sm font-medium text-[#ECEAE4] line-clamp-2 leading-snug">
@@ -3249,15 +3324,30 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                             : ''}
                         </span>
 
-                        <a
-                          href={match.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded transition-colors whitespace-nowrap shrink-0"
-                        >
-                          <span>Open Source</span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {onForceFreshTrace && (
+                            <button
+                              type="button"
+                              onClick={onForceFreshTrace}
+                              disabled={isSearching}
+                              data-testid={`result-card-force-refresh-btn-${idx}`}
+                              title="Bypass local dHash cache (forceRefresh: true, SerpApi no_cache=true) and overwrite with fresh build results"
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-mono text-[#A6A29A] hover:text-[#D4A853] bg-[#141311] hover:bg-[#22211E] border border-[#312F2B] hover:border-[#D4A853]/50 rounded transition-colors cursor-pointer disabled:opacity-40"
+                            >
+                              <RefreshCw className="w-3 h-3" />
+                              <span>Refresh</span>
+                            </button>
+                          )}
+                          <a
+                            href={match.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded transition-colors whitespace-nowrap shrink-0"
+                          >
+                            <span>Open Source</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        </div>
                       </div>
                     </article>
                   );

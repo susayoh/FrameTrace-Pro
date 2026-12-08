@@ -14,6 +14,9 @@ export interface ReaderViewResult {
   byline?: string;
   publishedDate?: string;
   paragraphs: string[];
+  error?: boolean;
+  message?: string;
+  kind?: 'unsupported';
 }
 
 const BROWSER_UA =
@@ -188,66 +191,114 @@ function pickLargestBlock(html: string, tagName: 'article' | 'main'): string | n
 }
 
 export async function fetchReaderView(rawUrl: string): Promise<ReaderViewResult> {
-  const parsed = await assertSafePublicUrl(rawUrl);
-  const domain = parsed.hostname.toLowerCase().replace(/^www\./, '');
-
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 6000);
-
-  let html: string;
-  let finalUrl = parsed.toString();
   try {
-    const resp = await fetch(finalUrl, {
-      signal: controller.signal,
-      redirect: 'follow',
-      headers: {
-        'User-Agent': BROWSER_UA,
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'en-US,en;q=0.9',
-      },
-    });
-    if (!resp.ok) {
-      throw new Error(`HTTP ${resp.status}`);
-    }
-    if (resp.url) {
-      await assertSafePublicUrl(resp.url);
-      finalUrl = resp.url;
-    }
-    html = await resp.text();
-  } finally {
-    clearTimeout(timeoutId);
-  }
+    const parsed = await assertSafePublicUrl(rawUrl);
+    const domain = parsed.hostname.toLowerCase().replace(/^www\./, '');
 
-  const finalDomain = (() => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 6000);
+
+    let html: string;
+    let finalUrl = parsed.toString();
     try {
-      return new URL(finalUrl).hostname.toLowerCase().replace(/^www\./, '');
-    } catch {
-      return domain;
+      const resp = await fetch(finalUrl, {
+        signal: controller.signal,
+        redirect: 'follow',
+        headers: {
+          'User-Agent': BROWSER_UA,
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+      });
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+      if (resp.url) {
+        await assertSafePublicUrl(resp.url);
+        finalUrl = resp.url;
+      }
+      html = await resp.text();
+    } finally {
+      clearTimeout(timeoutId);
     }
-  })();
 
-  const title = extractTitle(html, finalDomain);
-  const heroImage = extractHeroImage(html, finalUrl);
-  const byline = extractMeta(html, ['author', 'article:author', 'byl', 'twitter:creator']);
-  const publishedDate = extractPublishedDate(html);
+    const finalDomain = (() => {
+      try {
+        return new URL(finalUrl).hostname.toLowerCase().replace(/^www\./, '');
+      } catch {
+        return domain;
+      }
+    })();
 
-  const cleaned = stripNoiseBlocks(html);
-  const articleBlock = pickLargestBlock(cleaned, 'article');
-  const mainBlock = articleBlock ? null : pickLargestBlock(cleaned, 'main');
-  const primaryContainer = articleBlock || mainBlock || cleaned;
+    const title = extractTitle(html, finalDomain);
+    const heroImage = extractHeroImage(html, finalUrl);
+    const byline = extractMeta(html, ['author', 'article:author', 'byl', 'twitter:creator']);
+    const publishedDate = extractPublishedDate(html);
 
-  let paragraphs = extractParagraphsFromBlock(primaryContainer);
-  if (paragraphs.length < 2 && primaryContainer !== cleaned) {
-    paragraphs = extractParagraphsFromBlock(cleaned);
+    const cleaned = stripNoiseBlocks(html);
+    const articleBlock = pickLargestBlock(cleaned, 'article');
+    const mainBlock = articleBlock ? null : pickLargestBlock(cleaned, 'main');
+    const primaryContainer = articleBlock || mainBlock || cleaned;
+
+    let paragraphs = extractParagraphsFromBlock(primaryContainer);
+    if (paragraphs.length < 2 && primaryContainer !== cleaned) {
+      paragraphs = extractParagraphsFromBlock(cleaned);
+    }
+
+    return {
+      url: finalUrl,
+      domain: finalDomain,
+      title,
+      heroImage,
+      byline,
+      publishedDate,
+      paragraphs,
+    };
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Failed to load reader view';
+    const fallbackDomain = (() => {
+      try {
+        return new URL(String(rawUrl || '')).hostname.toLowerCase().replace(/^www\./, '');
+      } catch {
+        return '';
+      }
+    })();
+    return {
+      error: true,
+      message,
+      url: String(rawUrl || ''),
+      domain: fallbackDomain,
+      title: fallbackDomain || 'Reader View Unavailable',
+      paragraphs: [],
+      kind: 'unsupported',
+    };
   }
+}
 
-  return {
-    url: finalUrl,
-    domain: finalDomain,
-    title,
-    heroImage,
-    byline,
-    publishedDate,
-    paragraphs,
-  };
+export async function handleReaderViewRoute(
+  req: { query?: Record<string, unknown> },
+  res: { status: (code: number) => { json: (body: unknown) => void } }
+): Promise<void> {
+  try {
+    const rawUrl = typeof req?.query?.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl) {
+      res.status(200).json({
+        error: true,
+        message: 'Missing ?url query parameter',
+        paragraphs: [],
+        kind: 'unsupported',
+      });
+      return;
+    }
+    const article = await fetchReaderView(rawUrl);
+    res.status(200).json(article);
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Failed to load reader view';
+    res.status(200).json({
+      error: true,
+      message,
+      paragraphs: [],
+      kind: 'unsupported',
+    });
+  }
 }

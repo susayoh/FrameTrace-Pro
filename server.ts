@@ -70,12 +70,15 @@ import {
   sanitizeServerErrorMessage,
 } from './server/search/qaEngine';
 import { executeDeepImageOriginPipeline } from './server/search/imageOriginPipeline';
+import { globalCacheManager } from './server/services/cacheManager';
+import { CacheImportMode } from './src/types/cache';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
+const APP_BUILD_VERSION = globalCacheManager.getCurrentBuildVersion();
 
 // Serve bundled sample video (.mp4 / .webm), keyframes, and brand assets with byte-range streaming support
 function resolveSampleStaticDirs(): string[] {
@@ -88,34 +91,75 @@ function resolveSampleStaticDirs(): string[] {
   return [...new Set(dirs)].filter((dir) => fs.existsSync(dir));
 }
 
+function resolveAssetsStaticDirs(): string[] {
+  const dirs: string[] = [];
+  if (process.env.NODE_ENV === 'production') {
+    dirs.push(path.join(resolveProductionDistDir(), 'assets'));
+  }
+  dirs.push(path.join(__dirname, 'public', 'assets'));
+  dirs.push(path.resolve(process.cwd(), 'public', 'assets'));
+  return [...new Set(dirs)].filter((dir) => fs.existsSync(dir));
+}
+
+function applyMediaStaticHeaders(res: Response, filePath: string): void {
+  const lower = filePath.toLowerCase();
+  if (lower.endsWith('.webm')) {
+    res.setHeader('Content-Type', 'video/webm');
+  } else if (lower.endsWith('.mp4') || lower.endsWith('.m4v')) {
+    res.setHeader('Content-Type', 'video/mp4');
+  } else if (lower.endsWith('.mov')) {
+    res.setHeader('Content-Type', 'video/quicktime');
+  } else if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) {
+    res.setHeader('Content-Type', 'image/jpeg');
+  } else if (lower.endsWith('.png')) {
+    res.setHeader('Content-Type', 'image/png');
+  } else if (lower.endsWith('.webp')) {
+    res.setHeader('Content-Type', 'image/webp');
+  }
+  res.setHeader('Accept-Ranges', 'bytes');
+}
+
 for (const sampleDir of resolveSampleStaticDirs()) {
   app.use(
     '/sample',
     express.static(sampleDir, {
       acceptRanges: true,
       fallthrough: true,
-      setHeaders: (res, filePath) => {
-        const lower = filePath.toLowerCase();
-        if (lower.endsWith('.webm')) {
-          res.setHeader('Content-Type', 'video/webm');
-        } else if (lower.endsWith('.mp4')) {
-          res.setHeader('Content-Type', 'video/mp4');
-        }
-        res.setHeader('Accept-Ranges', 'bytes');
-      },
+      setHeaders: (res, filePath) => applyMediaStaticHeaders(res, filePath),
     })
   );
 }
 app.use('/sample', (_req: Request, res: Response) => {
   res.status(404).end();
 });
-app.use(
-  '/assets',
-  express.static(path.join(__dirname, 'public', 'assets'), {
-    acceptRanges: true,
-    fallthrough: true,
-  })
-);
+
+for (const assetsDir of resolveAssetsStaticDirs()) {
+  app.use(
+    '/assets',
+    express.static(assetsDir, {
+      acceptRanges: true,
+      fallthrough: true,
+      setHeaders: (res, filePath) => applyMediaStaticHeaders(res, filePath),
+    })
+  );
+}
+app.get('/assets/aistudio/:filename', (req: Request, res: Response) => {
+  const rawName = path.basename(String(req.params.filename || ''));
+  const candidatePaths = [
+    path.resolve(process.cwd(), 'public', 'assets', 'aistudio', rawName),
+    path.join(__dirname, 'public', 'assets', 'aistudio', rawName),
+    path.resolve(process.cwd(), 'public', 'sample', 'gargantua.jpg'),
+    path.join(__dirname, 'public', 'sample', 'gargantua.jpg'),
+  ];
+  for (const candidate of candidatePaths) {
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      applyMediaStaticHeaders(res, candidate);
+      res.sendFile(candidate);
+      return;
+    }
+  }
+  res.status(404).end();
+});
 
 // Support large JSON payloads for base64 keyframes and ≤15MB video clips
 app.use(express.json({ limit: '35mb' }));
@@ -154,7 +198,67 @@ function parseDataUrl(dataUrl: string): { mimeType: string; base64Data: string }
  * Lightweight readiness endpoint for Electron desktop host & deployment healthchecks
  */
 app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({ ok: true });
+  res.json({
+    ok: true,
+    version: APP_BUILD_VERSION,
+    environment: globalCacheManager.getEnvironment(),
+  });
+});
+
+/**
+ * GET /api/cache/status
+ * Returns current build version, runtime environment ('electron' | 'render' | 'local'),
+ * total entries, legacy-version entry count, and memory/disk status.
+ */
+app.get('/api/cache/status', (_req: Request, res: Response) => {
+  res.json(globalCacheManager.getStatus());
+});
+
+/**
+ * GET /api/cache/export
+ * Returns a downloadable FrameTraceCacheBundle JSON file:
+ * frametrace-cache-v${version}-${YYYY-MM-DD}.json
+ */
+app.get('/api/cache/export', (_req: Request, res: Response) => {
+  const bundle = globalCacheManager.exportBundle();
+  const datePart = bundle.exportedAt.slice(0, 10);
+  const safeVersion = APP_BUILD_VERSION.replace(/[^a-zA-Z0-9._-]/g, '');
+  const filename = `frametrace-cache-v${safeVersion}-${datePart}.json`;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.send(JSON.stringify(bundle, null, 2));
+});
+
+/**
+ * POST /api/cache/import
+ * Validates schemaVersion === 1, supports 'merge' (keep newer cachedAt) and 'replace' modes,
+ * and persists immediately to runtime cache.
+ */
+app.post('/api/cache/import', (req: Request, res: Response) => {
+  try {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const rawMode = String(body.mode || req.query.mode || 'merge')
+      .trim()
+      .toLowerCase();
+    const mode: CacheImportMode = rawMode === 'replace' ? 'replace' : 'merge';
+    const bundlePayload =
+      body.bundle && typeof body.bundle === 'object' ? body.bundle : body;
+    const outcome = globalCacheManager.importBundle(bundlePayload, mode);
+    res.json(outcome);
+  } catch (err: unknown) {
+    const message =
+      err instanceof Error ? err.message : 'Failed to import FrameTrace cache bundle.';
+    res.status(400).json({ ok: false, error: message });
+  }
+});
+
+/**
+ * DELETE /api/cache/legacy
+ * Purges only entries where sourceBuildVersion !== currentBuildVersion.
+ */
+app.delete('/api/cache/legacy', (_req: Request, res: Response) => {
+  const outcome = globalCacheManager.purgeLegacyEntries();
+  res.json(outcome);
 });
 
 /**
@@ -1093,6 +1197,8 @@ app.post('/api/search/lens-frame', async (req: Request, res: Response) => {
       safeSearchOff: bodySafeSearchOff,
       enableYandex: bodyEnableYandex,
       imgbbApiKey: bodyImgbbApiKey,
+      forceRefresh: bodyForceRefresh,
+      cropRegion: bodyCropRegion,
     }: {
       frameId: string;
       timestamp: number;
@@ -1104,6 +1210,8 @@ app.post('/api/search/lens-frame', async (req: Request, res: Response) => {
       safeSearchOff?: boolean;
       enableYandex?: boolean;
       imgbbApiKey?: string;
+      forceRefresh?: boolean;
+      cropRegion?: { cropX?: number; cropY?: number; cropW?: number; cropH?: number };
     } = req.body;
 
     if (!dataUrl) {
@@ -1262,6 +1370,8 @@ app.post('/api/search/lens-frame', async (req: Request, res: Response) => {
       publicBaseUrl,
       enableYandex,
       imgbbApiKey,
+      forceRefresh: Boolean(bodyForceRefresh),
+      cropRegion: bodyCropRegion,
     });
 
     const usedProviders = new Set(singleOutcome.providersUsed);
@@ -1284,7 +1394,7 @@ app.post('/api/search/lens-frame', async (req: Request, res: Response) => {
     const serpapiStatus: SerpApiStatusTelemetry = {
       configured: true,
       serperConfigured: Boolean(activeSerperKey),
-      called: singleOutcome.callsMade > 0,
+      called: singleOutcome.callsMade > 0 || Boolean(singleOutcome.cacheMeta?.cached),
       callsMade: singleOutcome.callsMade,
       providerMode,
       providerUsed,
@@ -1294,6 +1404,7 @@ app.post('/api/search/lens-frame', async (req: Request, res: Response) => {
       enableYandex,
       publicBaseUrlDetected: Boolean(publicBaseUrl),
       yandexHostProvider: singleOutcome.yandexHostProvider,
+      cacheMeta: singleOutcome.cacheMeta,
       ...(singleOutcome.yandexError
         ? { yandexError: sanitizeServerErrorMessage(singleOutcome.yandexError) }
         : {}),
@@ -1307,6 +1418,7 @@ app.post('/api/search/lens-frame', async (req: Request, res: Response) => {
         code: 'SERPAPI_SEARCH_ERROR',
         error: sanitizeServerErrorMessage(singleOutcome.errors[0]),
         serpapiStatus,
+        cacheMeta: singleOutcome.cacheMeta,
         matches: [],
       });
       return;
@@ -1319,6 +1431,7 @@ app.post('/api/search/lens-frame', async (req: Request, res: Response) => {
       imageId: singleOutcome.imageId || `serp_${frameId || Date.now()}`,
       matches: singleOutcome.allMatches,
       serpapiStatus,
+      cacheMeta: singleOutcome.cacheMeta,
     });
   } catch (err: unknown) {
     const rawMsg = err instanceof Error ? err.message : '';
@@ -1362,6 +1475,7 @@ app.post('/api/search/image-origin', async (req: Request, res: Response) => {
       imgbbApiKey: bodyImgbbApiKey,
       enableGemini = true,
       enableLens = true,
+      forceRefresh = false,
     }: {
       dataUrl?: string;
       filename?: string;
@@ -1377,6 +1491,7 @@ app.post('/api/search/image-origin', async (req: Request, res: Response) => {
       imgbbApiKey?: string;
       enableGemini?: boolean;
       enableLens?: boolean;
+      forceRefresh?: boolean;
     } = req.body || {};
 
     if (!dataUrl || typeof dataUrl !== 'string') {
@@ -1418,6 +1533,7 @@ app.post('/api/search/image-origin', async (req: Request, res: Response) => {
       publicBaseUrl,
       enableGemini: enableGemini !== false,
       enableLens: enableLens !== false,
+      forceRefresh: Boolean(forceRefresh),
       aiClient,
     });
 

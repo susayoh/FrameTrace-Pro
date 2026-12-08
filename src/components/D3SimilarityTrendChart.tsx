@@ -40,6 +40,8 @@ export const D3SimilarityTrendChart: React.FC<D3SimilarityTrendChartProps> = ({
   const [hoveredPoint, setHoveredPoint] = useState<AiSimilarityTimelinePoint | null>(null);
   const [showSimilarityLine, setShowSimilarityLine] = useState(true);
   const [showAuthenticityTrendLine, setShowAuthenticityTrendLine] = useState(true);
+  const onSeekToTimestampRef = useRef(onSeekToTimestamp);
+  onSeekToTimestampRef.current = onSeekToTimestamp;
 
   const sortedFrames = useMemo(
     () => [...frames].sort((a, b) => a.timestamp - b.timestamp),
@@ -287,14 +289,16 @@ export const D3SimilarityTrendChart: React.FC<D3SimilarityTrendChartProps> = ({
         .attr('stroke', '#141311')
         .attr('stroke-width', 1.8)
         .style('cursor', 'pointer')
-        .on('mouseenter', (_, d) => setHoveredPoint(d))
+        .on('mouseenter', (_, d) =>
+          setHoveredPoint((prev) => (prev?.frameId === d.frameId ? prev : d))
+        )
         .on('Click', (_, d) => {
-          setHoveredPoint(d);
-          if (onSeekToTimestamp) onSeekToTimestamp(d.timestamp);
+          setHoveredPoint((prev) => (prev?.frameId === d.frameId ? prev : d));
+          if (onSeekToTimestampRef.current) onSeekToTimestampRef.current(d.timestamp);
         })
         .on('click', (_, d) => {
-          setHoveredPoint(d);
-          if (onSeekToTimestamp) onSeekToTimestamp(d.timestamp);
+          setHoveredPoint((prev) => (prev?.frameId === d.frameId ? prev : d));
+          if (onSeekToTimestampRef.current) onSeekToTimestampRef.current(d.timestamp);
         });
     }
 
@@ -312,10 +316,12 @@ export const D3SimilarityTrendChart: React.FC<D3SimilarityTrendChartProps> = ({
         .attr('stroke', (d) => (d.isFlaggedAnomaly ? '#FFE4E6' : '#141311'))
         .attr('stroke-width', 1.6)
         .style('cursor', 'pointer')
-        .on('mouseenter', (_, d) => setHoveredPoint(d))
+        .on('mouseenter', (_, d) =>
+          setHoveredPoint((prev) => (prev?.frameId === d.frameId ? prev : d))
+        )
         .on('click', (_, d) => {
-          setHoveredPoint(d);
-          if (onSeekToTimestamp) onSeekToTimestamp(d.timestamp);
+          setHoveredPoint((prev) => (prev?.frameId === d.frameId ? prev : d));
+          if (onSeekToTimestampRef.current) onSeekToTimestampRef.current(d.timestamp);
         });
     }
 
@@ -355,7 +361,6 @@ export const D3SimilarityTrendChart: React.FC<D3SimilarityTrendChartProps> = ({
     showAuthenticityTrendLine,
     currentPlayerTime,
     confidenceThreshold,
-    onSeekToTimestamp,
   ]);
 
   const activePoint =
