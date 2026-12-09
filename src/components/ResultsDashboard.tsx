@@ -741,7 +741,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
       })
     : null;
 
-  const [activeResultsSubTab, setActiveResultsSubTab] = useState<'overview' | 'clues' | 'devtools'>('overview');
+  const [activeResultsSubTab, setActiveResultsSubTab] = useState<'overview' | 'clues' | 'devtools'>('clues');
 
   const getMatchClassification = (match: AggregatedLensMatch): MatchClassification => {
     if (match.matchClassification) return match.matchClassification;
@@ -1517,28 +1517,13 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
               3. Reverse Video Search Results &amp; Matched Sources
             </h2>
 
-            {/* Sleek 3-Tab Switcher: ✨ Overview & Matches (default) | 🔍 Clues & Charts | 🛡️ AI Check & DevTools */}
+            {/* Sleek 3-Tab Switcher: Clues & Charts (default) | Overview & Matches | AI Check & DevTools */}
             <div
               role="tablist"
               aria-label="Results panel sub-tabs"
               data-testid="results-dashboard-subtabs"
               className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[#141311] border border-[#312F2B]"
             >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeResultsSubTab === 'overview'}
-                data-testid="results-subtab-overview"
-                onClick={() => setActiveResultsSubTab('overview')}
-                className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                  activeResultsSubTab === 'overview'
-                    ? 'bg-[#D97757] text-[#141311] font-semibold shadow-sm'
-                    : 'text-[#A6A29A] hover:text-[#ECEAE4]'
-                }`}
-              >
-                ✨ Overview &amp; Matches ({unifiedDeduplicatedMatches.length})
-              </button>
-
               <button
                 type="button"
                 role="tab"
@@ -1551,7 +1536,22 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                     : 'text-[#A6A29A] hover:text-[#ECEAE4]'
                 }`}
               >
-                🔍 Clues &amp; Charts ({clickableClueChips.length})
+                Clues &amp; Charts ({clickableClueChips.length})
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeResultsSubTab === 'overview'}
+                data-testid="results-subtab-overview"
+                onClick={() => setActiveResultsSubTab('overview')}
+                className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  activeResultsSubTab === 'overview'
+                    ? 'bg-[#D97757] text-[#141311] font-semibold shadow-sm'
+                    : 'text-[#A6A29A] hover:text-[#ECEAE4]'
+                }`}
+              >
+                Overview &amp; Matches ({unifiedDeduplicatedMatches.length})
               </button>
 
               <button
@@ -1566,7 +1566,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                     : 'text-[#A6A29A] hover:text-[#ECEAE4]'
                 }`}
               >
-                🛡️ AI Check &amp; DevTools ({syntheticAnomalyScan.flaggedFramesCount} Flagged)
+                AI Check &amp; DevTools ({syntheticAnomalyScan.flaggedFramesCount} Flagged)
               </button>
             </div>
           </div>
@@ -1581,11 +1581,11 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                 title="Toggle the AI Detector to highlight frames that look AI-generated or edited"
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
                   isAnomalyFlaggingEnabled
-                    ? 'bg-rose-500 border-rose-400 text-[#141311] font-bold shadow-[0_0_16px_rgba(244,63,94,0.45)]'
-                    : 'bg-[#1A1917] hover:bg-[#2C2A26] border-rose-500/50 text-rose-300 hover:text-rose-200'
+                    ? 'bg-rose-500/20 border-rose-500/70 text-rose-200 font-semibold'
+                    : 'bg-[#141311] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
                 }`}
               >
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <ShieldCheck className="w-3.5 h-3.5 text-rose-400 shrink-0" />
                 <span>
                   {isAnomalyFlaggingEnabled
                     ? `AI Detector: ON (${syntheticAnomalyScan.flaggedFramesCount} Flagged)`
@@ -3708,7 +3708,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                 onClick={() => handleToggleAnomalyGalleryFilter()}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors cursor-pointer ${
                   isAnomalyGalleryFilterActive
-                    ? 'bg-rose-500 border-rose-300 text-[#141311] font-bold'
+                    ? 'bg-rose-500/20 border-rose-500/70 text-rose-200 font-semibold'
                     : 'bg-[#141311] hover:bg-[#2C2A26] border-[#312F2B] text-[#ECEAE4]'
                 }`}
               >
@@ -3728,11 +3728,11 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                 onClick={handleToggleAnomalyScan}
                 className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md border transition-colors cursor-pointer ${
                   isAnomalyFlaggingEnabled
-                    ? 'bg-rose-500 border-rose-400 text-[#141311] shadow-[0_0_14px_rgba(244,63,94,0.4)]'
-                    : 'bg-[#141311] hover:bg-[#2C2A26] border-rose-500/50 text-rose-200'
+                    ? 'bg-rose-500/20 border-rose-500/70 text-rose-200 font-semibold'
+                    : 'bg-[#141311] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
                 }`}
               >
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <ShieldCheck className="w-3.5 h-3.5 text-rose-400 shrink-0" />
                 <span>
                   {isAnomalyFlaggingEnabled
                     ? 'AI Badges on Keyframes: ON'

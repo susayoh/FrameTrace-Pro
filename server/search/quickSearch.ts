@@ -34,6 +34,9 @@ import {
   isExplicitNsfwResultOnSfwSearch,
   isGifImageUrl,
   isImageSpamResult,
+  isSolidOrBlurredPlaceholderThumbnail,
+  isUnfilteredVideoFalsePositive,
+  isWikimediaDomainOrVideoNoise,
   QaTelemetrySummary,
   runQaFusionPipeline,
 } from './qaEngine';
@@ -443,9 +446,28 @@ const SUGGESTIVE_OR_BLOCKED_IMAGE_MODIFIERS_RE =
  * This helper produces engine-safe companion queries (e.g. "short hair girl hot" ->
  * ["short hair woman attractive", "short hair girl"]) that return 200+ relevant photos.
  */
+const ILLUSTRATED_OR_ANIME_QUERY_RE =
+  /\b(?:anime|manga|art|artwork|drawing|illustration|hentai|cartoon|fanart|sketch|pixel|2d|vtuber|waifu|chibi|comic|webtoon|doujin|ecchi|hanime|animated|animation)\b/i;
+
+const REAL_PERSON_QUERY_RE =
+  /\b(?:actor|actress|celebrity|singer|musician|politician|athlete|player|president|ceo|director|author|journalist|person|people|man|woman|girl|boy|lady|guy|face|selfie|headshot|model|influencer|idol)\b/i;
+
 function buildBraveCompatibleCompanionQueries(rawQuery: string): string[] {
   const clean = rawQuery.trim().replace(/\s+/g, ' ');
   if (!clean) return [];
+
+  if (ILLUSTRATED_OR_ANIME_QUERY_RE.test(clean)) {
+    const stripped = clean
+      .replace(
+        /\b(?:hot|sexy|hottie|babe|nsfw|18\+|uncensored|nude|naked|erotic|sensual|busty|curvy|spicy|thicc)\b/gi,
+        ''
+      )
+      .replace(/\s+/g, ' ')
+      .trim();
+    return stripped && stripped.toLowerCase() !== clean.toLowerCase()
+      ? [clean, `${stripped} illustration`]
+      : [clean];
+  }
 
   const companions: string[] = [];
   const hasGirl = /\bgirls?\b/i.test(clean);
@@ -482,17 +504,6 @@ function buildBraveCompatibleCompanionQueries(rawQuery: string): string[] {
       companions.push(strippedGirl);
     }
   } else if (hasSuggestive) {
-    const softened = clean
-      .replace(
-        /\b(?:hot|sexy|hottie|babe|nsfw|18\+|uncensored|nude|naked|erotic|sensual|busty|curvy|spicy|thicc)\b/gi,
-        'attractive model'
-      )
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (softened && softened.toLowerCase() !== clean.toLowerCase()) {
-      companions.push(softened);
-    }
-
     const stripped = clean
       .replace(
         /\b(?:hot|sexy|hottie|babe|nsfw|18\+|uncensored|nude|naked|erotic|sensual|busty|curvy|spicy|thicc)\b/gi,
@@ -530,19 +541,25 @@ function buildImageQueryVariant(
 
   if (pageno <= 1) return safeCore;
 
-  const animeAngles = [
-    `${altCore} fanart`,
+  const isIllustratedOrAnime =
+    resolvedCategory === 'anime' || ILLUSTRATED_OR_ANIME_QUERY_RE.test(clean);
+  const isRealPerson = !isIllustratedOrAnime && REAL_PERSON_QUERY_RE.test(clean);
+
+  // NEVER append "portrait" or "photoshoot" when category === 'anime' OR when the query contains
+  // animation/illustration/art keywords (anime, manga, art, drawing, illustration, hentai, cartoon, fanart).
+  const illustratedAngles = [
     `${safeCore} illustration`,
-    `${altCore} character art`,
+    `${altCore} artwork`,
     `${safeCore} wallpaper`,
-    `${altCore} aesthetic`,
-    `${safeCore} official art`,
+    `${altCore} fanart`,
+    `${safeCore} character art`,
+    `${altCore} concept art`,
+    `${safeCore} digital art`,
     `${altCore} key visual`,
-    `${safeCore} anime portrait`,
-    `${altCore} hd artwork`,
+    `${safeCore} hd artwork`,
+    `${altCore} official art`,
     `${safeCore} sketch`,
-    `${altCore} studio art`,
-    `${safeCore} concept art`,
+    `${altCore} aesthetic`,
   ];
 
   const gamingAngles = [
@@ -558,34 +575,44 @@ function buildImageQueryVariant(
     `${safeCore} poster`,
   ];
 
-  const generalOrPortraitAngles = [
+  // Skip "portrait"/"photoshoot" in general unless the user is clearly searching a real person
+  const generalNonPersonAngles = [
+    `${safeCore} illustration`,
+    `${altCore} artwork`,
+    `${safeCore} wallpaper`,
+    `${altCore} aesthetic`,
+    `${safeCore} hd`,
+    `${altCore} gallery`,
+    `${safeCore} high resolution`,
+    `${altCore} visual`,
+    `${safeCore} concept art`,
+    `${altCore} digital art`,
+    `${safeCore} background`,
+    `${altCore} poster`,
+  ];
+
+  const realPersonAngles = [
     altCore !== safeCore ? altCore : `${safeCore} portrait`,
     `${safeCore} portrait`,
     `${altCore} aesthetic`,
     `${safeCore} photoshoot`,
-    `${altCore} model`,
-    `${safeCore} style`,
-    `${altCore} photography`,
-    `${safeCore} look`,
-    `${altCore} closeup`,
-    `${safeCore} fashion`,
-    `${altCore} studio`,
-    `${safeCore} editorial`,
-    `${altCore} beauty`,
+    `${altCore} style`,
+    `${safeCore} photography`,
+    `${altCore} look`,
+    `${safeCore} closeup`,
+    `${altCore} editorial`,
     `${safeCore} gallery`,
-    `${altCore} inspiration`,
-    `${safeCore} glamour`,
     `${altCore} candid`,
-    `${safeCore} street style`,
-    `${altCore} hd photos`,
+    `${safeCore} hd photos`,
   ];
 
-  const pool =
-    resolvedCategory === 'anime'
-      ? animeAngles
-      : resolvedCategory === 'gaming'
-      ? gamingAngles
-      : generalOrPortraitAngles;
+  const pool = isIllustratedOrAnime
+    ? illustratedAngles
+    : resolvedCategory === 'gaming'
+    ? gamingAngles
+    : isRealPerson
+    ? realPersonAngles
+    : generalNonPersonAngles;
 
   const angleIndex = (Math.max(2, pageno) - 2) % pool.length;
   return pool[angleIndex];
@@ -787,7 +814,24 @@ async function querySearxngCategory(opts: {
 
   let filtered = normalized;
   if (tab === 'videos') {
-    filtered = normalized.filter((item) => !isWikimediaAudioOrTextNoise(item));
+    filtered = normalized.filter((item) => {
+      if (isWikimediaAudioOrTextNoise(item)) return false;
+      if (isWikimediaDomainOrVideoNoise(item, item.url, item.displayDomain)) return false;
+      if (
+        safeSearch === 0 &&
+        isUnfilteredVideoFalsePositive(item, matchQuery, item.url, item.displayDomain)
+      ) {
+        return false;
+      }
+      if (
+        safeSearch === 0 &&
+        item.thumbnail &&
+        isSolidOrBlurredPlaceholderThumbnail(item.thumbnail)
+      ) {
+        return false;
+      }
+      return true;
+    });
   } else if (tab === 'images') {
     filtered = normalized
       .filter(

@@ -1620,6 +1620,22 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
     [globalSafeMode, resolvedSearxng, category]
   );
 
+  const prevGlobalSafeModeRef = useRef<boolean>(globalSafeMode);
+  useEffect(() => {
+    if (prevGlobalSafeModeRef.current === globalSafeMode) return;
+    prevGlobalSafeModeRef.current = globalSafeMode;
+    const activeQ = (currentQuery || inputValue).trim();
+    if (!hasSearched || !activeQ) return;
+    seenMediaKeysRef.current = new Map();
+    seenQueryKeyRef.current = '';
+    nextCursorRef.current = undefined;
+    consecutiveEmptyImagesRef.current = 0;
+    bufferedImagesRef.current = [];
+    setPageno(1);
+    setEndOfResultsReached(false);
+    void doSearch(activeQ, activeTab, 1);
+  }, [globalSafeMode, hasSearched, currentQuery, inputValue, activeTab, doSearch]);
+
   const handleLoadMoreImages = async () => {
     if (loading || loadingMore || endOfResultsReached || !currentQuery) return;
     setLoadingMore(true);

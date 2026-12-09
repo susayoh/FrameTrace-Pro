@@ -2079,9 +2079,9 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                 initial={false}
                 animate={{
                   scale: selectionAnim.scale,
-                  borderColor: isFlaggedByAnomalyToggle ? '#F43F5E' : selectionAnim.borderColor,
+                  borderColor: isFlaggedByAnomalyToggle ? 'rgba(244, 63, 94, 0.7)' : selectionAnim.borderColor,
                   boxShadow: isFlaggedByAnomalyToggle
-                    ? '0 0 18px rgba(244, 63, 94, 0.45)'
+                    ? '0 0 12px rgba(244, 63, 94, 0.22)'
                     : selectionAnim.boxShadow,
                   opacity: selectionAnim.opacity,
                 }}
@@ -2093,7 +2093,7 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                 }}
                 className={`group relative flex flex-col justify-between rounded-md border ${
                   isFlaggedByAnomalyToggle
-                    ? 'bg-[#241619] border-rose-500 ring-1 ring-rose-500/60'
+                    ? 'bg-[#1D1517] border-rose-500/70 ring-1 ring-rose-500/40'
                     : isHighlightedByScrubber
                       ? 'bg-[#25231F] border-[#D97757]'
                       : isPickedForCompare
@@ -2131,15 +2131,13 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                       animate={{
                         scale: anomalyBadgePulse.pulseKeyframes.scale,
                         opacity: anomalyBadgePulse.pulseKeyframes.opacity,
-                        boxShadow: anomalyBadgePulse.pulseKeyframes.boxShadow,
-                        borderColor: anomalyBadgePulse.pulseKeyframes.borderColor,
                       }}
                       transition={{
                         duration: anomalyBadgePulse.durationSeconds,
                         repeat: Number.POSITIVE_INFINITY,
                         ease: anomalyBadgePulse.ease,
                       }}
-                      className={`absolute inset-x-0 top-10 z-15 mx-2.5 px-2 py-1 rounded bg-rose-600/95 border border-rose-300/70 text-white text-[10px] font-mono font-bold flex items-center justify-between gap-1.5 shadow-[0_0_16px_rgba(244,63,94,0.85)] pointer-events-none ${anomalyBadgePulse.cssAnimationClass}`}
+                      className={`absolute inset-x-0 top-10 z-15 mx-2.5 px-2 py-1 rounded bg-[#141311]/90 border border-rose-500/70 text-rose-200 text-[10px] font-mono font-semibold flex items-center justify-between gap-1.5 backdrop-blur-xs pointer-events-none ${anomalyBadgePulse.cssAnimationClass}`}
                     >
                       <span className="inline-flex items-center gap-1 min-w-0 truncate">
                         <span
@@ -2147,16 +2145,16 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                           className="relative flex h-2 w-2 shrink-0"
                         >
                           <span
-                            className={`${anomalyBadgePulse.indicatorDotClass} absolute inline-flex h-full w-full rounded-full bg-amber-300 opacity-80`}
+                            className={`${anomalyBadgePulse.indicatorDotClass} absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75`}
                           />
-                          <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-200" />
+                          <span className="relative inline-flex rounded-full h-2 w-2 bg-rose-400" />
                         </span>
-                        <AlertTriangle className="w-3 h-3 shrink-0 text-amber-200 animate-pulse" />
+                        <ShieldCheck className="w-3 h-3 shrink-0 text-rose-400" />
                         <span className="truncate">
                           AI Anomaly · {anomalyAssessment.anomalyCategory}
                         </span>
                       </span>
-                      <span className="px-1.5 py-0.2 rounded bg-black/45 text-rose-100 text-[9px] shrink-0 whitespace-nowrap">
+                      <span className="px-1.5 py-0.2 rounded bg-rose-500/20 border border-rose-500/50 text-rose-200 text-[9px] shrink-0 whitespace-nowrap">
                         {anomalyAssessment.combinedAnomalyRiskScore}% Risk
                       </span>
                     </motion.div>
@@ -2410,9 +2408,9 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
                           data-ai-anomaly-badge="true"
                           data-anomaly-pulse="active"
                           title={`AI Anomaly (${anomalyAssessment.combinedAnomalyRiskScore}% risk)`}
-                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-600/95 border border-rose-300/80 text-white text-[10px] font-mono font-bold whitespace-nowrap shrink-0 ${anomalyBadgePulse.cssAnimationClass}`}
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#141311]/90 border border-rose-500/70 text-rose-200 text-[10px] font-mono font-semibold whitespace-nowrap shrink-0 backdrop-blur-xs ${anomalyBadgePulse.cssAnimationClass}`}
                         >
-                          <AlertTriangle className="w-2.5 h-2.5 text-amber-200 shrink-0 animate-pulse" />
+                          <ShieldCheck className="w-2.5 h-2.5 text-rose-400 shrink-0" />
                           <span>AI Anomaly</span>
                         </span>
                       )}

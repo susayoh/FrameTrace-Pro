@@ -377,6 +377,29 @@ function attachSecondaryWindowGuards(win) {
   });
 }
 
+function attachWebviewGuards(webviewContents) {
+  if (!webviewContents || webviewContents.__frametraceWebviewGuarded) return;
+  webviewContents.__frametraceWebviewGuarded = true;
+
+  webviewContents.setWindowOpenHandler((details) => {
+    if (isSafeHttpUrl(details.url)) {
+      try {
+        void webviewContents.loadURL(details.url);
+      } catch {
+        void shell.openExternal(details.url);
+      }
+    }
+    return { action: 'deny' };
+  });
+
+  webviewContents.on('will-navigate', (event, targetUrl) => {
+    if (targetUrl.startsWith('about:blank')) return;
+    if (!isSafeHttpUrl(targetUrl)) {
+      event.preventDefault();
+    }
+  });
+}
+
 function createMainWindow(initialUrl = SPLASH_DATA_URL) {
   mainWindow = new BrowserWindow({
     width: 1440,
@@ -393,10 +416,21 @@ function createMainWindow(initialUrl = SPLASH_DATA_URL) {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      webviewTag: true,
     },
   });
 
   attachSecondaryWindowGuards(mainWindow);
+
+  mainWindow.webContents.on('will-attach-webview', (_event, webPreferences) => {
+    delete webPreferences.preload;
+    webPreferences.nodeIntegration = false;
+    webPreferences.contextIsolation = true;
+  });
+
+  mainWindow.webContents.on('did-attach-webview', (_event, webviewContents) => {
+    attachWebviewGuards(webviewContents);
+  });
 
   mainWindow.webContents.on('did-create-window', (childWindow) => {
     attachSecondaryWindowGuards(childWindow);

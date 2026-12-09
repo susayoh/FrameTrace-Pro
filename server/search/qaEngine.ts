@@ -647,6 +647,133 @@ export function isGifImageUrl(rawUrl?: string | null): boolean {
  * - Enforces `calculateKeywordMatch(query, item.title) >= 0.35` (35% overlap rule) strictly on image titles
  *   to kill random off-topic Pinterest / Stock photo spam.
  */
+const WIKI_VIDEO_DOMAIN_RE =
+  /(?:^|[/.])(?:wikimedia|wikipedia|wikidata)\.org(?:$|[/?#:])/i;
+
+const WIKI_AUDIO_TRANSCRIPT_NOISE_RE =
+  /\b(?:al\s+franken|common\s+buzzard|spoken\s+wikipedia|wikimedia\s+commons|wikipedia\s+audio|pronunciation\s+of|audio\s+file|ogg\s+vorbis)\b|\.(?:ogg|oga|opus|wav|flac|mp3|mid|midi)(?:$|[?#])/i;
+
+const SOLID_OR_BLURRED_THUMB_PLACEHOLDER_RE =
+  /(?:placeholder|no[-_]?image|no[-_]?thumb|default[-_]?thumb|thumb[-_]?default|blank\.(?:gif|png|jpe?g|webp)|spacer\.gif|1x1|solid[-_]?color|blur(?:red|ry)?|low[-_]?res|avatar[-_]?default|banned|empty[-_]?thumb|missing[-_]?thumb|pixel\.(?:gif|png)|\/image_proxy\b)/i;
+
+const TINY_THUMB_DIMENSION_RE =
+  /(?:[?&](?:w|width|h|height)=(?:[1-9]\d?|1[0-5]\d)\b|\/(?:[1-9]\d?|1[0-5]\d)x(?:[1-9]\d?|1[0-5]\d)(?:[/.?_-]|$))/i;
+
+const MAINSTREAM_BAND_NEWS_RANT_NOISE_RE =
+  /\b(?:official\s+music\s+video|music\s+video\s+hd|live\s+at\s+the|live\s+concert|tour\s+diary|band\s+interview|rock\s+band|indie\s+band|punk\s+band|metal\s+band|guitar\s+cover|drum\s+cover|bass\s+cover|album\s+teaser|new\s+single|record\s+label|breaking\s+news|news\s+report|evening\s+news|press\s+conference|city\s+council|senate\s+hearing|political\s+rant|my\s+rant|news\s+anchor|sermon|church\s+service|sunday\s+worship|corporate\s+webinar|keynote\s+speech|tedx?\s+talk|real\s+estate\s+tour|wedding\s+videography|al\s+franken|common\s+buzzard)\b/i;
+
+const VIDEO_OR_ANIMATION_RELEVANCE_TERMS_RE =
+  /\b(?:video|clip|animation|animated|anime|hentai|cartoon|3d|2d|sfm|blender|mmv|amv|pmv|uncensored|nsfw|18\+|xxx|adult|erotic|episode|ep|ova|scene|short|loop|gameplay|walkthrough|cutscene|trailer|pv|mv|edit|compilation|cosplay|live2d|vtuber|motion)\b/i;
+
+/**
+ * Checks whether a thumbnail URL is missing, solid-color, blurred placeholder,
+ * or fails basic resolution/variance checks.
+ */
+export function isSolidOrBlurredPlaceholderThumbnail(thumbUrl?: string): boolean {
+  if (!thumbUrl || typeof thumbUrl !== 'string') return true;
+  const trimmed = thumbUrl.trim();
+  if (!trimmed) return true;
+
+  if (/^data:image\//i.test(trimmed)) {
+    // Tiny base64 payloads (< 1.5 KB) are 1x1 pixels or solid-color/blurred placeholders
+    return trimmed.length < 1500;
+  }
+
+  if (!/^https?:\/\//i.test(trimmed)) return true;
+  if (SOLID_OR_BLURRED_THUMB_PLACEHOLDER_RE.test(trimmed)) return true;
+  if (TINY_THUMB_DIMENSION_RE.test(trimmed)) return true;
+
+  return false;
+}
+
+/**
+ * Strictly filters wikimedia.org, wikipedia.org, and wikidata.org out of Video search,
+ * stopping Wikimedia audio transcripts (e.g. Al Franken, Common buzzard) from appearing in videos.
+ */
+export function isWikimediaDomainOrVideoNoise(
+  item: QaFusionItemInput,
+  resolvedUrl?: string,
+  resolvedDomain?: string
+): boolean {
+  const urlStr = String(resolvedUrl || item.url || item.link || '').trim();
+  const domainStr = String(resolvedDomain || item.displayDomain || item.domain || '').trim();
+  const thumbStr = String(item.thumbnail || item.imgSrc || item.imageUrl || '').trim();
+  const titleAndSnippet = `${item.title || ''} ${item.snippet || ''} ${item.content || ''}`;
+
+  if (
+    WIKI_VIDEO_DOMAIN_RE.test(urlStr) ||
+    WIKI_VIDEO_DOMAIN_RE.test(domainStr) ||
+    WIKI_VIDEO_DOMAIN_RE.test(thumbStr)
+  ) {
+    return true;
+  }
+
+  if (WIKI_AUDIO_TRANSCRIPT_NOISE_RE.test(urlStr) || WIKI_AUDIO_TRANSCRIPT_NOISE_RE.test(titleAndSnippet)) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * When tab === 'videos' and safeSearchOff === true:
+ * 1. Filters out obvious mainstream band/news/rant false positives (especially vimeo.com results
+ *    whose title/snippet lacks query/video/animation terms or contains unrelated rock-band/news/rant noise).
+ * 2. Drops solid-color/blurred placeholder thumbnails that fail basic variance/resolution checks.
+ */
+export function isUnfilteredVideoFalsePositive(
+  item: QaFusionItemInput,
+  query: string,
+  resolvedUrl?: string,
+  resolvedDomain?: string
+): boolean {
+  const urlStr = String(resolvedUrl || item.url || item.link || '').trim().toLowerCase();
+  const domainStr = String(resolvedDomain || item.displayDomain || item.domain || '').trim().toLowerCase();
+  const titleStr = String(item.title || '').trim();
+  const snippetStr = String(item.snippet || item.content || '').trim();
+  const haystack = `${titleStr} ${snippetStr}`;
+  const cleanQuery = String(query || '').trim();
+
+  // Check thumbnail variance/resolution validity (drop solid-color/blurred placeholder thumbnails)
+  const candidateThumb = String(
+    item.thumbnail || item.imgSrc || item.imageUrl || item.previewImageUrl || ''
+  ).trim();
+  if (candidateThumb && isSolidOrBlurredPlaceholderThumbnail(candidateThumb)) {
+    return true;
+  }
+
+  const isVimeo =
+    domainStr === 'vimeo.com' ||
+    domainStr.endsWith('.vimeo.com') ||
+    urlStr.includes('vimeo.com/');
+
+  // Check for obvious mainstream band/news/rant noise when the user didn't search for those terms
+  if (
+    MAINSTREAM_BAND_NEWS_RANT_NOISE_RE.test(haystack) &&
+    !MAINSTREAM_BAND_NEWS_RANT_NOISE_RE.test(cleanQuery)
+  ) {
+    return true;
+  }
+
+  if (isVimeo) {
+    // Drop Vimeo items with missing/placeholder thumbnails in unfiltered video mode
+    if (!candidateThumb || isSolidOrBlurredPlaceholderThumbnail(candidateThumb)) {
+      return true;
+    }
+
+    const queryOverlap = calculateKeywordMatch(cleanQuery, haystack);
+    const titleOverlap = calculateKeywordMatch(cleanQuery, titleStr);
+    const hasVideoOrAnimationTerm = VIDEO_OR_ANIMATION_RELEVANCE_TERMS_RE.test(haystack);
+
+    // If a Vimeo result has weak query overlap or lacks video/animation terms matching the query intent, drop it
+    if (titleOverlap < 0.35 && (queryOverlap < 0.5 || !hasVideoOrAnimationTerm)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 export function isImageSpamResult(item: QaFusionItemInput, query: string): boolean {
   const cleanImgSrc = String(item.imgSrc || '').trim();
   const cleanThumb = String(item.thumbnail || '').trim();
@@ -781,6 +908,20 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
       item.displayDomain,
       item.domain
     );
+
+    if (isVideoMode && isWikimediaDomainOrVideoNoise(item, unwrappedUrl, cleanDomain)) {
+      blockedCount++;
+      continue;
+    }
+
+    if (
+      isVideoMode &&
+      allowUnfiltered &&
+      isUnfilteredVideoFalsePositive(item, cleanQuery, unwrappedUrl, cleanDomain)
+    ) {
+      blockedCount++;
+      continue;
+    }
 
     // Strictly enforce Global Safe Mode: when safeSearchOff !== true,
     // filter out explicit adult domains and NSFW/XXX keywords regardless of query phrasing.
