@@ -36,10 +36,15 @@ import {
   isImageSpamResult,
   isSolidOrBlurredPlaceholderThumbnail,
   isUnfilteredVideoFalsePositive,
+  isVimeoOrDailymotionResult,
   isWikimediaDomainOrVideoNoise,
   QaTelemetrySummary,
   runQaFusionPipeline,
 } from './qaEngine';
+import {
+  enrichMissingThumbnails,
+  isTinyOrBlurryLowResThumbnail,
+} from './resultEnricher';
 import {
   fetchDirectDuckDuckGoWeb,
   fetchDirectRedditSearch,
@@ -814,24 +819,43 @@ async function querySearxngCategory(opts: {
 
   let filtered = normalized;
   if (tab === 'videos') {
-    filtered = normalized.filter((item) => {
-      if (isWikimediaAudioOrTextNoise(item)) return false;
-      if (isWikimediaDomainOrVideoNoise(item, item.url, item.displayDomain)) return false;
-      if (
-        safeSearch === 0 &&
-        isUnfilteredVideoFalsePositive(item, matchQuery, item.url, item.displayDomain)
-      ) {
-        return false;
-      }
-      if (
-        safeSearch === 0 &&
-        item.thumbnail &&
-        isSolidOrBlurredPlaceholderThumbnail(item.thumbnail)
-      ) {
-        return false;
-      }
-      return true;
-    });
+    filtered = normalized
+      .filter((item) => {
+        if (isWikimediaAudioOrTextNoise(item)) return false;
+        if (isWikimediaDomainOrVideoNoise(item, item.url, item.displayDomain)) return false;
+        const isVimeoOrDm = isVimeoOrDailymotionResult(item.url, item.displayDomain);
+        const titleMatch = calculateKeywordMatch(matchQuery, item.title);
+        if (titleMatch < (isVimeoOrDm ? 0.5 : 0.35)) {
+          return false;
+        }
+        if (
+          safeSearch === 0 &&
+          isUnfilteredVideoFalsePositive(item, matchQuery, item.url, item.displayDomain)
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .map((item) => {
+        // Detect tiny/blurred placeholder thumbnails (<12KB base64 data:image/, tiny <200px encrypted-tbn, blurred proxy)
+        // and treat them as missing so enrichMissingThumbnails upgrades them to crisp og:image / twitter:image covers
+        const thumbIsTinyOrBlurred =
+          !item.thumbnail ||
+          isSolidOrBlurredPlaceholderThumbnail(item.thumbnail) ||
+          isTinyOrBlurryLowResThumbnail(item.thumbnail);
+        const imgSrcIsTinyOrBlurred =
+          !item.imgSrc ||
+          isSolidOrBlurredPlaceholderThumbnail(item.imgSrc) ||
+          isTinyOrBlurryLowResThumbnail(item.imgSrc);
+        if (!thumbIsTinyOrBlurred && !imgSrcIsTinyOrBlurred) {
+          return item;
+        }
+        return {
+          ...item,
+          thumbnail: thumbIsTinyOrBlurred ? undefined : item.thumbnail,
+          imgSrc: imgSrcIsTinyOrBlurred ? undefined : item.imgSrc,
+        };
+      });
   } else if (tab === 'images') {
     filtered = normalized
       .filter(
@@ -1177,8 +1201,73 @@ export async function runQuickSearch(
       customBoostDomains: opts.customBoostDomains,
     });
 
+    let finalResults = qaOutcome.items;
+
+    if (tab === 'videos' && finalResults.length > 0) {
+      // Strictly cap vimeo.com + dailymotion.com to at most 2 results total per page
+      // (and drop off-topic Vimeo/Dailymotion clips when safeSearchOff === true if better video-index results exist)
+      const queryAsksForVimeoOrDm = /\b(?:vimeo|dailymotion|dai\.ly)\b/i.test(query);
+      const nonVimeoDmCount = finalResults.filter(
+        (r) => !isVimeoOrDailymotionResult(r.url, r.displayDomain)
+      ).length;
+      let vimeoDmPageCount = 0;
+
+      const cappedVideoResults = finalResults
+        .filter((item) => {
+          if (isWikimediaDomainOrVideoNoise(item, item.url, item.displayDomain)) {
+            return false;
+          }
+          const isVimeoOrDm = isVimeoOrDailymotionResult(item.url, item.displayDomain);
+          if (!isVimeoOrDm || queryAsksForVimeoOrDm) {
+            return true;
+          }
+          if (effectiveSafeSearchOff && nonVimeoDmCount >= 2) {
+            const titleOverlap = calculateKeywordMatch(query, item.title);
+            if (titleOverlap < 0.75) {
+              return false;
+            }
+          }
+          if (vimeoDmPageCount >= 2) {
+            return false;
+          }
+          vimeoDmPageCount++;
+          return true;
+        })
+        .map((item) => {
+          // Treat tiny/blurred placeholder thumbnails (<12KB base64, <200px encrypted-tbn, blurred proxy) as missing
+          const isBlurryThumb =
+            !item.thumbnail ||
+            isSolidOrBlurredPlaceholderThumbnail(item.thumbnail) ||
+            isTinyOrBlurryLowResThumbnail(item.thumbnail);
+          const isBlurryImgSrc =
+            !item.imgSrc ||
+            isSolidOrBlurredPlaceholderThumbnail(item.imgSrc) ||
+            isTinyOrBlurryLowResThumbnail(item.imgSrc);
+          return {
+            ...item,
+            thumbnail: isBlurryThumb ? undefined : item.thumbnail,
+            imgSrc: isBlurryImgSrc ? undefined : item.imgSrc,
+          };
+        });
+
+      // Upgrade up to top 24 video results missing a crisp thumbnail to og:image / twitter:image covers
+      const topSlice = cappedVideoResults.slice(0, 24);
+      const restSlice = cappedVideoResults.slice(24);
+      const enrichedTop = await enrichMissingThumbnails(topSlice, 24, { timeoutMs: 2500 });
+      finalResults = [...enrichedTop, ...restSlice].map((item) => {
+        if (
+          item.thumbnail &&
+          (isSolidOrBlurredPlaceholderThumbnail(item.thumbnail) ||
+            isTinyOrBlurryLowResThumbnail(item.thumbnail))
+        ) {
+          return { ...item, thumbnail: undefined };
+        }
+        return item;
+      });
+    }
+
     return {
-      results: qaOutcome.items,
+      results: finalResults,
       query,
       tab,
       pageno,

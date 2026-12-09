@@ -1197,14 +1197,30 @@ function ImageGridTile({
 function VideoResultCard({
   result,
   onPreview,
+  onOpenInAppWebview,
   onBlockDomain,
 }: {
   result: QuickResult;
   onPreview: (result: QuickResult) => void;
+  onOpenInAppWebview?: (result: QuickResult) => void;
   onBlockDomain?: (domain: string) => void;
 }) {
   const previewTarget = resolveVideoPreviewTarget(result.url);
-  const canPreview = previewTarget.kind !== 'unsupported';
+  const isNativeVideoPreviewable = previewTarget.kind !== 'unsupported';
+  const isElectronDesktop = Boolean(
+    typeof window !== 'undefined' &&
+      (window as Window & { frametraceDesktop?: { isDesktop?: boolean } }).frametraceDesktop
+        ?.isDesktop
+  );
+  const canPreview = isNativeVideoPreviewable || (isElectronDesktop && Boolean(onOpenInAppWebview));
+  const handlePreviewClick = () => {
+    if (isNativeVideoPreviewable) {
+      onPreview(result);
+    } else if (isElectronDesktop && onOpenInAppWebview) {
+      onOpenInAppWebview(result);
+    }
+  };
+
   const [thumbFailed, setThumbFailed] = useState(false);
   const hasThumb = Boolean(result.thumbnail) && !thumbFailed;
   const isConsensusVerified = Boolean(
@@ -1231,11 +1247,11 @@ function VideoResultCard({
 
   return (
     <div className="flex gap-3 py-3 border-b border-[#1E1D1A]">
-      {/* Thumbnail with duration badge — omitted cleanly when no thumbnail is available */}
-      {hasThumb && (
+      {/* Thumbnail with duration badge — swaps cleanly to compact dark site/favicon card when missing or naturalWidth < 180 */}
+      {hasThumb ? (
         <div
           className={`group/vthumb relative shrink-0 w-32 h-20 rounded-md overflow-hidden bg-[#1A1917] border border-[#312F2B] ${canPreview ? 'cursor-pointer hover:border-[#C8A44A]/60 hover:ring-1 hover:ring-[#C8A44A]/30 transition-all' : ''}`}
-          onClick={canPreview ? () => onPreview(result) : undefined}
+          onClick={canPreview ? handlePreviewClick : undefined}
           title={canPreview ? 'Preview in-app' : undefined}
         >
           <img
@@ -1247,6 +1263,12 @@ function VideoResultCard({
                 ? 'blur-xl scale-110 brightness-75 group-hover/vthumb:blur-none group-hover/vthumb:brightness-100'
                 : ''
             }`}
+            onLoad={(e) => {
+              const el = e.currentTarget;
+              if (el.naturalWidth > 0 && el.naturalWidth < 180) {
+                setThumbFailed(true);
+              }
+            }}
             onError={() => setThumbFailed(true)}
           />
           {shouldBlurVideoThumb && (
@@ -1254,6 +1276,36 @@ function VideoResultCard({
               🛡️ Blurred
             </span>
           )}
+          {result.duration && (
+            <span className="absolute bottom-1 right-1 px-1 py-0.5 text-[10px] font-mono font-bold bg-black/80 text-white rounded">
+              {result.duration}
+            </span>
+          )}
+        </div>
+      ) : (
+        <div
+          className={`relative shrink-0 w-32 h-20 rounded-md overflow-hidden bg-[#151412] border border-[#2C2A26] flex flex-col items-center justify-center gap-1 px-2 text-center ${
+            canPreview
+              ? 'cursor-pointer hover:border-[#C8A44A]/60 hover:ring-1 hover:ring-[#C8A44A]/30 transition-all'
+              : ''
+          }`}
+          onClick={canPreview ? handlePreviewClick : undefined}
+          title={canPreview ? 'Preview in-app' : undefined}
+        >
+          <img
+            src={getFaviconUrl(result.displayDomain)}
+            alt=""
+            width={18}
+            height={18}
+            referrerPolicy="no-referrer"
+            className="w-4 h-4 rounded-sm shrink-0 opacity-90"
+            onError={(e) => {
+              (e.currentTarget as HTMLImageElement).style.display = 'none';
+            }}
+          />
+          <span className="text-[10px] font-mono text-[#A6A29A] truncate max-w-full">
+            {result.displayDomain}
+          </span>
           {result.duration && (
             <span className="absolute bottom-1 right-1 px-1 py-0.5 text-[10px] font-mono font-bold bg-black/80 text-white rounded">
               {result.duration}
@@ -1294,10 +1346,10 @@ function VideoResultCard({
           </div>
         )}
 
-        {/* Title — click opens in-app modal if embeddable, else named browser window */}
+        {/* Title — click opens in-app modal if embeddable or running in Electron desktop, else named browser window */}
         {canPreview ? (
           <button
-            onClick={() => onPreview(result)}
+            onClick={handlePreviewClick}
             className="text-sm font-semibold text-[#C8A44A] hover:text-[#E5C97A] hover:underline underline-offset-2 transition-colors line-clamp-2 text-left"
           >
             {result.title}
@@ -1337,10 +1389,10 @@ function VideoResultCard({
             <ExternalLink className="w-3 h-3" />
             Watch ↗
           </a>
-          {/* Preview button as secondary CTA when in-app playback is available */}
+          {/* Preview button as secondary CTA when in-app playback or Electron Live Website <webview> is available */}
           {canPreview && (
             <button
-              onClick={() => onPreview(result)}
+              onClick={handlePreviewClick}
               className="inline-flex items-center gap-1 text-[11px] font-mono text-[#D97757] hover:text-[#F09070] transition-colors"
             >
               <Eye className="w-3 h-3" />
@@ -2165,6 +2217,17 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
       key={`${result.url}-${idx}`}
       result={result}
       onPreview={openVideoPreview}
+      onOpenInAppWebview={(targetResult) => {
+        if (results && results.length > 0) {
+          const foundIdx = results.findIndex((r) => r.url === targetResult.url);
+          setReaderItems(results);
+          setReaderIndex(foundIdx >= 0 ? foundIdx : idx);
+        } else {
+          setReaderItems([targetResult]);
+          setReaderIndex(0);
+        }
+        setReaderOpen(true);
+      }}
       onBlockDomain={handleBlockDomain}
     />
   );

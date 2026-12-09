@@ -554,9 +554,10 @@ function hasVerifiedNonPlaceholderHdThumbnail(item: QaFusionItemInput): boolean 
   ).trim();
   if (!candidate) return false;
   if (PLACEHOLDER_THUMB_RE.test(candidate)) return false;
-  if (candidate.startsWith('data:image/') && candidate.length < 1600) return false;
-  if (!/^https?:\/\//i.test(candidate) && !candidate.startsWith('/')) return false;
-  if (/\/image_proxy\b/i.test(candidate)) return false;
+  if (isSolidOrBlurredPlaceholderThumbnail(candidate)) return false;
+  if (!/^https?:\/\//i.test(candidate) && !candidate.startsWith('/') && !candidate.startsWith('data:image/')) {
+    return false;
+  }
   return true;
 }
 
@@ -653,11 +654,14 @@ const WIKI_VIDEO_DOMAIN_RE =
 const WIKI_AUDIO_TRANSCRIPT_NOISE_RE =
   /\b(?:al\s+franken|common\s+buzzard|spoken\s+wikipedia|wikimedia\s+commons|wikipedia\s+audio|pronunciation\s+of|audio\s+file|ogg\s+vorbis)\b|\.(?:ogg|oga|opus|wav|flac|mp3|mid|midi)(?:$|[?#])/i;
 
+const VIMEO_OR_DAILYMOTION_DOMAIN_RE =
+  /(?:^|[/.])(?:vimeo\.com|dailymotion\.com|dai\.ly)(?:$|[/?#:])/i;
+
 const SOLID_OR_BLURRED_THUMB_PLACEHOLDER_RE =
-  /(?:placeholder|no[-_]?image|no[-_]?thumb|default[-_]?thumb|thumb[-_]?default|blank\.(?:gif|png|jpe?g|webp)|spacer\.gif|1x1|solid[-_]?color|blur(?:red|ry)?|low[-_]?res|avatar[-_]?default|banned|empty[-_]?thumb|missing[-_]?thumb|pixel\.(?:gif|png)|\/image_proxy\b)/i;
+  /(?:placeholder|no[-_]?image|no[-_]?thumb|default[-_]?thumb|thumb[-_]?default|blank\.(?:gif|png|jpe?g|webp)|spacer\.gif|1x1|solid[-_]?color|blur(?:red|ry)?|low[-_]?res|avatar[-_]?default|banned|empty[-_]?thumb|missing[-_]?thumb|pixel\.(?:gif|png)|\/image_proxy\b|image_proxy\?|encrypted-tbn|gstatic\.com\/images\?q=tbn:|googleusercontent\.com\/proxy\/)/i;
 
 const TINY_THUMB_DIMENSION_RE =
-  /(?:[?&](?:w|width|h|height)=(?:[1-9]\d?|1[0-5]\d)\b|\/(?:[1-9]\d?|1[0-5]\d)x(?:[1-9]\d?|1[0-5]\d)(?:[/.?_-]|$))/i;
+  /(?:[?&](?:w|width|h|height|s|sz|size)=(?:[1-9]\d?|1\d\d)\b|\/(?:[1-9]\d?|1\d\d)x(?:[1-9]\d?|1\d\d)(?:[/.?_-]|$)|\/(?:\d{2}|1\d\d)px-[^/]+$)/i;
 
 const MAINSTREAM_BAND_NEWS_RANT_NOISE_RE =
   /\b(?:official\s+music\s+video|music\s+video\s+hd|live\s+at\s+the|live\s+concert|tour\s+diary|band\s+interview|rock\s+band|indie\s+band|punk\s+band|metal\s+band|guitar\s+cover|drum\s+cover|bass\s+cover|album\s+teaser|new\s+single|record\s+label|breaking\s+news|news\s+report|evening\s+news|press\s+conference|city\s+council|senate\s+hearing|political\s+rant|my\s+rant|news\s+anchor|sermon|church\s+service|sunday\s+worship|corporate\s+webinar|keynote\s+speech|tedx?\s+talk|real\s+estate\s+tour|wedding\s+videography|al\s+franken|common\s+buzzard)\b/i;
@@ -665,9 +669,26 @@ const MAINSTREAM_BAND_NEWS_RANT_NOISE_RE =
 const VIDEO_OR_ANIMATION_RELEVANCE_TERMS_RE =
   /\b(?:video|clip|animation|animated|anime|hentai|cartoon|3d|2d|sfm|blender|mmv|amv|pmv|uncensored|nsfw|18\+|xxx|adult|erotic|episode|ep|ova|scene|short|loop|gameplay|walkthrough|cutscene|trailer|pv|mv|edit|compilation|cosplay|live2d|vtuber|motion)\b/i;
 
+export function isVimeoOrDailymotionResult(
+  urlOrDomain?: string,
+  displayDomain?: string
+): boolean {
+  const u = String(urlOrDomain || '').trim().toLowerCase();
+  const d = String(displayDomain || '').trim().toLowerCase();
+  return (
+    VIMEO_OR_DAILYMOTION_DOMAIN_RE.test(u) ||
+    VIMEO_OR_DAILYMOTION_DOMAIN_RE.test(d) ||
+    d === 'vimeo.com' ||
+    d.endsWith('.vimeo.com') ||
+    d === 'dailymotion.com' ||
+    d.endsWith('.dailymotion.com') ||
+    d === 'dai.ly'
+  );
+}
+
 /**
  * Checks whether a thumbnail URL is missing, solid-color, blurred placeholder,
- * or fails basic resolution/variance checks.
+ * base64 data:image/ under 12 KB, tiny < 200px encrypted-tbn, or blurred proxy preview.
  */
 export function isSolidOrBlurredPlaceholderThumbnail(thumbUrl?: string): boolean {
   if (!thumbUrl || typeof thumbUrl !== 'string') return true;
@@ -675,8 +696,13 @@ export function isSolidOrBlurredPlaceholderThumbnail(thumbUrl?: string): boolean
   if (!trimmed) return true;
 
   if (/^data:image\//i.test(trimmed)) {
-    // Tiny base64 payloads (< 1.5 KB) are 1x1 pixels or solid-color/blurred placeholders
-    return trimmed.length < 1500;
+    const commaIdx = trimmed.indexOf(',');
+    if (commaIdx === -1) return true;
+    const base64Payload = trimmed.slice(commaIdx + 1).replace(/\s+/g, '');
+    const padding = base64Payload.endsWith('==') ? 2 : base64Payload.endsWith('=') ? 1 : 0;
+    const estimatedBytes = Math.max(0, Math.floor((base64Payload.length * 3) / 4) - padding);
+    // Base64 data:image/ strings under 12 KB are tiny blurred SERP micro-thumbnails
+    return estimatedBytes < 12 * 1024;
   }
 
   if (!/^https?:\/\//i.test(trimmed)) return true;
@@ -717,9 +743,8 @@ export function isWikimediaDomainOrVideoNoise(
 
 /**
  * When tab === 'videos' and safeSearchOff === true:
- * 1. Filters out obvious mainstream band/news/rant false positives (especially vimeo.com results
- *    whose title/snippet lacks query/video/animation terms or contains unrelated rock-band/news/rant noise).
- * 2. Drops solid-color/blurred placeholder thumbnails that fail basic variance/resolution checks.
+ * Filters out obvious mainstream band/news/rant false positives and off-topic
+ * Vimeo / Dailymotion clips (or Vimeo/Dailymotion clips with solid-color/blurred placeholder thumbnails).
  */
 export function isUnfilteredVideoFalsePositive(
   item: QaFusionItemInput,
@@ -734,18 +759,9 @@ export function isUnfilteredVideoFalsePositive(
   const haystack = `${titleStr} ${snippetStr}`;
   const cleanQuery = String(query || '').trim();
 
-  // Check thumbnail variance/resolution validity (drop solid-color/blurred placeholder thumbnails)
   const candidateThumb = String(
     item.thumbnail || item.imgSrc || item.imageUrl || item.previewImageUrl || ''
   ).trim();
-  if (candidateThumb && isSolidOrBlurredPlaceholderThumbnail(candidateThumb)) {
-    return true;
-  }
-
-  const isVimeo =
-    domainStr === 'vimeo.com' ||
-    domainStr.endsWith('.vimeo.com') ||
-    urlStr.includes('vimeo.com/');
 
   // Check for obvious mainstream band/news/rant noise when the user didn't search for those terms
   if (
@@ -755,8 +771,8 @@ export function isUnfilteredVideoFalsePositive(
     return true;
   }
 
-  if (isVimeo) {
-    // Drop Vimeo items with missing/placeholder thumbnails in unfiltered video mode
+  if (isVimeoOrDailymotionResult(urlStr, domainStr)) {
+    // Drop Vimeo/Dailymotion items with missing/placeholder/blurred thumbnails in unfiltered video mode
     if (!candidateThumb || isSolidOrBlurredPlaceholderThumbnail(candidateThumb)) {
       return true;
     }
@@ -765,8 +781,8 @@ export function isUnfilteredVideoFalsePositive(
     const titleOverlap = calculateKeywordMatch(cleanQuery, titleStr);
     const hasVideoOrAnimationTerm = VIDEO_OR_ANIMATION_RELEVANCE_TERMS_RE.test(haystack);
 
-    // If a Vimeo result has weak query overlap or lacks video/animation terms matching the query intent, drop it
-    if (titleOverlap < 0.35 && (queryOverlap < 0.5 || !hasVideoOrAnimationTerm)) {
+    // Require strong title overlap and query/video/animation relevance for Vimeo/Dailymotion in unfiltered mode
+    if (titleOverlap < 0.5 || (queryOverlap < 0.6 && !hasVideoOrAnimationTerm)) {
       return true;
     }
   }
@@ -914,6 +930,17 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
       continue;
     }
 
+    // Enforce strict keyword matching on video titles in video mode
+    if (isVideoMode && cleanQuery) {
+      const videoTitleOverlap = calculateKeywordMatch(cleanQuery, String(item.title || ''));
+      const isVimeoOrDm = isVimeoOrDailymotionResult(unwrappedUrl, cleanDomain);
+      const minTitleOverlap = isVimeoOrDm ? 0.5 : 0.35;
+      if (videoTitleOverlap < minTitleOverlap) {
+        blockedCount++;
+        continue;
+      }
+    }
+
     if (
       isVideoMode &&
       allowUnfiltered &&
@@ -933,12 +960,22 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
       continue;
     }
 
-    const upgradedThumb = upgradeMediaThumbnailResolution(item.thumbnail, {
+    const rawUpgradedThumb = upgradeMediaThumbnailResolution(item.thumbnail, {
       preferPinterest736: true,
     });
-    const upgradedImgSrc = upgradeMediaThumbnailResolution(item.imgSrc || item.imageUrl, {
+    const rawUpgradedImgSrc = upgradeMediaThumbnailResolution(item.imgSrc || item.imageUrl, {
       preferPinterest736: true,
     });
+    // For video mode, treat tiny/blurred placeholder thumbnails (<12KB data:image/, <200px encrypted-tbn, blurred proxy)
+    // as missing so enrichMissingThumbnails upgrades them to crisp og:image / twitter:image covers
+    const upgradedThumb =
+      isVideoMode && rawUpgradedThumb && isSolidOrBlurredPlaceholderThumbnail(rawUpgradedThumb)
+        ? undefined
+        : rawUpgradedThumb;
+    const upgradedImgSrc =
+      isVideoMode && rawUpgradedImgSrc && isSolidOrBlurredPlaceholderThumbnail(rawUpgradedImgSrc)
+        ? undefined
+        : rawUpgradedImgSrc;
 
     const shouldFixPlatform =
       typeof item.platform === 'string' &&
@@ -951,9 +988,9 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
       displayDomain: cleanDomain,
       ...(item.domain !== undefined ? { domain: cleanDomain } : {}),
       ...(shouldFixPlatform ? { platform: cleanDomain } : {}),
-      ...(upgradedThumb ? { thumbnail: upgradedThumb } : {}),
-      ...(upgradedImgSrc && item.imgSrc !== undefined ? { imgSrc: upgradedImgSrc } : {}),
-      ...(upgradedImgSrc && item.imageUrl !== undefined ? { imageUrl: upgradedImgSrc } : {}),
+      thumbnail: upgradedThumb,
+      ...(item.imgSrc !== undefined ? { imgSrc: upgradedImgSrc } : {}),
+      ...(item.imageUrl !== undefined ? { imageUrl: upgradedImgSrc } : {}),
     } as T;
 
     stage1Passed.push(cloned);
@@ -1144,6 +1181,28 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
       score -= 15;
     }
 
+    // 6. Video Mode: Heavily demote vimeo.com and dailymotion.com (-35 QA pts) and boost
+    //    google videos, bing videos, brave.videos, youtube.com, and dedicated video sites
+    const isVimeoOrDm = isVimeoOrDailymotionResult(item.url, displayDom);
+    const queryAsksForVimeoOrDm = /\b(?:vimeo|dailymotion|dai\.ly)\b/i.test(cleanQuery);
+    if (isVideoMode) {
+      if (isVimeoOrDm && !queryAsksForVimeoOrDm) {
+        score -= 35;
+      } else {
+        const hasDedicatedVideoEngine = enginesMatched.some((eng) =>
+          /\b(?:google|bing|brave|youtube)\b/i.test(eng)
+        );
+        const isYoutubeOrDedicatedHost =
+          displayDom === 'youtube.com' ||
+          displayDom === 'youtu.be' ||
+          urlMatchesDomainList(checkUrl, profile.boostedDomains) ||
+          urlMatchesDomainList(checkUrl, customBoostList);
+        if (hasDedicatedVideoEngine || isYoutubeOrDedicatedHost) {
+          score += 12;
+        }
+      }
+    }
+
     return {
       item,
       enginesMatched,
@@ -1152,6 +1211,7 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
       rawQaScore: score,
       coverageRatio,
       displayDom,
+      isVimeoOrDm,
       originalIndex,
     };
   });
@@ -1161,12 +1221,40 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
     b.rawQaScore !== a.rawQaScore ? b.rawQaScore - a.rawQaScore : a.originalIndex - b.originalIndex
   );
 
-  // ── STAGE 4: Domain Diversity Soft Cap ─────────────────────────────────────
-  // In Web/Video modes, after 3 results from the same displayDomain, apply a -12 diversity penalty
+  // ── STAGE 4: Domain Diversity Soft Cap & Vimeo/Dailymotion Hard Cap (<= 2) ──
+  // In Web/Video modes, after 3 results from the same displayDomain, apply a -12 diversity penalty.
+  // In Video mode, strictly cap vimeo.com + dailymotion.com combined to at most 2 results total per page
+  // (and drop off-topic Vimeo/Dailymotion clips when safeSearchOff === true if better video-index results exist).
+  const queryAsksForVimeoOrDm = /\b(?:vimeo|dailymotion|dai\.ly)\b/i.test(cleanQuery);
+  const nonVimeoDmVideoCount = isVideoMode
+    ? scoredEntries.filter((e) => !e.isVimeoOrDm).length
+    : 0;
+  let vimeoDmTotalCount = 0;
+
+  const cappedEntries = scoredEntries.filter((entry) => {
+    if (!isVideoMode || !entry.isVimeoOrDm || queryAsksForVimeoOrDm) {
+      return true;
+    }
+    // When safeSearchOff === true and better video-index results exist, drop off-topic Vimeo/Dailymotion clips
+    if (allowUnfiltered && nonVimeoDmVideoCount >= 2) {
+      const titleMatch = calculateKeywordMatch(cleanQuery, String(entry.item.title || ''));
+      if (titleMatch < 0.75 || entry.coverageRatio < 0.75) {
+        blockedCount++;
+        return false;
+      }
+    }
+    if (vimeoDmTotalCount >= 2) {
+      blockedCount++;
+      return false;
+    }
+    vimeoDmTotalCount++;
+    return true;
+  });
+
   const domainCounts = new Map<string, number>();
   let verifiedCount = 0;
 
-  const finalSeated = scoredEntries.map((entry) => {
+  const finalSeated = cappedEntries.map((entry) => {
     const countSoFar = domainCounts.get(entry.displayDom) || 0;
     domainCounts.set(entry.displayDom, countSoFar + 1);
 
