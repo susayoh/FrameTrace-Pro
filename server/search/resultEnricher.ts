@@ -1782,9 +1782,10 @@ export async function enrichMissingThumbnails<T extends EnrichableSearchResult>(
       item.domain = cleanRootDomain;
     }
 
-    // Check SearXNG native thumbnail / img_src first
+    // Check SearXNG native thumbnail / imgSrc / img_src first
     const nativeCandidates = [
       item.thumbnail,
+      item.imgSrc,
       item.img_src,
       item.imageUrl,
       item.previewImageUrl,
@@ -1804,6 +1805,8 @@ export async function enrichMissingThumbnails<T extends EnrichableSearchResult>(
           } else if (!lowResFallbackThumb) {
             lowResFallbackThumb = trimmed;
           }
+        } else if (!lowResFallbackThumb) {
+          lowResFallbackThumb = trimmed;
         }
         continue;
       }
@@ -1823,6 +1826,10 @@ export async function enrichMissingThumbnails<T extends EnrichableSearchResult>(
         } else if (!lowResFallbackThumb) {
           lowResFallbackThumb = resolved;
         }
+      } else if (resolved && !lowResFallbackThumb) {
+        lowResFallbackThumb = resolved;
+      } else if (!lowResFallbackThumb) {
+        lowResFallbackThumb = trimmed;
       }
     }
 
@@ -1840,32 +1847,11 @@ export async function enrichMissingThumbnails<T extends EnrichableSearchResult>(
     }
 
     if (lowResFallbackThumb) {
-      // Keep the low-res / base64 micro-thumbnail as fallback in case og:image fetch fails or is blocked
+      // Always preserve the existing / low-res / base64 micro-thumbnail as fallback
+      // in case og:image fetch fails, times out, or returns a placeholder/403.
+      // Never overwrite an existing thumbnail with undefined!
       lowResFallbackByIndex.set(i, lowResFallbackThumb);
       assignEnrichedThumbnail(item, lowResFallbackThumb, true);
-    } else {
-      // Clear any invalid or placeholder thumbnail fields so cards don't display fake placeholders
-      if (
-        item.thumbnail &&
-        !isValidAbsoluteThumbnailUrl(item.thumbnail) &&
-        !isValidDataImageThumbnailUrl(item.thumbnail)
-      ) {
-        item.thumbnail = undefined;
-      }
-      if (
-        item.imageUrl &&
-        !isValidAbsoluteThumbnailUrl(item.imageUrl) &&
-        !isValidDataImageThumbnailUrl(item.imageUrl)
-      ) {
-        item.imageUrl = undefined;
-      }
-      if (
-        item.previewImageUrl &&
-        !isValidAbsoluteThumbnailUrl(item.previewImageUrl) &&
-        !isValidDataImageThumbnailUrl(item.previewImageUrl)
-      ) {
-        item.previewImageUrl = undefined;
-      }
     }
 
     // Step 3: Schedule parallel OpenGraph fetch (up to `effectiveLimit`, default 40) to fill missing or upgrade low-res thumbnails
@@ -1882,37 +1868,55 @@ export async function enrichMissingThumbnails<T extends EnrichableSearchResult>(
   await Promise.allSettled(
     missingOpenGraphIndices.map(async (resultIdx) => {
       const item = results[resultIdx];
+      const fallbackThumb = lowResFallbackByIndex.get(resultIdx);
       const pageUrl = unwrapSearchRedirectUrl(String(item?.url || item?.link || '').trim());
       if (!pageUrl) return;
 
-      const resp = await fetchFn(pageUrl, {
-        method: 'GET',
-        redirect: 'follow',
-        headers: {
-          Accept:
-            'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
-          'Accept-Language': 'en-US,en;q=0.9',
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-        },
-        signal: AbortSignal.timeout(timeoutMs),
-      });
+      try {
+        const resp = await fetchFn(pageUrl, {
+          method: 'GET',
+          redirect: 'follow',
+          headers: {
+            Accept:
+              'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+            'Accept-Language': 'en-US,en;q=0.9',
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          },
+          signal: AbortSignal.timeout(timeoutMs),
+        });
 
-      if (!resp.ok) return;
-      const contentType = String(resp.headers.get('content-type') || '').toLowerCase();
-      if (contentType && !contentType.includes('html') && !contentType.includes('xml')) {
-        return;
+        if (!resp.ok) {
+          if (fallbackThumb && !item.thumbnail) {
+            assignEnrichedThumbnail(item, fallbackThumb, true);
+          }
+          return;
+        }
+        const contentType = String(resp.headers.get('content-type') || '').toLowerCase();
+        if (contentType && !contentType.includes('html') && !contentType.includes('xml')) {
+          if (fallbackThumb && !item.thumbnail) {
+            assignEnrichedThumbnail(item, fallbackThumb, true);
+          }
+          return;
+        }
+
+        const html = await resp.text();
+        const finalResolvedPageUrl = resp.url && resp.url.startsWith('http') ? resp.url : pageUrl;
+        const metaImage = extractMetaImageFromHtml(html, finalResolvedPageUrl);
+        if (metaImage && isValidAbsoluteThumbnailUrl(metaImage)) {
+          // Only overwrite a low-res fallback if the extracted metaImage isn't itself a tiny/blurry thumbnail
+          const hasFallback = lowResFallbackByIndex.has(resultIdx);
+          if (!hasFallback || !isTinyOrBlurryLowResThumbnail(metaImage)) {
+            assignEnrichedThumbnail(item, metaImage, true);
+            return;
+          }
+        }
+      } catch {
+        // Keep existing fallback thumbnail on timeout or network error
       }
 
-      const html = await resp.text();
-      const finalResolvedPageUrl = resp.url && resp.url.startsWith('http') ? resp.url : pageUrl;
-      const metaImage = extractMetaImageFromHtml(html, finalResolvedPageUrl);
-      if (metaImage && isValidAbsoluteThumbnailUrl(metaImage)) {
-        // Only overwrite a low-res fallback if the extracted metaImage isn't itself a tiny/blurry thumbnail
-        const hasFallback = lowResFallbackByIndex.has(resultIdx);
-        if (!hasFallback || !isTinyOrBlurryLowResThumbnail(metaImage)) {
-          assignEnrichedThumbnail(item, metaImage, true);
-        }
+      if (fallbackThumb && !item.thumbnail) {
+        assignEnrichedThumbnail(item, fallbackThumb, true);
       }
     })
   );

@@ -36,16 +36,15 @@ import {
   isExplicitNsfwResultOnSfwSearch,
   isGifImageUrl,
   isImageSpamResult,
-  isSolidOrBlurredPlaceholderThumbnail,
   isUnfilteredVideoFalsePositive,
   isVimeoOrDailymotionResult,
+  isVimeoResult,
   isWikimediaDomainOrVideoNoise,
   QaTelemetrySummary,
   runQaFusionPipeline,
 } from './qaEngine';
 import {
   enrichMissingThumbnails,
-  isTinyOrBlurryLowResThumbnail,
 } from './resultEnricher';
 import {
   fetchDirectDuckDuckGoWeb,
@@ -764,6 +763,7 @@ async function querySearxngCategory(opts: {
   safeSearchOff: boolean;
   searxngUrl?: string;
   forceSafesearchZero?: boolean;
+  searchCategory?: string;
 }): Promise<{ results: QuickSearchResultItem[]; unresponsiveEngines: string[] }> {
   const {
     query,
@@ -773,6 +773,7 @@ async function querySearxngCategory(opts: {
     safeSearchOff,
     searxngUrl,
     forceSafesearchZero,
+    searchCategory,
   } = opts;
   const matchQuery = baseQueryForMatch || query;
   const baseUrl = resolveBaseUrl(searxngUrl);
@@ -823,45 +824,29 @@ async function querySearxngCategory(opts: {
     (item) => !isBlockedByPermanentMinorSafetyGuard(item, matchQuery)
   );
   if (tab === 'videos') {
-    filtered = filtered
-      .filter((item) => {
-        if (!item.displayDomain || item.displayDomain.toLowerCase() === 'web') return false;
-        if (isAiGeneratorAdBaitOrInfographicSpam(item)) return false;
-        if (isWikimediaAudioOrTextNoise(item)) return false;
-        if (isWikimediaDomainOrVideoNoise(item, item.url, item.displayDomain)) return false;
-        const isVimeoOrDm = isVimeoOrDailymotionResult(item.url, item.displayDomain);
-        const titleMatch = calculateKeywordMatch(matchQuery, item.title);
-        if (titleMatch < (isVimeoOrDm ? 0.65 : 0.35)) {
-          return false;
-        }
-        if (
-          safeSearch === 0 &&
-          isUnfilteredVideoFalsePositive(item, matchQuery, item.url, item.displayDomain)
-        ) {
-          return false;
-        }
-        return true;
-      })
-      .map((item) => {
-        // Detect tiny/blurred placeholder thumbnails (<12KB base64 data:image/, tiny <200px encrypted-tbn, blurred proxy)
-        // and treat them as missing so enrichMissingThumbnails upgrades them to crisp og:image / twitter:image covers
-        const thumbIsTinyOrBlurred =
-          !item.thumbnail ||
-          isSolidOrBlurredPlaceholderThumbnail(item.thumbnail) ||
-          isTinyOrBlurryLowResThumbnail(item.thumbnail);
-        const imgSrcIsTinyOrBlurred =
-          !item.imgSrc ||
-          isSolidOrBlurredPlaceholderThumbnail(item.imgSrc) ||
-          isTinyOrBlurryLowResThumbnail(item.imgSrc);
-        if (!thumbIsTinyOrBlurred && !imgSrcIsTinyOrBlurred) {
-          return item;
-        }
-        return {
-          ...item,
-          thumbnail: thumbIsTinyOrBlurred ? undefined : item.thumbnail,
-          imgSrc: imgSrcIsTinyOrBlurred ? undefined : item.imgSrc,
-        };
-      });
+    const shouldDropVimeo =
+      safeSearch === 0 ||
+      safeSearchOff ||
+      String(searchCategory || '').toLowerCase() === 'anime';
+    filtered = filtered.filter((item) => {
+      if (!item.displayDomain || item.displayDomain.toLowerCase() === 'web') return false;
+      if (isAiGeneratorAdBaitOrInfographicSpam(item)) return false;
+      if (isWikimediaAudioOrTextNoise(item)) return false;
+      if (isWikimediaDomainOrVideoNoise(item, item.url, item.displayDomain)) return false;
+      if (shouldDropVimeo && isVimeoResult(item.url, item.displayDomain)) return false;
+      const isVimeoOrDm = isVimeoOrDailymotionResult(item.url, item.displayDomain);
+      const titleMatch = calculateKeywordMatch(matchQuery, item.title);
+      if (titleMatch < (isVimeoOrDm ? 0.65 : 0.35)) {
+        return false;
+      }
+      if (
+        safeSearch === 0 &&
+        isUnfilteredVideoFalsePositive(item, matchQuery, item.url, item.displayDomain)
+      ) {
+        return false;
+      }
+      return true;
+    });
   } else if (tab === 'images') {
     filtered = filtered
       .filter(
@@ -1171,6 +1156,7 @@ export async function runQuickSearch(
           pageno,
           safeSearchOff: effectiveSafeSearchOff,
           searxngUrl: opts.searxngUrl,
+          searchCategory: effectiveCategory,
         }),
         isUnfiltered
           ? Promise.resolve([] as FreeProviderSearchItem[])
@@ -1192,6 +1178,7 @@ export async function runQuickSearch(
           pageno,
           safeSearchOff: effectiveSafeSearchOff,
           searxngUrl: opts.searxngUrl,
+          searchCategory: effectiveCategory,
         });
         combinedResults = searxng.results;
         unresponsiveEngines = searxng.unresponsiveEngines;
@@ -1234,74 +1221,67 @@ export async function runQuickSearch(
 
     if (tab === 'videos' && finalResults.length > 0) {
       // Strictly cap vimeo.com + dailymotion.com to at most 2 results total per page,
+      // automatically drop vimeo.com when safeSearchOff === true OR category === 'anime',
       // drop generic displayDomain = 'web', and block AI-generator ad bait / infographic spam
+      const shouldDropVimeo =
+        effectiveSafeSearchOff ||
+        requestedCategory === 'anime' ||
+        effectiveCategory === 'anime' ||
+        intent.resolvedCategory === 'anime' ||
+        String(opts.category || '').toLowerCase() === 'anime';
       const queryAsksForVimeoOrDm = /\b(?:vimeo|dailymotion|dai\.ly)\b/i.test(query);
       const nonVimeoDmCount = finalResults.filter(
         (r) => !isVimeoOrDailymotionResult(r.url, r.displayDomain)
       ).length;
       let vimeoDmPageCount = 0;
 
-      const cappedVideoResults = finalResults
-        .filter((item) => {
-          if (isBlockedByPermanentMinorSafetyGuard(item, query)) {
-            return false;
-          }
-          if (isAiGeneratorAdBaitOrInfographicSpam(item)) {
-            return false;
-          }
-          if (!item.displayDomain || item.displayDomain.toLowerCase() === 'web') {
-            return false;
-          }
-          if (isWikimediaDomainOrVideoNoise(item, item.url, item.displayDomain)) {
-            return false;
-          }
-          const isVimeoOrDm = isVimeoOrDailymotionResult(item.url, item.displayDomain);
-          if (!isVimeoOrDm || queryAsksForVimeoOrDm) {
-            return true;
-          }
-          if (nonVimeoDmCount >= 2) {
-            const titleOverlap = calculateKeywordMatch(query, item.title);
-            if (titleOverlap < 0.75) {
-              return false;
-            }
-          }
-          if (vimeoDmPageCount >= 2) {
-            return false;
-          }
-          vimeoDmPageCount++;
+      const cappedVideoResults = finalResults.filter((item) => {
+        if (isBlockedByPermanentMinorSafetyGuard(item, query)) {
+          return false;
+        }
+        if (isAiGeneratorAdBaitOrInfographicSpam(item)) {
+          return false;
+        }
+        if (!item.displayDomain || item.displayDomain.toLowerCase() === 'web') {
+          return false;
+        }
+        if (isWikimediaDomainOrVideoNoise(item, item.url, item.displayDomain)) {
+          return false;
+        }
+        if (shouldDropVimeo && isVimeoResult(item.url, item.displayDomain)) {
+          return false;
+        }
+        const isVimeoOrDm = isVimeoOrDailymotionResult(item.url, item.displayDomain);
+        if (!isVimeoOrDm || queryAsksForVimeoOrDm) {
           return true;
-        })
-        .map((item) => {
-          // Treat tiny/blurred placeholder thumbnails (<12KB base64, <200px encrypted-tbn, blurred proxy) as missing
-          const isBlurryThumb =
-            !item.thumbnail ||
-            isSolidOrBlurredPlaceholderThumbnail(item.thumbnail) ||
-            isTinyOrBlurryLowResThumbnail(item.thumbnail);
-          const isBlurryImgSrc =
-            !item.imgSrc ||
-            isSolidOrBlurredPlaceholderThumbnail(item.imgSrc) ||
-            isTinyOrBlurryLowResThumbnail(item.imgSrc);
-          return {
-            ...item,
-            thumbnail: isBlurryThumb ? undefined : item.thumbnail,
-            imgSrc: isBlurryImgSrc ? undefined : item.imgSrc,
-          };
-        });
+        }
+        if (nonVimeoDmCount >= 2) {
+          const titleOverlap = calculateKeywordMatch(query, item.title);
+          if (titleOverlap < 0.75) {
+            return false;
+          }
+        }
+        if (vimeoDmPageCount >= 2) {
+          return false;
+        }
+        vimeoDmPageCount++;
+        return true;
+      });
 
-      // Upgrade up to top 24 video results missing a crisp thumbnail to og:image / twitter:image covers
+      // Upgrade up to top 24 video results missing a crisp thumbnail to og:image / twitter:image covers,
+      // while ALWAYS preserving the original thumbnail if og:image fails, times out, or returns a placeholder/403.
       const topSlice = cappedVideoResults.slice(0, 24);
+      const originalThumbs = topSlice.map((item) => item.thumbnail || item.imgSrc);
       const restSlice = cappedVideoResults.slice(24);
       const enrichedTop = await enrichMissingThumbnails(topSlice, 24, { timeoutMs: 2500 });
-      finalResults = [...enrichedTop, ...restSlice].map((item) => {
-        if (
-          item.thumbnail &&
-          (isSolidOrBlurredPlaceholderThumbnail(item.thumbnail) ||
-            isTinyOrBlurryLowResThumbnail(item.thumbnail))
-        ) {
-          return { ...item, thumbnail: undefined };
+      const preservedTop = enrichedTop.map((item, idx) => {
+        const origThumb = originalThumbs[idx];
+        if (!item.thumbnail && origThumb) {
+          return { ...item, thumbnail: origThumb };
         }
         return item;
       });
+      finalResults = [...preservedTop, ...restSlice];
     }
 
     return {

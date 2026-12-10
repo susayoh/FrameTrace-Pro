@@ -797,6 +797,20 @@ const MAINSTREAM_BAND_NEWS_RANT_NOISE_RE =
 const VIDEO_OR_ANIMATION_RELEVANCE_TERMS_RE =
   /\b(?:video|clip|animation|animated|anime|hentai|cartoon|3d|2d|sfm|blender|mmv|amv|pmv|uncensored|nsfw|18\+|xxx|adult|erotic|episode|ep|ova|scene|short|loop|gameplay|walkthrough|cutscene|trailer|pv|mv|edit|compilation|cosplay|live2d|vtuber|motion)\b/i;
 
+export function isVimeoResult(
+  urlOrDomain?: string,
+  displayDomain?: string
+): boolean {
+  const u = String(urlOrDomain || '').trim().toLowerCase();
+  const d = String(displayDomain || '').trim().toLowerCase();
+  return (
+    /\bvimeo\.com\b/i.test(u) ||
+    /\bvimeo\.com\b/i.test(d) ||
+    d === 'vimeo.com' ||
+    d.endsWith('.vimeo.com')
+  );
+}
+
 export function isVimeoOrDailymotionResult(
   urlOrDomain?: string,
   displayDomain?: string
@@ -871,8 +885,9 @@ export function isWikimediaDomainOrVideoNoise(
 
 /**
  * When tab === 'videos' and safeSearchOff === true:
- * Filters out obvious mainstream band/news/rant false positives and off-topic
- * Vimeo / Dailymotion clips (or Vimeo/Dailymotion clips with solid-color/blurred placeholder thumbnails).
+ * Automatically filters out vimeo.com results (Vimeo does not host anime/unfiltered streams and floods
+ * results with off-topic gamer usernames and music promos), as well as obvious mainstream band/news/rant
+ * false positives and off-topic Dailymotion clips.
  */
 export function isUnfilteredVideoFalsePositive(
   item: QaFusionItemInput,
@@ -887,6 +902,11 @@ export function isUnfilteredVideoFalsePositive(
   const haystack = `${titleStr} ${snippetStr}`;
   const cleanQuery = String(query || '').trim();
 
+  // Automatically filter out vimeo.com when safeSearchOff === true
+  if (isVimeoResult(urlStr, domainStr)) {
+    return true;
+  }
+
   const candidateThumb = String(
     item.thumbnail || item.imgSrc || item.imageUrl || item.previewImageUrl || ''
   ).trim();
@@ -900,7 +920,7 @@ export function isUnfilteredVideoFalsePositive(
   }
 
   if (isVimeoOrDailymotionResult(urlStr, domainStr)) {
-    // Drop Vimeo/Dailymotion items with missing/placeholder/blurred thumbnails in unfiltered video mode
+    // Drop Dailymotion items with missing/placeholder/blurred thumbnails in unfiltered video mode
     if (!candidateThumb || isSolidOrBlurredPlaceholderThumbnail(candidateThumb)) {
       return true;
     }
@@ -909,7 +929,7 @@ export function isUnfilteredVideoFalsePositive(
     const titleOverlap = calculateKeywordMatch(cleanQuery, titleStr);
     const hasVideoOrAnimationTerm = VIDEO_OR_ANIMATION_RELEVANCE_TERMS_RE.test(haystack);
 
-    // Require strong title overlap and query/video/animation relevance for Vimeo/Dailymotion in unfiltered mode
+    // Require strong title overlap and query/video/animation relevance for Dailymotion in unfiltered mode
     if (titleOverlap < 0.75 || (queryOverlap < 0.75 && !hasVideoOrAnimationTerm)) {
       return true;
     }
@@ -1042,6 +1062,11 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
     !allowUnfiltered && rawResolvedCategory === 'unfiltered'
       ? 'general'
       : rawResolvedCategory;
+  const isAnimeCategory =
+    requestedCat === 'anime' ||
+    rawResolvedCategory === 'anime' ||
+    resolvedCategory === 'anime' ||
+    String(opts.category || '').toLowerCase() === 'anime';
   const profile = getSearchProfile(resolvedCategory);
 
   const customBlockedList = normalizeDomainList(opts.customBlockedDomains);
@@ -1096,6 +1121,17 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
       continue;
     }
 
+    // In video mode: when safeSearchOff === true OR category === 'anime',
+    // automatically filter out vimeo.com results (Vimeo does not host anime/unfiltered streams)
+    if (
+      isVideoMode &&
+      (allowUnfiltered || isAnimeCategory) &&
+      isVimeoResult(unwrappedUrl, cleanDomain)
+    ) {
+      blockedCount++;
+      continue;
+    }
+
     // Enforce strict keyword matching on video titles in video mode
     if (isVideoMode && cleanQuery) {
       const videoTitleOverlap = calculateKeywordMatch(cleanQuery, String(item.title || ''));
@@ -1126,22 +1162,17 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
       continue;
     }
 
-    const rawUpgradedThumb = upgradeMediaThumbnailResolution(item.thumbnail, {
-      preferPinterest736: true,
-    });
-    const rawUpgradedImgSrc = upgradeMediaThumbnailResolution(item.imgSrc || item.imageUrl, {
-      preferPinterest736: true,
-    });
-    // For video mode, treat tiny/blurred placeholder thumbnails (<12KB data:image/, <200px encrypted-tbn, blurred proxy)
-    // as missing so enrichMissingThumbnails upgrades them to crisp og:image / twitter:image covers
+    // Never erase working fallback thumbnails to undefined; keep existing thumbnail if upgrade returns undefined
     const upgradedThumb =
-      isVideoMode && rawUpgradedThumb && isSolidOrBlurredPlaceholderThumbnail(rawUpgradedThumb)
-        ? undefined
-        : rawUpgradedThumb;
+      upgradeMediaThumbnailResolution(item.thumbnail, {
+        preferPinterest736: true,
+      }) || item.thumbnail;
     const upgradedImgSrc =
-      isVideoMode && rawUpgradedImgSrc && isSolidOrBlurredPlaceholderThumbnail(rawUpgradedImgSrc)
-        ? undefined
-        : rawUpgradedImgSrc;
+      upgradeMediaThumbnailResolution(item.imgSrc || item.imageUrl, {
+        preferPinterest736: true,
+      }) ||
+      item.imgSrc ||
+      item.imageUrl;
 
     const shouldFixPlatform =
       typeof item.platform === 'string' &&
