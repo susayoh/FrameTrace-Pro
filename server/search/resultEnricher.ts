@@ -59,9 +59,12 @@ export interface EnrichableSearchResult {
   snippet?: string;
   content?: string;
   thumbnail?: string;
+  imgSrc?: string;
+  img_src?: string;
   imageUrl?: string;
   previewImageUrl?: string;
   proxyImageUrl?: string;
+  thumbNeedsReplacement?: boolean;
   duration?: string;
   source?: string;
   engine?: string;
@@ -1591,8 +1594,50 @@ export function rankAndFilterResults<T extends EnrichableSearchResult>(
 }
 
 /**
- * Extracts `<meta property="og:image">` or `<meta name="twitter:image">` from an HTML string,
- * resolves relative URLs against `pageUrl`, and rejects known placeholder/login-wall/favicon images.
+ * Matches Bing / DuckDuckGo OVP video thumbnail proxy URLs.
+ * Bing's video proxy serves server-side Gaussian-blurred thumbnails for adult/unfiltered video domains.
+ */
+const BING_OVP_PROXY_THUMB_RE =
+  /(?:tse\d*\.mm\.bing\.net|th\.bing\.com)\/th(?:\?id=|\/id\/)OVP/i;
+
+const DEDICATED_ADULT_OR_ANIMATED_VIDEO_DOMAIN_RE =
+  /(?:^|\.)(?:hanime\.tv|hanime1\.me|hentaihaven\.[a-z]+|muchohentai\.com|hentaimama\.io|hentaiworld\.tv|Rule34video\.com|rule34video\.com|iwara\.tv|spankbang\.com|pornhub\.com|xvideos\.com|xnxx\.com|xhamster\.com|redtube\.com|youporn\.com|eporner\.com|tnaflix\.com|tube8\.com|beeg\.com|motherless\.com|heavy-r\.com|txxx\.com|hclips\.com|upornia\.com|vjav\.com|javhd\.com|javmost\.com|missav\.[a-z]+|supjav\.com|njav\.tv|hentaigasm\.com|uncensoredhentai\.[a-z]+|watchhentai\.[a-z]+|zorohentai\.[a-z]+|hentaicity\.com|animeidhentai\.com|underhentai\.net|hentai2w\.com|hentaistream\.[a-z]+|hdhentai\.[a-z]+|saradahentai\.[a-z]+|hentaifox\.tv)$/i;
+
+function isBlurredBingOvpThumbnailForResult(
+  thumbUrl: string,
+  pageUrl: string,
+  domainStr?: string,
+  item?: EnrichableSearchResult
+): boolean {
+  if (!thumbUrl || !BING_OVP_PROXY_THUMB_RE.test(thumbUrl)) {
+    return false;
+  }
+  if (item?.thumbNeedsReplacement) {
+    return true;
+  }
+  const host = extractCleanUrlHostname(pageUrl || domainStr || '');
+  const reg = extractRegistrableDomain(pageUrl || domainStr || '');
+  if (
+    DEDICATED_ADULT_OR_ANIMATED_VIDEO_DOMAIN_RE.test(host) ||
+    DEDICATED_ADULT_OR_ANIMATED_VIDEO_DOMAIN_RE.test(reg)
+  ) {
+    return true;
+  }
+  const combinedText = `${item?.title || ''} ${item?.snippet || ''} ${pageUrl}`.toLowerCase();
+  if (
+    /\b(?:hentai|sex|porn|xxx|nsfw|uncensored|jav|rule34|boobs|nude|naked|erotic|lewd|ecchi|hanime|xvideos|pornhub|xnxx|xhamster|spankbang|redtube|eporner)\b/i.test(
+      combinedText
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Extracts `<meta property="og:image">`, `<meta name="twitter:image">`, or `<video poster="...">`
+ * from an HTML string, resolves relative URLs against `pageUrl`, and rejects known
+ * placeholder/login-wall/favicon images and untrusted domains.
  */
 export function extractMetaImageFromHtml(
   html: string,
@@ -1609,6 +1654,7 @@ export function extractMetaImageFromHtml(
 
   const ogCandidates: string[] = [];
   const twitterCandidates: string[] = [];
+  const videoPosterCandidates: string[] = [];
   const metaContextParts: string[] = [pageTitleText];
   let declaredWidth = 0;
   let declaredHeight = 0;
@@ -1665,6 +1711,21 @@ export function extractMetaImageFromHtml(
     }
   }
 
+  // Also extract `<video ... poster="...">` attributes from the HTML document
+  const videoTagRegex = /<video\b[^>]*\bposter\s*=\s*["']([^"']+)["'][^>]*>/gi;
+  let videoMatch: RegExpExecArray | null;
+  while ((videoMatch = videoTagRegex.exec(headSlice)) !== null) {
+    const rawPoster = (videoMatch[1] || '')
+      .trim()
+      .replace(/&amp;/g, '&')
+      .replace(/&#38;/g, '&');
+    if (!rawPoster || rawPoster.startsWith('data:')) continue;
+    const resolvedPoster = resolveRelativeImageAgainstOrigin(rawPoster, pageUrl);
+    if (resolvedPoster) {
+      videoPosterCandidates.push(resolvedPoster);
+    }
+  }
+
   // Reject tiny icon dimensions declared via og:image:width / og:image:height
   if (
     declaredWidth > 0 &&
@@ -1677,8 +1738,12 @@ export function extractMetaImageFromHtml(
 
   const metaContext = metaContextParts.filter(Boolean).join(' ');
 
-  for (const candidate of [...ogCandidates, ...twitterCandidates]) {
-    if (!isGenericPlaceholderOrLoginWallThumbnail(candidate, metaContext)) {
+  for (const candidate of [...ogCandidates, ...twitterCandidates, ...videoPosterCandidates]) {
+    if (
+      !isGenericPlaceholderOrLoginWallThumbnail(candidate, metaContext) &&
+      !isUntrustedUrl(candidate) &&
+      !BING_OVP_PROXY_THUMB_RE.test(candidate)
+    ) {
       return candidate;
     }
   }
@@ -1727,6 +1792,9 @@ function assignEnrichedThumbnail<T extends EnrichableSearchResult>(
   ) {
     item.previewImageUrl = thumbUrl;
   }
+  if (forceOverwrite && item.imgSrc && BING_OVP_PROXY_THUMB_RE.test(String(item.imgSrc))) {
+    item.imgSrc = thumbUrl;
+  }
 }
 
 /**
@@ -1734,15 +1802,18 @@ function assignEnrichedThumbnail<T extends EnrichableSearchResult>(
  * 1. SearXNG Native Priority (0ms): Always prioritizes SearXNG's native `thumbnail` / `img_src` field first
  *    (rejecting any known placeholder/login-wall images).
  *    If a native thumbnail is a tiny/blurry micro-thumbnail (e.g. base64 `data:image/` under 12 KB,
- *    or tiny `encrypted-tbn` / small thumbnail URL), keeps it as a fallback while scheduling an upgrade
- *    via instant pattern derivation or `<meta property="og:image">` / `<meta name="twitter:image">`.
+ *    or tiny `encrypted-tbn` / small thumbnail URL) OR is flagged with `thumbNeedsReplacement === true`
+ *    (such as a server-side Gaussian-blurred Bing `OVP` thumbnail on an adult/unfiltered video domain),
+ *    keeps it as a fallback while scheduling an upgrade via instant pattern derivation or
+ *    `<meta property="og:image">` / `<meta name="twitter:image">` / `<video poster>`.
  * 2. Instant Pattern Derivation (0ms): If a result has no high-res native thumbnail,
  *    derives `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` for YouTube URLs and
  *    `https://www.dailymotion.com/thumbnail/video/${id}` for Dailymotion URLs.
- * 3. Parallel OpenGraph Fetch: For up to the top `limit` (default 36) results missing a thumbnail
- *    or holding a tiny/blurry low-res thumbnail, runs `Promise.allSettled` with a 2500ms timeout per URL
- *    to fetch the HTML and extract `<meta property="og:image">` or `<meta name="twitter:image">`
- *    (falling back to the original low-res thumbnail only if `og:image` is unavailable or a placeholder).
+ * 3. Parallel OpenGraph Fetch: For up to the top `limit` (default 36) results missing a thumbnail,
+ *    holding a tiny/blurry low-res thumbnail, or flagged with `thumbNeedsReplacement`,
+ *    runs `Promise.allSettled` with a timeout per URL to fetch the HTML and extract
+ *    `<meta property="og:image">`, `<meta name="twitter:image">`, or `<video poster>`
+ *    (falling back to the original thumbnail if scraping fails or times out so no card loses its preview).
  */
 export async function enrichMissingThumbnails<T extends EnrichableSearchResult>(
   results: T[],
@@ -1782,6 +1853,8 @@ export async function enrichMissingThumbnails<T extends EnrichableSearchResult>(
       item.domain = cleanRootDomain;
     }
 
+    const explicitNeedsReplacement = Boolean(item.thumbNeedsReplacement);
+
     // Check SearXNG native thumbnail / imgSrc / img_src first
     const nativeCandidates = [
       item.thumbnail,
@@ -1799,7 +1872,7 @@ export async function enrichMissingThumbnails<T extends EnrichableSearchResult>(
 
       if (trimmed.toLowerCase().startsWith('data:image/')) {
         if (isValidDataImageThumbnailUrl(trimmed)) {
-          if (!isTinyOrBlurryLowResThumbnail(trimmed)) {
+          if (!explicitNeedsReplacement && !isTinyOrBlurryLowResThumbnail(trimmed)) {
             highResNativeThumb = trimmed;
             break;
           } else if (!lowResFallbackThumb) {
@@ -1819,8 +1892,17 @@ export async function enrichMissingThumbnails<T extends EnrichableSearchResult>(
             : pageUrl.startsWith('http')
               ? resolveRelativeImageAgainstOrigin(trimmed, pageUrl)
               : undefined;
+
+      const isBlurredOvp =
+        resolved !== undefined &&
+        isBlurredBingOvpThumbnailForResult(resolved, pageUrl, cleanRootDomain, item);
+
       if (resolved && isValidAbsoluteThumbnailUrl(resolved)) {
-        if (!isTinyOrBlurryLowResThumbnail(resolved)) {
+        if (
+          !explicitNeedsReplacement &&
+          !isBlurredOvp &&
+          !isTinyOrBlurryLowResThumbnail(resolved)
+        ) {
           highResNativeThumb = resolved;
           break;
         } else if (!lowResFallbackThumb) {
@@ -1843,18 +1925,21 @@ export async function enrichMissingThumbnails<T extends EnrichableSearchResult>(
     const derived = deriveInstantVideoThumbnail(pageUrl);
     if (derived && isValidAbsoluteThumbnailUrl(derived)) {
       assignEnrichedThumbnail(item, derived, true);
+      if (item.thumbNeedsReplacement !== undefined) {
+        item.thumbNeedsReplacement = false;
+      }
       continue;
     }
 
     if (lowResFallbackThumb) {
-      // Always preserve the existing / low-res / base64 micro-thumbnail as fallback
+      // Always preserve the existing / low-res / blurred Bing OVP / base64 micro-thumbnail as fallback
       // in case og:image fetch fails, times out, or returns a placeholder/403.
       // Never overwrite an existing thumbnail with undefined!
       lowResFallbackByIndex.set(i, lowResFallbackThumb);
       assignEnrichedThumbnail(item, lowResFallbackThumb, true);
     }
 
-    // Step 3: Schedule parallel OpenGraph fetch (up to `effectiveLimit`, default 40) to fill missing or upgrade low-res thumbnails
+    // Step 3: Schedule parallel OpenGraph fetch (up to `effectiveLimit`, default 40) to fill missing or upgrade low-res / blurred OVP thumbnails
     if (pageUrl.startsWith('http') && missingOpenGraphIndices.length < effectiveLimit) {
       missingOpenGraphIndices.push(i);
     }
@@ -1903,11 +1988,22 @@ export async function enrichMissingThumbnails<T extends EnrichableSearchResult>(
         const html = await resp.text();
         const finalResolvedPageUrl = resp.url && resp.url.startsWith('http') ? resp.url : pageUrl;
         const metaImage = extractMetaImageFromHtml(html, finalResolvedPageUrl);
-        if (metaImage && isValidAbsoluteThumbnailUrl(metaImage)) {
-          // Only overwrite a low-res fallback if the extracted metaImage isn't itself a tiny/blurry thumbnail
+        if (
+          metaImage &&
+          isValidAbsoluteThumbnailUrl(metaImage) &&
+          !isUntrustedUrl(metaImage)
+        ) {
+          // Only overwrite a fallback if the extracted metaImage isn't itself a tiny/blurry or blurred OVP thumbnail
           const hasFallback = lowResFallbackByIndex.has(resultIdx);
-          if (!hasFallback || !isTinyOrBlurryLowResThumbnail(metaImage)) {
+          if (
+            !hasFallback ||
+            (!isTinyOrBlurryLowResThumbnail(metaImage) &&
+              !BING_OVP_PROXY_THUMB_RE.test(metaImage))
+          ) {
             assignEnrichedThumbnail(item, metaImage, true);
+            if (item.thumbNeedsReplacement !== undefined) {
+              item.thumbNeedsReplacement = false;
+            }
             return;
           }
         }

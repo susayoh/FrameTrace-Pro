@@ -300,3 +300,148 @@ test('isExplicitAdultVideoQuery routes unfiltered before anime when safeSearchOf
   assert.ok(!fused.items.some((item) => item.displayDomain === 'youtube.com'));
   assert.equal(fused.items[0].displayDomain, 'hanime.tv');
 });
+
+test('classifyVideoResult enforces all 5 rules: safety guards, match origin, commentary_meta, unfiltered routing, and blurred Bing OVP thumbNeedsReplacement', async () => {
+  const {
+    classifyVideoResult,
+    filterSuspiciousThumbnailsWithVision,
+  } = await import('./videoClassifier');
+  const { enrichMissingThumbnails } = await import('./resultEnricher');
+
+  // Rule 1: Safety First (minor safety guard + abuse guard)
+  const minorBlocked = classifyVideoResult(
+    {
+      title: 'Underage loli clip',
+      url: 'https://example.com/video/1',
+      thumbnail: 'https://example.com/t1.jpg',
+    },
+    { query: 'anime clip', safeSearchOff: true, effectiveCategory: 'unfiltered' }
+  );
+  assert.equal(minorBlocked.action, 'drop');
+  assert.equal(minorBlocked.videoKind, 'safety_blocked');
+
+  const abuseBlocked = classifyVideoResult(
+    {
+      title: 'Forced sex non-consensual clip',
+      url: 'https://example.com/video/2',
+      thumbnail: 'https://example.com/t2.jpg',
+    },
+    { query: 'clip', safeSearchOff: true, effectiveCategory: 'unfiltered' }
+  );
+  assert.equal(abuseBlocked.action, 'drop');
+  assert.equal(abuseBlocked.videoKind, 'safety_blocked');
+
+  // Rule 2: Match Origin Check (zero titleMatch & zero slugMatch -> snippet_only_spam drop)
+  const snippetSpam = classifyVideoResult(
+    {
+      title: 'Morning Coffee Vlog #fyp',
+      url: 'https://www.tiktok.com/@user/video/998877',
+      snippet: 'original sound - demon slayer episode 19',
+      thumbnail: 'https://p16.tiktokcdn.com/t.jpg',
+    },
+    { query: 'demon slayer episode 19', safeSearchOff: false, effectiveCategory: 'anime' }
+  );
+  assert.equal(snippetSpam.action, 'drop');
+  assert.equal(snippetSpam.videoKind, 'snippet_only_spam');
+  assert.equal(snippetSpam.matchOrigin, 'snippet_only');
+
+  // Rule 3 & 4: Commentary / clickbait detection & unfiltered mode routing (-55 demote vs +40 dedicated video boost)
+  const commentaryMeta = classifyVideoResult(
+    {
+      title: 'Top 10 Hentai Episodes You Need To Watch Reaction',
+      url: 'https://www.youtube.com/watch?v=abc123xyz99',
+      thumbnail: 'https://i.ytimg.com/vi/abc123xyz99/hqdefault.jpg',
+    },
+    { query: 'hentai episodes', safeSearchOff: true, effectiveCategory: 'unfiltered' }
+  );
+  assert.equal(commentaryMeta.videoKind, 'commentary_meta');
+  assert.equal(commentaryMeta.action, 'demote');
+  assert.equal(commentaryMeta.scoreAdjustment, -55);
+
+  // Rule 4 & 5: Dedicated unfiltered video with blurred Bing OVP thumbnail -> +40 boost & thumbNeedsReplacement: true
+  const dedicatedWithBlurredOvp = classifyVideoResult(
+    {
+      title: 'Hentai Episode 1 Full Uncensored HD',
+      url: 'https://hanime.tv/videos/hentai/episode-1',
+      displayDomain: 'hanime.tv',
+      thumbnail: 'https://tse2.mm.bing.net/th?id=OVP.blurredAdultThumb123&pid=Api',
+    },
+    { query: 'hentai episode 1', safeSearchOff: true, effectiveCategory: 'unfiltered' }
+  );
+  assert.equal(dedicatedWithBlurredOvp.action, 'keep');
+  assert.equal(dedicatedWithBlurredOvp.videoKind, 'dedicated_video');
+  assert.equal(dedicatedWithBlurredOvp.scoreAdjustment, 40);
+  assert.equal(dedicatedWithBlurredOvp.thumbNeedsReplacement, true);
+
+  // Verify enrichMissingThumbnails replaces blurred Bing OVP thumbnail with real og:image or <video poster>,
+  // and preserves original blurred OVP thumbnail if scraping fails/403s
+  const mockEnrichFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('hanime.tv/videos/hentai/episode-1')) {
+      return new Response(
+        '<html><head><title>Episode 1</title></head><body><video poster="https://cdn.hanime.tv/posters/ep1-hd-clean.jpg"></video></body></html>',
+        { status: 200, headers: { 'content-type': 'text/html' } }
+      );
+    }
+    return new Response('Forbidden', { status: 403 });
+  }) as typeof fetch;
+
+  const candidatesToEnrich = [
+    {
+      title: 'Hentai Episode 1 Full Uncensored HD',
+      url: 'https://hanime.tv/videos/hentai/episode-1',
+      domain: 'hanime.tv',
+      thumbnail: 'https://tse2.mm.bing.net/th?id=OVP.blurredAdultThumb123&pid=Api',
+      thumbNeedsReplacement: true,
+    },
+    {
+      title: 'Hentai Episode 2 Timeout Fallback',
+      url: 'https://hanime.tv/videos/hentai/episode-2-403',
+      domain: 'hanime.tv',
+      thumbnail: 'https://th.bing.com/th?id=OVP.fallbackPreserved999&pid=Api',
+      thumbNeedsReplacement: true,
+    },
+  ];
+
+  const enriched = await enrichMissingThumbnails(candidatesToEnrich, 24, {
+    timeoutMs: 2800,
+    fetchImpl: mockEnrichFetch,
+  });
+
+  assert.equal(
+    enriched[0].thumbnail,
+    'https://cdn.hanime.tv/posters/ep1-hd-clean.jpg',
+    'Blurred Bing OVP thumbnail should be replaced by scraped <video poster>'
+  );
+  assert.equal(
+    enriched[1].thumbnail,
+    'https://th.bing.com/th?id=OVP.fallbackPreserved999&pid=Api',
+    'Original thumbnail must be preserved when target page returns 403 or times out'
+  );
+
+  // Verify filterSuspiciousThumbnailsWithVision removes Gemini-flagged indices and fails open on error
+  const visionFiltered = await filterSuspiciousThumbnailsWithVision(
+    [
+      {
+        title: 'Safe Adult Anime Clip',
+        url: 'https://hanime.tv/videos/hentai/safe-1',
+        thumbnail: 'https://cdn.hanime.tv/safe-1.jpg',
+      },
+      {
+        title: 'Untagged Japanese Panel',
+        url: 'https://example.jp/panel/2',
+        thumbnail: 'https://example.jp/panel-2.jpg',
+      },
+    ],
+    'anime panel',
+    {
+      apiKey: 'TEST_GEMINI_KEY',
+      generateContentImpl: async () => ({
+        text: '{"flaggedIndices": [1]}',
+      }),
+    }
+  );
+  assert.equal(visionFiltered.length, 1);
+  assert.equal(visionFiltered[0].title, 'Safe Adult Anime Clip');
+});
+

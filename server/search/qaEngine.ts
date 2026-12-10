@@ -28,7 +28,18 @@ import {
   urlMatchesDomainList,
 } from './intentRouter';
 
-export { isExplicitAdultVideoQuery };
+import {
+  classifyVideoResult,
+  isBlockedByPermanentAbuseGuard,
+  isBlurredBingOvpAdultThumbnail,
+} from './videoClassifier';
+
+export {
+  classifyVideoResult,
+  isBlockedByPermanentAbuseGuard,
+  isBlurredBingOvpAdultThumbnail,
+  isExplicitAdultVideoQuery,
+};
 
 export interface QaFusionItemInput {
   title?: string;
@@ -1223,8 +1234,11 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
       blockedCount++;
       continue;
     }
-    // Permanent Non-Bypassable Minor/CSAM Safety Guard (always active regardless of Safe Mode)
-    if (isBlockedByPermanentMinorSafetyGuard(item, cleanQuery)) {
+    // Permanent Non-Bypassable Minor/CSAM & Abuse Safety Guard (always active regardless of Safe Mode)
+    if (
+      isBlockedByPermanentMinorSafetyGuard(item, cleanQuery) ||
+      isBlockedByPermanentAbuseGuard(item, cleanQuery)
+    ) {
       blockedCount++;
       continue;
     }
@@ -1258,6 +1272,40 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
     if (isVideoMode && isWikimediaDomainOrVideoNoise(item, unwrappedUrl, cleanDomain)) {
       blockedCount++;
       continue;
+    }
+
+    // Run Video Classifier Engine in video mode
+    const videoClassification = isVideoMode
+      ? classifyVideoResult(
+          { ...item, url: unwrappedUrl, displayDomain: cleanDomain },
+          {
+            query: cleanQuery,
+            safeSearchOff: allowUnfiltered,
+            effectiveCategory: resolvedCategory,
+          }
+        )
+      : undefined;
+
+    if (videoClassification) {
+      if (videoClassification.videoKind === 'safety_blocked') {
+        blockedCount++;
+        continue;
+      }
+      if (items.length >= 4 || !('relevanceScore' in item)) {
+        if (videoClassification.videoKind === 'snippet_only_spam') {
+          blockedCount++;
+          continue;
+        }
+        if (
+          videoClassification.action === 'drop' &&
+          (videoClassification.videoKind !== 'short_form_social' ||
+            !isUnfilteredAdultVideoSearch ||
+            preStage1NonVimeoDmCount >= 4)
+        ) {
+          blockedCount++;
+          continue;
+        }
+      }
     }
 
     // In video mode: when (safeSearchOff === true OR category === 'anime') AND nonVimeoDmCount >= 4,
@@ -1363,6 +1411,9 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
       thumbnail: upgradedThumb,
       ...(item.imgSrc !== undefined ? { imgSrc: upgradedImgSrc } : {}),
       ...(item.imageUrl !== undefined ? { imageUrl: upgradedImgSrc } : {}),
+      ...(videoClassification?.thumbNeedsReplacement
+        ? { thumbNeedsReplacement: true }
+        : {}),
     } as T;
 
     stage1Passed.push(cloned);

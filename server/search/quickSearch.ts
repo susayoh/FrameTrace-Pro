@@ -58,10 +58,20 @@ import {
   fetchYouTubeDataApiVideos,
   FreeProviderSearchItem,
 } from './freeProviders';
+import {
+  classifyVideoResult,
+  filterSuspiciousThumbnailsWithVision,
+  isBlockedByPermanentAbuseGuard,
+  isBlurredBingOvpAdultThumbnail,
+} from './videoClassifier';
 
 export {
+  classifyVideoResult,
   extractCleanUrlHostname,
   extractRegistrableDomain,
+  filterSuspiciousThumbnailsWithVision,
+  isBlockedByPermanentAbuseGuard,
+  isBlurredBingOvpAdultThumbnail,
   isUntrustedMediaOrMalwareResult,
   isUntrustedUrl,
   isWikimediaAudioOrTextNoise,
@@ -1092,7 +1102,12 @@ export async function runQuickSearch(
       const animatedQuery = isAnimatedSearchQuery(query);
       const shieldFiltered = combinedResults.filter((item) => {
         if (!item.imgSrc && !item.thumbnail) return false;
-        if (isBlockedByPermanentMinorSafetyGuard(item, query)) return false;
+        if (
+          isBlockedByPermanentMinorSafetyGuard(item, query) ||
+          isBlockedByPermanentAbuseGuard(item, query)
+        ) {
+          return false;
+        }
         if (isAiGeneratorAdBaitOrInfographicSpam(item)) return false;
         if (
           !animatedQuery &&
@@ -1120,7 +1135,7 @@ export async function runQuickSearch(
       const blockedCount = rawImageCount - filteredImagePool.length;
       const merged = deduplicateResults(filteredImagePool, true);
       const deduplicatedCount = filteredImagePool.length - merged.length;
-      const ranked = applyIntentProfileAndBlocklist(merged, profile, blockedDomains).map(
+      let ranked = applyIntentProfileAndBlocklist(merged, profile, blockedDomains).map(
         (item) => {
           const enginesMatched =
             Array.isArray(item.enginesMatched) && item.enginesMatched.length > 0
@@ -1142,6 +1157,16 @@ export async function runQuickSearch(
           };
         }
       );
+
+      if (
+        effectiveSafeSearchOff &&
+        Boolean(process.env.GEMINI_API_KEY) &&
+        ranked.length > 0
+      ) {
+        ranked = await filterSuspiciousThumbnailsWithVision(ranked, query, {
+          timeoutMs: 3500,
+        });
+      }
 
       return {
         results: ranked,
@@ -1316,8 +1341,11 @@ export async function runQuickSearch(
       const maxVimeoDmPerPage = nonVimeoDmCount >= 4 ? 2 : 12;
       let vimeoDmPageCount = 0;
 
-      const cappedVideoResults = finalResults.filter((item) => {
-        if (isBlockedByPermanentMinorSafetyGuard(item, query)) {
+      const preFilteredVideoCandidates = finalResults.filter((item) => {
+        if (
+          isBlockedByPermanentMinorSafetyGuard(item, query) ||
+          isBlockedByPermanentAbuseGuard(item, query)
+        ) {
           return false;
         }
         if (isAiGeneratorAdBaitOrInfographicSpam(item)) {
@@ -1395,12 +1423,85 @@ export async function runQuickSearch(
         return true;
       });
 
-      // Upgrade up to top 24 video results missing a crisp thumbnail to og:image / twitter:image covers,
-      // while ALWAYS preserving the original thumbnail if og:image fails, times out, or returns a placeholder/403.
-      const topSlice = cappedVideoResults.slice(0, 24);
+      // Run Video Classifier Engine (`classifyVideoResult`) on all merged candidates,
+      // drop `'drop'` items (preserving `-80` short_form_social fallback only if < 4 items survive),
+      // sort using `scoreAdjustment`, and flag `thumbNeedsReplacement` (including blurred Bing OVP thumbs).
+      const keptOrDemotedEntries: Array<{
+        item: (typeof preFilteredVideoCandidates)[number] & {
+          thumbNeedsReplacement?: boolean;
+        };
+        sortScore: number;
+        originalIdx: number;
+      }> = [];
+      const fallbackEntries: Array<{
+        item: (typeof preFilteredVideoCandidates)[number] & {
+          thumbNeedsReplacement?: boolean;
+        };
+        sortScore: number;
+        originalIdx: number;
+      }> = [];
+
+      preFilteredVideoCandidates.forEach((candidate, idx) => {
+        const classification = classifyVideoResult(candidate, {
+          query,
+          safeSearchOff: effectiveSafeSearchOff,
+          effectiveCategory,
+        });
+
+        if (
+          classification.videoKind === 'safety_blocked' ||
+          classification.videoKind === 'snippet_only_spam'
+        ) {
+          return;
+        }
+
+        const baseScore =
+          typeof candidate.qaScore === 'number' ? candidate.qaScore : 50;
+        const enrichedCandidate = {
+          ...candidate,
+          ...(classification.thumbNeedsReplacement
+            ? { thumbNeedsReplacement: true }
+            : {}),
+        };
+
+        if (classification.action === 'drop') {
+          if (classification.videoKind === 'short_form_social') {
+            fallbackEntries.push({
+              item: enrichedCandidate,
+              sortScore: baseScore - 80,
+              originalIdx: idx,
+            });
+          }
+          return;
+        }
+
+        keptOrDemotedEntries.push({
+          item: enrichedCandidate,
+          sortScore: baseScore + classification.scoreAdjustment,
+          originalIdx: idx,
+        });
+      });
+
+      const activeVideoEntries =
+        keptOrDemotedEntries.length >= 4
+          ? keptOrDemotedEntries
+          : [...keptOrDemotedEntries, ...fallbackEntries];
+
+      activeVideoEntries.sort((a, b) =>
+        b.sortScore !== a.sortScore
+          ? b.sortScore - a.sortScore
+          : a.originalIdx - b.originalIdx
+      );
+
+      const classifiedVideoResults = activeVideoEntries.map((entry) => entry.item);
+
+      // Upgrade up to top 24 video results missing a crisp thumbnail (or flagged with thumbNeedsReplacement,
+      // including blurred Bing OVP thumbnails) to og:image / twitter:image / <video poster> covers,
+      // while ALWAYS preserving the original thumbnail if scraping fails, times out, or returns a placeholder/403.
+      const topSlice = classifiedVideoResults.slice(0, 24);
       const originalThumbs = topSlice.map((item) => item.thumbnail || item.imgSrc);
-      const restSlice = cappedVideoResults.slice(24);
-      const enrichedTop = await enrichMissingThumbnails(topSlice, 24, { timeoutMs: 2500 });
+      const restSlice = classifiedVideoResults.slice(24);
+      const enrichedTop = await enrichMissingThumbnails(topSlice, 24, { timeoutMs: 2800 });
       const preservedTop = enrichedTop.map((item, idx) => {
         const origThumb = originalThumbs[idx];
         if (!item.thumbnail && origThumb) {
@@ -1409,6 +1510,18 @@ export async function runQuickSearch(
         return item;
       });
       finalResults = [...preservedTop, ...restSlice];
+    }
+
+    // Optional Visual Minor-Safety Batch Filter when effectiveSafeSearchOff === true and GEMINI_API_KEY is configured
+    if (
+      tab === 'videos' &&
+      effectiveSafeSearchOff &&
+      Boolean(process.env.GEMINI_API_KEY) &&
+      finalResults.length > 0
+    ) {
+      finalResults = await filterSuspiciousThumbnailsWithVision(finalResults, query, {
+        timeoutMs: 3500,
+      });
     }
 
     return {
