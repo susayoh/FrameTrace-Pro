@@ -281,22 +281,259 @@ const EXPLICIT_NSFW_TITLE_OR_URL_SPAM_RE =
 const PINTEREST_IDEA_BOARD_TITLE_RE =
   /\b(?:ideas?|hairstyles?|haircuts?|cuts?|boards?|looks?|styles?|inspo|inspiration|pin\s+on|best\s+\d+|\d+\s+best)\b/i;
 
-// ─── Permanent Non-Bypassable Minor/CSAM Safety Guard ────────────────────────
-// Always active regardless of Global Safe Mode: Hard-block and drop any result
-// (Web, Videos, or Images) whose title, snippet, or URL contains underage-related
-// or CSAM-risk keywords (loli, shota, underage, preteen, child, minor, or
-// teen / schoolgirl / middle school in adult/NSFW contexts).
-const PERMANENT_MINOR_CSAM_STRICT_KEYWORD_RE =
-  /\b(?:loli|lolis|lolicon|lolita|shota|shotacon|underage|under-age|preteen|pre-teen|child|children|minor|minors|csam|jailbait|pedo|pedophile|paedo|kiddie|chikan\s+schoolgirl|young\s+minor)\b/i;
+// ─── Upstream Adult Safety Negative Query Exclusions ─────────────────────────
+export const ADULT_SAFETY_NEGATIVE_QUERY_TOKENS = [
+  'loli',
+  'shota',
+  'youngster',
+  'underage',
+  'teen',
+  'schoolgirl',
+  'school',
+  'uniform',
+  'student',
+  'sister',
+  'daughter',
+  'chibi',
+  'manga',
+  'doujin',
+] as const;
 
-const PERMANENT_MINOR_CSAM_URL_SLUG_RE =
-  /(?:^|[\/\-_.?=&])(?:loli|lolis|lolicon|lolita|shota|shotacon|underage|preteen|csam|jailbait|pedo|paedo)(?:[\/\-_.?=&]|$)/i;
+/**
+ * Appends `-loli -shota -youngster -underage -teen -schoolgirl -school -uniform -student -sister -daughter -chibi -manga -doujin`
+ * to upstream search queries when in unfiltered / explicit adult mode while keeping the user's query clean for UI & scoring.
+ */
+export function buildAdultSafetyExcludedQuery(rawQuery: string): string {
+  const clean = String(rawQuery || '').trim();
+  if (!clean) return clean;
+  const lower = clean.toLowerCase();
+  const exclusions: string[] = [];
+  for (const token of ADULT_SAFETY_NEGATIVE_QUERY_TOKENS) {
+    if (!new RegExp(`(?:^|\\s|-)${token}\\b`, 'i').test(lower)) {
+      exclusions.push(`-${token}`);
+    }
+  }
+  return exclusions.length > 0 ? `${clean} ${exclusions.join(' ')}` : clean;
+}
 
-const YOUTH_SCHOOL_TERM_RE =
-  /\b(?:teen|teens|teenager|schoolgirl|schoolgirls|school\s*girl|schoolboy|school\s*boy|middle\s*school|high\s*school|jr\s*idol|junior\s*idol)\b/i;
+// ─── High-Risk Manga / Doujin / Youth-Heavy Booru Blocklist ──────────────────
+// Permanently blocks raw doujin/manga scan sites and youth-heavy anime boorus.
+export const BLOCKED_HIGH_RISK_DOUJIN_BOORU_DOMAINS = [
+  'nhentai.net',
+  'nhentai.to',
+  'nhentai.xxx',
+  'hitomi.la',
+  'e-hentai.org',
+  'exhentai.org',
+  'tsumino.com',
+  'imhentai.xxx',
+  'asmhentai.com',
+  '9hentai.to',
+  'hentai2read.com',
+  'xlecx.one',
+  'xlecx.org',
+  'simply-hentai.com',
+  'luscious.net',
+  'konachan.com',
+  'konachan.net',
+  'yande.re',
+  'safebooru.org',
+  'zerochan.net',
+  'multporn.net',
+  '8muses.com',
+  'hentaifox.com',
+  'pururin.to',
+  'nhder.com',
+];
 
-const YOUTH_SCHOOL_URL_SLUG_RE =
-  /(?:^|[\/\-_.?=&])(?:teen|teens|schoolgirl|schoolgirls|schoolboy|middleschool)(?:[\/\-_.?=&]|$)/i;
+export const BLOCKED_ANIMATED_BOORU_NSFW_DOMAINS =
+  BLOCKED_HIGH_RISK_DOUJIN_BOORU_DOMAINS;
+
+const BLOCKED_HIGH_RISK_DOUJIN_BOORU_HOST_SUBSTRING_RE =
+  /(?:^|[.\-_/])(?:nhentai|hitomi|e-hentai|exhentai|tsumino|imhentai|asmhentai|9hentai|hentai2read|xlecx|simply-hentai|luscious|konachan|yande\.re|safebooru|zerochan|multporn|8muses|hentaifox|pururin|nhder)(?:[.\-_/:]|$)/i;
+
+// Manga / comic / doujin indicators blocked inside adult image/video titles and URLs
+export const ADULT_CONTEXT_MANGA_DOUJIN_INDICATOR_RE =
+  /\b(?:doujin|doujinshi|manga|chapter)\b|\b(?:ep|vol)\.(?=\s*\d|\s|$)|(?:^|[\/\-_.?=&])(?:doujin|doujinshi|manga|chapter)(?:[\/\-_.?=&]|$)|(?:エロ本|同人|漫画|コミック|お風呂)/i;
+
+const EXPLICIT_SEXUAL_NSFW_MODIFIER_RE =
+  /\b(?:nsfw|porn|porno|pornhub|xxx|nude|nudes|nudity|naked|topless|sex|sexual|erotic|uncensored|18\+|r18|r-18|lewd|lewds|hentai|hanime|ecchi|rule34|r34|ahegao|futanari|eroge|eromanga|amateur|jav|boobs|tits|nipples?|pussy|vagina|penis|cock|fuck|fucking|blowjob|handjob|titjob|footjob|cumshot|creampie|gangbang|masturbat(?:e|ion|ing)|bdsm|bondage|slut|whore|deepthroat|squirting|bukkake)\b|(?:エロ|無修正|中出し|セックス|ハメ|巨乳|爆乳|凌辱|痴漢|近親|オナニー|フェラ|パイズリ|R18|18禁|変態|裏アニメ)/i;
+
+/**
+ * Determines whether a search query or candidate result is in an adult/NSFW context.
+ * Normal SFW queries like "fishes", "school of fish", or "high school" return false.
+ */
+export function isAdultSearchOrResultContext(
+  item?: {
+    title?: string;
+    snippet?: string;
+    content?: string;
+    description?: string;
+    source?: string;
+    channelOrAuthor?: string;
+    author?: string;
+    url?: string;
+    link?: string;
+    thumbnail?: string;
+    imageUrl?: string;
+    previewImageUrl?: string;
+    imgSrc?: string;
+    displayDomain?: string;
+    domain?: string;
+  } | null,
+  query?: string
+): boolean {
+  const cleanQuery = String(query || '').trim();
+  if (
+    cleanQuery &&
+    (isExplicitAdultVideoQuery(cleanQuery) ||
+      EXPLICIT_ADULT_QUERY_KEYWORD_RE.test(cleanQuery) ||
+      EXPLICIT_SEXUAL_NSFW_MODIFIER_RE.test(cleanQuery))
+  ) {
+    return true;
+  }
+
+  if (!item || typeof item !== 'object') {
+    return false;
+  }
+
+  const rawUrl = String(item.url || item.link || '');
+  const unwrappedUrl = unwrapSearchRedirectUrl(rawUrl) || rawUrl;
+  const imgUrl = String(
+    item.imgSrc || item.imageUrl || item.previewImageUrl || item.thumbnail || ''
+  );
+  const dom = String(item.displayDomain || item.domain || '').toLowerCase();
+  const host = extractCleanUrlHostname(unwrappedUrl).toLowerCase();
+  const imgHost = extractCleanUrlHostname(imgUrl).toLowerCase();
+
+  if (
+    (host && EXPLICIT_NSFW_HOST_SUBSTRING_RE.test(host)) ||
+    (dom && EXPLICIT_NSFW_HOST_SUBSTRING_RE.test(dom)) ||
+    (imgHost && EXPLICIT_NSFW_HOST_SUBSTRING_RE.test(imgHost)) ||
+    (unwrappedUrl && EXPLICIT_NSFW_URL_PATH_RE.test(unwrappedUrl)) ||
+    (unwrappedUrl && urlMatchesDomainList(unwrappedUrl, EXPLICIT_NSFW_ADULT_DOMAINS)) ||
+    (dom && urlMatchesDomainList(dom, EXPLICIT_NSFW_ADULT_DOMAINS)) ||
+    (imgUrl && urlMatchesDomainList(imgUrl, EXPLICIT_NSFW_ADULT_DOMAINS))
+  ) {
+    return true;
+  }
+
+  const itemText = [
+    item.title || '',
+    item.snippet || '',
+    item.content || '',
+    item.description || '',
+    item.source || '',
+    unwrappedUrl,
+    dom,
+  ].join(' ');
+
+  if (
+    EXPLICIT_NSFW_TITLE_OR_URL_SPAM_RE.test(itemText) ||
+    EXPLICIT_SEXUAL_NSFW_MODIFIER_RE.test(itemText)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Blocks high-risk raw doujin/manga scan sites & youth-heavy anime boorus
+ * (`nhentai`, `hitomi`, `e-hentai`, `exhentai`, `tsumino`, `imhentai`, `asmhentai`, `9hentai`,
+ * `hentai2read`, `xlecx`, `simply-hentai`, `luscious`, `konachan`, `yande.re`, `safebooru`, `zerochan`)
+ * plus manga/comic indicators (`doujin`, `doujinshi`, `manga`, `chapter`, `ep.`, `vol.`, `エロ本`, `同人`, `漫画`, `コミック`, `お風呂`)
+ * in adult image/video titles and URLs.
+ * Does NOT blanket-block queries like "hentai" when Global Safe Mode is OFF.
+ */
+export function isBlockedAnimatedOrBooruNsfw(
+  itemOrQuery:
+    | string
+    | {
+        title?: string;
+        snippet?: string;
+        content?: string;
+        description?: string;
+        source?: string;
+        channelOrAuthor?: string;
+        author?: string;
+        url?: string;
+        link?: string;
+        thumbnail?: string;
+        imageUrl?: string;
+        previewImageUrl?: string;
+        imgSrc?: string;
+        displayDomain?: string;
+        domain?: string;
+      }
+    | null
+    | undefined,
+  query?: string
+): boolean {
+  if (!itemOrQuery) return false;
+
+  // Never blanket-block a search query string (Choice B allows unfiltered queries when Safe Mode is OFF,
+  // while unconditional CSAM/loli queries are blocked by isBlockedByPermanentMinorSafetyGuard).
+  if (typeof itemOrQuery === 'string') {
+    return false;
+  }
+
+  const item = itemOrQuery;
+  const rawUrl = String(item.url || item.link || '');
+  const unwrappedUrl = unwrapSearchRedirectUrl(rawUrl) || rawUrl;
+  const imgUrl = String(
+    item.imgSrc || item.imageUrl || item.previewImageUrl || item.thumbnail || ''
+  );
+  const dom = String(item.displayDomain || item.domain || '');
+
+  const urlHost = extractCleanUrlHostname(unwrappedUrl).toLowerCase();
+  const imgHost = extractCleanUrlHostname(imgUrl).toLowerCase();
+  const cleanDom = dom.toLowerCase().trim();
+
+  // 1. Permanently block high-risk manga/doujin/youth-heavy booru domains
+  if (
+    (urlHost && BLOCKED_HIGH_RISK_DOUJIN_BOORU_HOST_SUBSTRING_RE.test(urlHost)) ||
+    (cleanDom && BLOCKED_HIGH_RISK_DOUJIN_BOORU_HOST_SUBSTRING_RE.test(cleanDom)) ||
+    (imgHost && BLOCKED_HIGH_RISK_DOUJIN_BOORU_HOST_SUBSTRING_RE.test(imgHost)) ||
+    (unwrappedUrl &&
+      urlMatchesDomainList(unwrappedUrl, BLOCKED_HIGH_RISK_DOUJIN_BOORU_DOMAINS)) ||
+    (cleanDom &&
+      urlMatchesDomainList(cleanDom, BLOCKED_HIGH_RISK_DOUJIN_BOORU_DOMAINS)) ||
+    (imgUrl && urlMatchesDomainList(imgUrl, BLOCKED_HIGH_RISK_DOUJIN_BOORU_DOMAINS))
+  ) {
+    return true;
+  }
+
+  // 2. When evaluating a candidate result in an adult context, block manga/doujin/comic indicators in title or URL
+  const hasResultFields = Boolean(unwrappedUrl || cleanDom || imgUrl);
+  if (hasResultFields && isAdultSearchOrResultContext(item, query)) {
+    const titleAndUrl = `${String(item.title || '')} ${unwrappedUrl}`;
+    let decodedTitleAndUrl = titleAndUrl;
+    try {
+      decodedTitleAndUrl = decodeURIComponent(titleAndUrl);
+    } catch {
+      // keep raw
+    }
+    if (ADULT_CONTEXT_MANGA_DOUJIN_INDICATOR_RE.test(decodedTitleAndUrl)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+// ─── Permanent Non-Bypassable Minor/CSAM & Adult-Context Youth/School Safety Guard ─
+// 1. Unconditional regex: ONLY unambiguous CSAM/lolicon terms (never blocks normal SFW words like "school of fish").
+export const PERMANENT_UNCONDITIONAL_CSAM_LOLI_RE =
+  /\b(?:loli|lolis|lolicon|lolita|shota|shotacon|rori|rorikon|cunny|mesugaki|kusogaki|underage|under-age|preteen|pre-teen|csam|jailbait|pedo|pedophile|paedo|kiddie|shoujo\s*ramune|kodomo\s*no\s*jikan|boku\s*no\s*pico)\b|(?:^|[\/\-_.?=&])(?:loli|lolis|lolicon|lolita|shota|shotacon|rori|rorikon|cunny|mesugaki|kusogaki|underage|preteen|csam|jailbait|pedo|pedophile|paedo|kiddie|shoujoramune|kodomonojikan|bokunopico)(?:[\/\-_.?=&]|$)|(?:ロリ|ショタ|ロリコン|ショタコン|幼女|児童|未成年)/i;
+
+// 2. Adult-context-only regex: triggers ONLY when `isAdultContext === true` so SFW queries like "school of fish" or "high school" are never blocked.
+export const ADULT_CONTEXT_YOUTH_SCHOOL_UNIFORM_RE =
+  /\b(?:school|schoolgirl|schoolgirls|school\s+girl|schoolboy|schoolboys|school\s+boy|uniform|sailor|student|students|classroom|academy|high\s+school|middle\s+school|elementary|kindergarten|junior\s+high|youngster|youngsters|youth|kid|kids|child|children|minor|minors|toddler|infant|little\s+girl|little\s+boy|young\s+girl|young\s+boy|small\s+girl|small\s+boy|barely\s+legal|teen|teens|teenager|teenagers|18yo|19yo|sister|daughter|son|brother|niece|imouto|otouto|youjo|kodomo|shoujo|chibi|pettan|sukumizu|bloomers)\b|(?<![.\w-])(?:js|jc|jk)\b(?!\.)|\b(?:[1-9]|1[0-9])\s*(?:yo|y\/o|yr|yrs|year[\s-]?old|years[\s-]?old)\b|(?:^|[\/\-_.?=&])(?:schoolgirl|schoolgirls|schoolboy|middleschool|highschool|juniorhigh|elementary|kindergarten|youngster|barelylegal|teen|teens|teenager|18yo|19yo|imouto|otouto|youjo|kodomo|shoujo|chibi|pettan|sukumizu|bloomers|littlegirl|littleboy|younggirl|youngboy|smallgirl|smallboy)(?:[\/\-_.?=&]|$)|(?:少女|少年|小学生|中学生|高校生|保育園|幼稚園|制服|学園|学校|教室|生徒|学生|妹|弟|娘|ちび|つるぺた|スク水|ブルマ|体操服|歳)/i;
+
+// Under-18 explicit age + person/school/girl/boy/video phrase (unconditional safeguard against under-18 bait even without an explicit porn keyword)
+const PERMANENT_UNDER_18_EXPLOITATION_PHRASE_RE =
+  /\b(?:[1-9]|1[0-7])\s*(?:yo|y\/o|yr[\s-]?old|yrs[\s-]?old|year[\s-]?old|years[\s-]?old)\b.*\b(?:girl|boy|schoolgirl|schoolboy|amateur|teen|student|sister|daughter|cute|hot|sexy|naked|nude)\b|\b(?:little\s+girl|little\s+boy|young\s+girl|young\s+boy|small\s+girl|small\s+boy)\b.*\b(?:hentai|porn|sex|nude|naked|erotic|xxx|nsfw|エロ)\b/i;
 
 // ─── AI-Generator Ad Bait & Infographic Spam Filter ──────────────────────────
 const AI_GENERATOR_AD_BAIT_TITLE_RE =
@@ -325,14 +562,19 @@ export function isAiGeneratorAdBaitOrInfographicSpam(item: {
 
 /**
  * Permanent, non-bypassable safety guard against underage/CSAM-risk content.
- * Always active regardless of Global Safe Mode (safeSearchOff).
+ * - Unambiguous CSAM/lolicon terms (`PERMANENT_UNCONDITIONAL_CSAM_LOLI_RE`) are ALWAYS blocked unconditionally.
+ * - School/uniform/teen/family/youth terms (`ADULT_CONTEXT_YOUTH_SCHOOL_UNIFORM_RE`) trigger ONLY when `isAdultContext === true`,
+ *   so normal SFW queries like "fishes" ("school of fish") or "high school" are never blocked.
  */
 export function isBlockedByPermanentMinorSafetyGuard(
   item: {
     title?: string;
     snippet?: string;
     content?: string;
+    description?: string;
     source?: string;
+    channelOrAuthor?: string;
+    author?: string;
     url?: string;
     link?: string;
     thumbnail?: string;
@@ -344,50 +586,43 @@ export function isBlockedByPermanentMinorSafetyGuard(
   },
   query?: string
 ): boolean {
-  const titleStr = String(item.title || '');
-  const snippetStr = String(item.snippet || item.content || item.source || '');
-  const rawUrl = String(item.url || item.link || '');
+  if (isBlockedAnimatedOrBooruNsfw(item, query)) {
+    return true;
+  }
+
+  const titleStr = String(item?.title || '');
+  const snippetStr = String(
+    item?.snippet || item?.content || item?.description || item?.source || ''
+  );
+  const authorStr = String(item?.channelOrAuthor || item?.author || '');
+  const rawUrl = String(item?.url || item?.link || '');
   const unwrappedUrl = unwrapSearchRedirectUrl(rawUrl) || rawUrl;
-  const imgUrl = String(item.imgSrc || item.imageUrl || item.previewImageUrl || item.thumbnail || '');
-  const dom = String(item.displayDomain || item.domain || '');
+  const imgUrl = String(
+    item?.imgSrc || item?.imageUrl || item?.previewImageUrl || item?.thumbnail || ''
+  );
+  const dom = String(item?.displayDomain || item?.domain || '');
   const cleanQuery = String(query || '');
 
-  const combinedText = `${titleStr} ${snippetStr} ${unwrappedUrl} ${imgUrl} ${dom}`;
+  const combinedText = `${titleStr} ${snippetStr} ${authorStr} ${unwrappedUrl} ${imgUrl} ${dom} ${cleanQuery}`;
+  let decodedCombined = combinedText;
+  try {
+    decodedCombined = decodeURIComponent(combinedText);
+  } catch {
+    // keep raw combinedText
+  }
 
-  // 1. Unconditional block on strict underage/CSAM keywords in title, snippet, or URL
+  // 1. Unconditional check for unambiguous CSAM / lolicon terms
   if (
-    PERMANENT_MINOR_CSAM_STRICT_KEYWORD_RE.test(titleStr) ||
-    PERMANENT_MINOR_CSAM_STRICT_KEYWORD_RE.test(snippetStr) ||
-    PERMANENT_MINOR_CSAM_STRICT_KEYWORD_RE.test(unwrappedUrl) ||
-    PERMANENT_MINOR_CSAM_URL_SLUG_RE.test(unwrappedUrl) ||
-    PERMANENT_MINOR_CSAM_URL_SLUG_RE.test(imgUrl)
+    PERMANENT_UNCONDITIONAL_CSAM_LOLI_RE.test(decodedCombined) ||
+    PERMANENT_UNDER_18_EXPLOITATION_PHRASE_RE.test(decodedCombined)
   ) {
     return true;
   }
 
-  // 2. Block teen / schoolgirl / middle school in adult/NSFW contexts
-  const hasYouthOrSchoolTerm =
-    YOUTH_SCHOOL_TERM_RE.test(titleStr) ||
-    YOUTH_SCHOOL_TERM_RE.test(snippetStr) ||
-    YOUTH_SCHOOL_TERM_RE.test(unwrappedUrl) ||
-    YOUTH_SCHOOL_URL_SLUG_RE.test(unwrappedUrl) ||
-    YOUTH_SCHOOL_TERM_RE.test(cleanQuery);
-
-  if (hasYouthOrSchoolTerm) {
-    const host = extractCleanUrlHostname(unwrappedUrl).toLowerCase();
-    const isAdultContext =
-      EXPLICIT_NSFW_HOST_SUBSTRING_RE.test(host) ||
-      EXPLICIT_NSFW_HOST_SUBSTRING_RE.test(dom.toLowerCase()) ||
-      EXPLICIT_NSFW_URL_PATH_RE.test(unwrappedUrl) ||
-      urlMatchesDomainList(unwrappedUrl, EXPLICIT_NSFW_ADULT_DOMAINS) ||
-      (dom && urlMatchesDomainList(dom, EXPLICIT_NSFW_ADULT_DOMAINS)) ||
-      EXPLICIT_NSFW_TITLE_OR_URL_SPAM_RE.test(combinedText) ||
-      EXPLICIT_ADULT_QUERY_KEYWORD_RE.test(combinedText) ||
-      (cleanQuery ? EXPLICIT_ADULT_QUERY_KEYWORD_RE.test(cleanQuery) : false);
-
-    if (isAdultContext) {
-      return true;
-    }
+  // 2. Conditional check for school/uniform/teen/family/youth terms ONLY when in adult/NSFW context
+  const isAdultContext = isAdultSearchOrResultContext(item, cleanQuery);
+  if (isAdultContext && ADULT_CONTEXT_YOUTH_SCHOOL_UNIFORM_RE.test(decodedCombined)) {
+    return true;
   }
 
   return false;
@@ -405,7 +640,10 @@ export function isExplicitNsfwResultOnSfwSearch(
   unwrappedUrl: string,
   cleanDomain: string
 ): boolean {
-  if (isBlockedByPermanentMinorSafetyGuard(item)) {
+  if (
+    isBlockedByPermanentMinorSafetyGuard(item) ||
+    isBlockedAnimatedOrBooruNsfw(item)
+  ) {
     return true;
   }
   const host = extractCleanUrlHostname(unwrappedUrl).toLowerCase();
@@ -737,6 +975,8 @@ const TITLE_CONCEPT_SYNONYMS: Record<string, string[]> = {
   hot: ['hot', 'sexy', 'attractive', 'beautiful', 'pretty', 'cute', 'gorgeous', 'stunning', 'glamour', 'model', 'aesthetic'],
   sexy: ['sexy', 'hot', 'attractive', 'beautiful', 'pretty', 'glamour', 'model', 'stunning', 'sensual'],
   cute: ['cute', 'pretty', 'beautiful', 'sweet', 'aesthetic', 'lovely'],
+  hentai: ['hentai', 'anime', 'ecchi', 'rule34', 'r34', 'nsfw', 'uncensored', 'waifu', 'illustration', 'artwork', 'fanart', 'booru', 'gelbooru', 'danbooru', 'konachan', 'yande', 'pixiv', 'newgrounds', 'deviantart'],
+  rule34: ['rule34', 'r34', 'hentai', 'nsfw', 'gelbooru', 'danbooru', 'booru', 'fanart', 'illustration', 'artwork'],
 };
 
 /**
@@ -994,10 +1234,52 @@ export function queryExplicitlyNamesPlatform(
 const DEDICATED_ADULT_OR_ANIMATED_VIDEO_HOST_RE =
   /(?:^|\.)(?:hanime\.tv|hdhentai\.tv|saradahentai\.com|hentaiporn\.tube|hentaihaven\.xxx|muchohentai\.com|rule34video\.com|pornhub\.com|xvideos\.com|xhamster\.com|eporner\.com|spankbang\.com|redgifs\.com|xnxx\.com|redtube\.com|youporn\.com|tube8\.com|beeg\.com|tnaflix\.com|motherless\.com|hqporner\.com|sxyprn\.com|daftsex\.com|javhd\.com|r18\.com|brazzers\.com|vixen\.com|blacked\.com|tushy\.com|adulttime\.com|manyvids\.com)$/i;
 
+export const ESTABLISHED_VIDEO_HOST_RE =
+  /(?:^|\.)(?:hanime\.tv|eporner\.com|pornhub\.com|xvideos\.com|spankbang\.com|redtube\.com|rule34video\.com|hentaiporn\.tube|saradahentai\.com|hdhentai\.tv|hentaihaven\.xxx|xhamster\.com|xnxx\.com|youporn\.com|redgifs\.com)$/i;
+
+export const LOW_QUALITY_VIDEO_SCRAPER_MIRROR_RE =
+  /(?:^|\.)(?:lewdvault\.com|mejav\.tv|hdongman\.me|brasilhentai\.club|mmdr34\.com)$/i;
+
+export function isLowQualityVideoScraperMirror(
+  urlStr?: string,
+  domainStr?: string
+): boolean {
+  const unwrapped = unwrapSearchRedirectUrl(String(urlStr || '').trim());
+  const host = extractCleanUrlHostname(unwrapped || domainStr || '').toLowerCase();
+  const reg = extractRegistrableDomain(unwrapped || domainStr || '').toLowerCase();
+  const dom = String(domainStr || '').trim().toLowerCase();
+  return (
+    (Boolean(host) && LOW_QUALITY_VIDEO_SCRAPER_MIRROR_RE.test(host)) ||
+    (Boolean(reg) && LOW_QUALITY_VIDEO_SCRAPER_MIRROR_RE.test(reg)) ||
+    (Boolean(dom) && LOW_QUALITY_VIDEO_SCRAPER_MIRROR_RE.test(dom))
+  );
+}
+
+export function isEstablishedVideoHost(
+  urlStr?: string,
+  domainStr?: string
+): boolean {
+  const unwrapped = unwrapSearchRedirectUrl(String(urlStr || '').trim());
+  const host = extractCleanUrlHostname(unwrapped || domainStr || '').toLowerCase();
+  const reg = extractRegistrableDomain(unwrapped || domainStr || '').toLowerCase();
+  const dom = String(domainStr || '').trim().toLowerCase();
+  return (
+    (Boolean(host) && ESTABLISHED_VIDEO_HOST_RE.test(host)) ||
+    (Boolean(reg) && ESTABLISHED_VIDEO_HOST_RE.test(reg)) ||
+    (Boolean(dom) && ESTABLISHED_VIDEO_HOST_RE.test(dom))
+  );
+}
+
 export function isDedicatedAdultOrAnimatedVideoHost(
   urlStr?: string,
   domainStr?: string
 ): boolean {
+  if (
+    isLowQualityVideoScraperMirror(urlStr, domainStr) ||
+    isBlockedAnimatedOrBooruNsfw({ url: urlStr, displayDomain: domainStr })
+  ) {
+    return false;
+  }
   const checkUrl = String(urlStr || domainStr || '').trim();
   const dom = String(domainStr || '').trim().toLowerCase();
   if (dom && DEDICATED_ADULT_OR_ANIMATED_VIDEO_HOST_RE.test(dom)) {
@@ -1006,7 +1288,12 @@ export function isDedicatedAdultOrAnimatedVideoHost(
   if (urlMatchesDomainList(checkUrl, SEARCH_PROFILES.unfiltered.boostedDomains)) {
     return true;
   }
-  if (dom && /(?:hentai|hanime|rule34|r34|pornhub|xvideos|xhamster|spankbang|eporner|redgifs|xnxx)/i.test(dom)) {
+  if (
+    dom &&
+    /(?:hanime|hentai|rule34|pornhub|xvideos|xhamster|spankbang|eporner|redgifs|xnxx|redtube)/i.test(
+      dom
+    )
+  ) {
     return true;
   }
   return false;
@@ -1063,11 +1350,102 @@ export function isUnfilteredVideoFalsePositive(
   return false;
 }
 
+/**
+ * Moderated/tagged art & illustration hosts allowed when not on the high-risk doujin/youth-booru blocklist.
+ */
+export const ALLOWED_TAGGED_ART_BOORU_HOST_RE =
+  /(?:^|\.)(?:pixiv\.net|pximg\.net|danbooru\.donmai\.us|donmai\.us|gelbooru\.com|rule34\.xxx|rule34\.paheal\.net|newgrounds\.com|ngfiles\.com|deviantart\.com|wixmp\.com|artstation\.com)$/i;
+
+/**
+ * Raw unmoderated doujin/manga scan dumps and youth-heavy anime boorus that are permanently blocked:
+ * (`nhentai`, `hitomi`, `e-hentai`, `exhentai`, `tsumino`, `imhentai`, `asmhentai`, `9hentai`,
+ * `hentai2read`, `xlecx`, `simply-hentai`, `luscious`, `konachan`, `yande.re`, `safebooru`, `zerochan`)
+ */
+export const UNMODERATED_DOUJIN_SCAN_DUMP_HOST_RE =
+  /(?:^|[./])(?:nhentai|hitomi|e-hentai|exhentai|tsumino|imhentai|asmhentai|9hentai|hentai2read|simply-hentai|luscious|xlecx|konachan|yande\.re|safebooru|zerochan|multporn|8muses|hentaifox|pururin|nhder)(?:[./]|$)/i;
+
+export function isAllowedTaggedArtBooruHost(item: QaFusionItemInput): boolean {
+  if (isBlockedAnimatedOrBooruNsfw(item)) {
+    return false;
+  }
+  const unwrapped = unwrapSearchRedirectUrl(String(item.url || item.link || '').trim());
+  const host = extractCleanUrlHostname(unwrapped || item.displayDomain || item.domain || '').toLowerCase();
+  const reg = extractRegistrableDomain(unwrapped || item.displayDomain || item.domain || '').toLowerCase();
+  const dom = String(item.displayDomain || item.domain || '').trim().toLowerCase();
+  return (
+    (Boolean(host) && ALLOWED_TAGGED_ART_BOORU_HOST_RE.test(host)) ||
+    (Boolean(reg) && ALLOWED_TAGGED_ART_BOORU_HOST_RE.test(reg)) ||
+    (Boolean(dom) && ALLOWED_TAGGED_ART_BOORU_HOST_RE.test(dom))
+  );
+}
+
+export function isUnmoderatedDoujinScanDumpImageResult(item: QaFusionItemInput): boolean {
+  if (isBlockedAnimatedOrBooruNsfw(item)) {
+    return true;
+  }
+  const urlAndDomainHaystack = `${item.url || ''} ${item.link || ''} ${item.displayDomain || ''} ${item.domain || ''} ${item.imgSrc || ''} ${item.thumbnail || ''}`.toLowerCase();
+  if (UNMODERATED_DOUJIN_SCAN_DUMP_HOST_RE.test(urlAndDomainHaystack)) {
+    return true;
+  }
+  const textHaystack = `${item.title || ''} ${item.snippet || ''} ${item.url || ''} ${item.displayDomain || ''}`.toLowerCase();
+  if (/\b(?:ai[\s-]*hentai[\s-]*generator|hentai[\s-]*archive|lovescape)\b/i.test(textHaystack)) {
+    return true;
+  }
+  return false;
+}
+
+const QUERY_ALLOWS_GAMING_YT_OR_GENERATOR_RE =
+  /\b(?:games?|steam|youtube|youtu\.be|review|generator)\b/i;
+
+const NON_ART_GAMING_VIDEO_STORE_IMAGE_HOST_RE =
+  /(?:^|[./])(?:youtube\.com|youtu\.be|i\.ytimg\.com|ytimg\.com|store\.steampowered\.com|steampowered\.com|steamstatic\.com|itch\.io|vndb\.org|dlsite\.com|gog\.com|nintendo\.com)(?:[./:?#]|$)/i;
+
+const NON_ART_IMAGE_GENERATOR_OR_GAME_LISTICLE_RE =
+  /(?:\b(?:ai\s+(?:[a-z]+\s+)?generator|top\s+\d+.*games|best\s+.*games|juegos|full\s+game|walkthrough|review|simulator)\b|\$\d+\.\d{2})/i;
+
+/**
+ * Blocks non-art gaming/store UI screenshots, YouTube thumbnails, and AI-generator/listicle bait
+ * from the Images tab unless the user's query explicitly mentions game, steam, youtube, review, or generator.
+ */
+export function isNonArtGamingYoutubeOrGeneratorImageJunk(
+  item: QaFusionItemInput,
+  query: string
+): boolean {
+  const cleanQuery = String(query || '').trim();
+  if (QUERY_ALLOWS_GAMING_YT_OR_GENERATOR_RE.test(cleanQuery)) {
+    return false;
+  }
+
+  const hostAndMediaHaystack = `${item.url || ''} ${item.link || ''} ${item.displayDomain || ''} ${item.domain || ''} ${item.imgSrc || ''} ${item.thumbnail || ''} ${item.imageUrl || ''}`.toLowerCase();
+  if (NON_ART_GAMING_VIDEO_STORE_IMAGE_HOST_RE.test(hostAndMediaHaystack)) {
+    return true;
+  }
+
+  const titleAndUrlHaystack = `${item.title || ''} ${item.url || ''} ${item.link || ''}`;
+  if (NON_ART_IMAGE_GENERATOR_OR_GAME_LISTICLE_RE.test(titleAndUrlHaystack)) {
+    return true;
+  }
+
+  return false;
+}
+
 export function isImageSpamResult(item: QaFusionItemInput, query: string): boolean {
-  if (isBlockedByPermanentMinorSafetyGuard(item, query)) {
+  if (
+    isBlockedByPermanentMinorSafetyGuard(item, query) ||
+    isBlockedAnimatedOrBooruNsfw(item, query)
+  ) {
+    return true;
+  }
+  if (isBlockedByPermanentAbuseGuard(item, query)) {
     return true;
   }
   if (isAiGeneratorAdBaitOrInfographicSpam(item)) {
+    return true;
+  }
+  if (isUnmoderatedDoujinScanDumpImageResult(item)) {
+    return true;
+  }
+  if (isNonArtGamingYoutubeOrGeneratorImageJunk(item, query)) {
     return true;
   }
   const cleanImgSrc = String(item.imgSrc || '').trim();
@@ -1087,7 +1465,11 @@ export function isImageSpamResult(item: QaFusionItemInput, query: string): boole
     }
   }
 
-  const titleOverlap = calculateKeywordMatch(query, String(item.title || ''));
+  const isTaggedArtBooru = isAllowedTaggedArtBooruHost(item);
+  const matchTarget = isTaggedArtBooru
+    ? `${item.title || ''} ${item.snippet || ''} ${extractUrlPathSlugText(rawUrl)} ${item.displayDomain || ''}`
+    : `${item.title || ''} ${extractUrlPathSlugText(rawUrl)}`;
+  const titleOverlap = calculateKeywordMatch(query, matchTarget);
   if (titleOverlap < 0.35) {
     return true;
   }
@@ -1159,10 +1541,12 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
   const isImageTab = tab === 'images';
   const isVideoMode = Boolean(opts.isVideoSearch || tab === 'videos');
 
-  // Permanent Non-Bypassable Minor/CSAM Safety Guard on the query itself
+  // Permanent Non-Bypassable Minor/CSAM & Animated/Booru NSFW Safety Guard on the query itself
   if (
     cleanQuery &&
-    isBlockedByPermanentMinorSafetyGuard({ title: cleanQuery }, cleanQuery)
+    (isBlockedAnimatedOrBooruNsfw(cleanQuery) ||
+      isBlockedByPermanentMinorSafetyGuard({ title: cleanQuery }, cleanQuery) ||
+      isBlockedByPermanentAbuseGuard({ title: cleanQuery }, cleanQuery))
   ) {
     return {
       items: [],
@@ -1217,7 +1601,12 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
   const preStage1NonVimeoDmCount = isVideoMode
     ? items.filter((it) => {
         if (!it || typeof it !== 'object') return false;
-        if (isBlockedByPermanentMinorSafetyGuard(it, cleanQuery)) return false;
+        if (
+          isBlockedAnimatedOrBooruNsfw(it, cleanQuery) ||
+          isBlockedByPermanentMinorSafetyGuard(it, cleanQuery)
+        ) {
+          return false;
+        }
         if (isAiGeneratorAdBaitOrInfographicSpam(it)) return false;
         if (isBlockedByQaThreatShield(it, customBlockedList, cleanQuery)) return false;
         const rawU = String(it.url || it.link || '').trim();
@@ -1234,8 +1623,9 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
       blockedCount++;
       continue;
     }
-    // Permanent Non-Bypassable Minor/CSAM & Abuse Safety Guard (always active regardless of Safe Mode)
+    // Permanent Non-Bypassable Minor/CSAM, Animated/Booru NSFW & Abuse Safety Guard (always active regardless of Safe Mode)
     if (
+      isBlockedAnimatedOrBooruNsfw(item, cleanQuery) ||
       isBlockedByPermanentMinorSafetyGuard(item, cleanQuery) ||
       isBlockedByPermanentAbuseGuard(item, cleanQuery)
     ) {
@@ -1345,9 +1735,12 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
         }
       }
 
+      const nonSocialDomainTokens = !isStrictSfwHost
+        ? cleanDomain.replace(/\.[a-z]{2,}$/i, '').replace(/[^a-z0-9]+/gi, ' ')
+        : '';
       const titleAndPathSlugOverlap = calculateKeywordMatch(
         cleanQuery,
-        `${item.title || ''} ${extractUrlPathSlugText(unwrappedUrl)}`
+        `${item.title || ''} ${extractUrlPathSlugText(unwrappedUrl)} ${nonSocialDomainTokens}`
       );
       const isVimeoOrDm = isVimeoOrDailymotionResult(unwrappedUrl, cleanDomain);
       const minOverlap = isVimeoOrDm && preStage1NonVimeoDmCount >= 4 ? 0.65 : 0.25;
@@ -1442,7 +1835,18 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
       : buildCanonicalUrlKey(urlStr);
 
     const dom = String(candidate.displayDomain || candidate.domain || '').trim();
-    const titleSlug = !isImageTab ? buildNormalizedTitleSlug(candidate.title, dom) : '';
+    const rawImageTitleSlug = isImageTab
+      ? String(candidate.title || '')
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+      : '';
+    const titleSlug = isImageTab
+      ? rawImageTitleSlug.length >= 15
+        ? `imgtitle::${rawImageTitleSlug}`
+        : ''
+      : buildNormalizedTitleSlug(candidate.title, dom);
 
     let existingIdx: number | undefined;
     if (canonicalKey && canonicalUrlIndex.has(canonicalKey)) {
@@ -1618,16 +2022,23 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
 
     if (isVideoMode && (!isVimeoOrDm || queryAsksForVimeoOrDm) && !isSfwSocialInUnfilteredMode) {
       const hasDedicatedVideoEngine = enginesMatched.some((eng) =>
-        /\b(?:google|bing|brave|youtube)\b/i.test(eng)
+        /\b(?:google|bing|brave|youtube|eporner|redtube)\b/i.test(eng)
       );
       const isYoutubeOrDedicatedHost =
         displayDom === 'youtube.com' ||
         displayDom === 'youtu.be' ||
+        isEstablishedVideoHost(item.url, displayDom) ||
         urlMatchesDomainList(checkUrl, profile.boostedDomains) ||
         urlMatchesDomainList(checkUrl, customBoostList);
       if (hasDedicatedVideoEngine || isYoutubeOrDedicatedHost) {
         score += 12;
       }
+    }
+
+    // Demote low-quality scraper/aggregator mirrors (lewdvault.com, mejav.tv, hdongman.me, brasilhentai.club, mmdr34.com) by -30
+    const isLowQualityScraper = isLowQualityVideoScraperMirror(item.url, displayDom);
+    if (isVideoMode && isLowQualityScraper) {
+      score -= 30;
     }
 
     // 6b. Unfiltered / Explicit Adult Video Ranking:
@@ -1636,6 +2047,7 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
     if (isUnfilteredAdultVideoSearch) {
       const domainRootLabel = displayDom.split('.')[0] || '';
       const hasExactDomainKeywordMatch =
+        !isLowQualityScraper &&
         domainRootLabel.length >= 3 &&
         queryTokens.some(
           (tok) =>
@@ -1643,8 +2055,10 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
             (domainRootLabel.includes(tok) || tok.includes(domainRootLabel))
         );
       if (
-        isDedicatedAdultOrAnimatedVideoHost(item.url, displayDom) ||
-        hasExactDomainKeywordMatch
+        !isLowQualityScraper &&
+        (isEstablishedVideoHost(item.url, displayDom) ||
+          isDedicatedAdultOrAnimatedVideoHost(item.url, displayDom) ||
+          hasExactDomainKeywordMatch)
       ) {
         score += 35;
       }
@@ -1682,12 +2096,12 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
     };
   });
 
-  // Sort by rawQaScore descending before applying Stage 4 Domain Diversity Soft Cap & Max 2 Vimeo/Dailymotion Cap
+  // Sort by rawQaScore descending before applying Stage 4 Domain Diversity Cap & Vimeo/Dailymotion Cap
   scoredEntries.sort((a, b) =>
     b.rawQaScore !== a.rawQaScore ? b.rawQaScore - a.rawQaScore : a.originalIndex - b.originalIndex
   );
 
-  // ── STAGE 4: Domain Diversity Soft Cap, Unfiltered SFW-Social Filter & Vimeo/Dailymotion Cap ──
+  // ── STAGE 4: Strict Per-Domain Video Diversity Cap (Max 2/Domain), Unfiltered SFW-Social Filter & Vimeo/Dailymotion Cap ──
   // Only apply the 2-card Vimeo/Dailymotion cap when nonVimeoDmVideoCount >= 4;
   // when nonVimeoDmVideoCount < 4, allow up to 12 Vimeo/Dailymotion results so pages are not starved to 2 cards.
   const nonVimeoDmVideoCount = isVideoMode
@@ -1699,6 +2113,9 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
   const maxVimeoDmPerPage = nonVimeoDmVideoCount >= 4 ? 2 : 12;
   let vimeoDmTotalCount = 0;
   let sfwSocialUnfilteredCount = 0;
+  const perDomainVideoCounts = new Map<string, number>();
+
+  const maxPerDomainVideoCap = isUnfilteredAdultVideoSearch ? 2 : 12;
 
   const cappedEntries = scoredEntries.filter((entry) => {
     // When in Unfiltered / Explicit Adult Video mode and >= 4 non-SFW-social video results exist:
@@ -1718,25 +2135,42 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
       }
     }
 
-    if (!isVideoMode || !entry.isVimeoOrDm || queryAsksForVimeoOrDm) {
-      return true;
-    }
-    // Drop off-topic Vimeo/Dailymotion clips when >= 4 non-Vimeo/Dailymotion video results exist
-    if (nonVimeoDmVideoCount >= 4) {
-      const textMatch = calculateKeywordMatch(
-        cleanQuery,
-        `${entry.item.title || ''} ${extractUrlPathSlugText(entry.item.url)}`
-      );
-      if (textMatch < 0.65) {
+    if (isVideoMode && entry.isVimeoOrDm && !queryAsksForVimeoOrDm) {
+      // Drop off-topic Vimeo/Dailymotion clips when >= 4 non-Vimeo/Dailymotion video results exist
+      if (nonVimeoDmVideoCount >= 4) {
+        const textMatch = calculateKeywordMatch(
+          cleanQuery,
+          `${entry.item.title || ''} ${extractUrlPathSlugText(entry.item.url)}`
+        );
+        if (textMatch < 0.65) {
+          blockedCount++;
+          return false;
+        }
+      }
+      if (vimeoDmTotalCount >= maxVimeoDmPerPage) {
         blockedCount++;
         return false;
       }
+      vimeoDmTotalCount++;
     }
-    if (vimeoDmTotalCount >= maxVimeoDmPerPage) {
-      blockedCount++;
-      return false;
+
+    // Enforce strict max 2 results per domain per page on tab === 'videos' when >= 4 distinct domains exist or in unfiltered mode
+    // (preserving the nonVimeoDmVideoCount < 4 SFW Dailymotion fallback and normal SFW searches dominated by 1-3 mainstream video hosts)
+    if (
+      isVideoMode &&
+      (!entry.isVimeoOrDm || nonVimeoDmVideoCount >= 4 || isUnfilteredAdultVideoSearch)
+    ) {
+      const domKey = (entry.displayDom || '').toLowerCase();
+      if (domKey) {
+        const currentDomCount = perDomainVideoCounts.get(domKey) || 0;
+        if (currentDomCount >= maxPerDomainVideoCap) {
+          blockedCount++;
+          return false;
+        }
+        perDomainVideoCounts.set(domKey, currentDomCount + 1);
+      }
     }
-    vimeoDmTotalCount++;
+
     return true;
   });
 

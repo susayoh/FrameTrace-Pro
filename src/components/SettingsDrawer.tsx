@@ -249,61 +249,79 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   const cacheFileInputRef = React.useRef<HTMLInputElement | null>(null);
 
   // Executive Technical Dossier export state
+  const [dossierDetailMode, setDossierDetailMode] = useState<'full' | 'compact'>('full');
   const [isDossierLoading, setIsDossierLoading] = useState<boolean>(false);
   const [dossierCopied, setDossierCopied] = useState<boolean>(false);
   const [dossierMeta, setDossierMeta] = useState<{
+    detail: 'full' | 'compact';
     lineCount: number;
     charCount: number;
+    sizeBytes: number;
     filename: string;
     generatedAt: string;
   } | null>(null);
   const [dossierError, setDossierError] = useState<string | null>(null);
 
-  const fetchExecutiveDossier = React.useCallback(async () => {
-    const resp = await fetch('/api/codebase/dossier');
-    if (!resp.ok) {
-      throw new Error(`HTTP ${resp.status}`);
-    }
-    const data = (await resp.json()) as {
-      ok?: boolean;
-      generatedAt?: string;
-      filename?: string;
-      lineCount?: number;
-      charCount?: number;
-      markdown?: string;
-      error?: string;
-    };
-    if (!data?.ok || typeof data.markdown !== 'string') {
-      throw new Error(data?.error || 'Invalid dossier payload');
-    }
-    const dateStr = new Date().toISOString().slice(0, 10);
-    const resolvedFilename =
-      data.filename || `frametrace-executive-dossier-${dateStr}.md`;
-    const resolvedLines =
-      typeof data.lineCount === 'number'
-        ? data.lineCount
-        : data.markdown.split(/\r?\n/).length;
-    const resolvedChars =
-      typeof data.charCount === 'number' ? data.charCount : data.markdown.length;
-    const meta = {
-      lineCount: resolvedLines,
-      charCount: resolvedChars,
-      filename: resolvedFilename,
-      generatedAt: data.generatedAt || new Date().toISOString(),
-    };
-    setDossierMeta(meta);
-    return {
-      markdown: data.markdown,
-      ...meta,
-    };
-  }, []);
+  const fetchExecutiveDossier = React.useCallback(
+    async (modeOverride?: 'full' | 'compact') => {
+      const targetMode = modeOverride || dossierDetailMode;
+      const resp = await fetch(`/api/codebase/dossier?detail=${targetMode}`);
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        detail?: 'full' | 'compact';
+        generatedAt?: string;
+        filename?: string;
+        lineCount?: number;
+        charCount?: number;
+        sizeBytes?: number;
+        markdown?: string;
+        error?: string;
+      };
+      if (!data?.ok || typeof data.markdown !== 'string') {
+        throw new Error(data?.error || 'Invalid dossier payload');
+      }
+      const dateStr = new Date().toISOString().slice(0, 10);
+      const resolvedFilename =
+        data.filename ||
+        (targetMode === 'compact'
+          ? `frametrace-executive-dossier-compact-${dateStr}.md`
+          : `frametrace-executive-dossier-${dateStr}.md`);
+      const resolvedLines =
+        typeof data.lineCount === 'number'
+          ? data.lineCount
+          : data.markdown.split(/\r?\n/).length;
+      const resolvedChars =
+        typeof data.charCount === 'number' ? data.charCount : data.markdown.length;
+      const resolvedBytes =
+        typeof data.sizeBytes === 'number'
+          ? data.sizeBytes
+          : new Blob([data.markdown]).size;
+      const meta = {
+        detail: data.detail === 'compact' ? ('compact' as const) : ('full' as const),
+        lineCount: resolvedLines,
+        charCount: resolvedChars,
+        sizeBytes: resolvedBytes,
+        filename: resolvedFilename,
+        generatedAt: data.generatedAt || new Date().toISOString(),
+      };
+      setDossierMeta(meta);
+      return {
+        markdown: data.markdown,
+        ...meta,
+      };
+    },
+    [dossierDetailMode]
+  );
 
   const handleCopyExecutiveDossier = async () => {
     if (isDossierLoading) return;
     setIsDossierLoading(true);
     setDossierError(null);
     try {
-      const payload = await fetchExecutiveDossier();
+      const payload = await fetchExecutiveDossier(dossierDetailMode);
       let copiedOk = false;
       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
         try {
@@ -339,7 +357,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     setIsDossierLoading(true);
     setDossierError(null);
     try {
-      const payload = await fetchExecutiveDossier();
+      const payload = await fetchExecutiveDossier(dossierDetailMode);
       const blob = new Blob([payload.markdown], {
         type: 'text/markdown;charset=utf-8',
       });
@@ -2413,7 +2431,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             data-testid="settings-executive-dossier-section"
             className="p-3.5 rounded-md bg-[#13161A] border border-[#312F2B] space-y-2.5"
           >
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span className="text-xs font-semibold text-[#ECEAE4] font-mono">
                   Executive Technical Dossier
@@ -2423,15 +2441,48 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   className="px-1.5 py-0.5 rounded bg-[#0B0C0E] border border-[#D97757]/40 text-[10px] font-mono text-[#D4A853]"
                 >
                   {dossierMeta
-                    ? `${dossierMeta.lineCount} lines`
+                    ? `${dossierMeta.lineCount} lines · ${(dossierMeta.sizeBytes / 1024).toFixed(1)} KB`
                     : `${systemCoreSummary.totalLines.toLocaleString()} codebase lines`}
                 </span>
               </div>
-              <span className="text-[10px] font-mono text-emerald-400">Key-Safe Snapshot</span>
+              <div className="flex items-center gap-2">
+                <div
+                  role="group"
+                  aria-label="Dossier detail mode"
+                  data-testid="settings-dossier-detail-toggle"
+                  className="inline-flex items-center rounded bg-[#0B0C0E] border border-[#312F2B] p-0.5 text-[10px] font-mono"
+                >
+                  <button
+                    type="button"
+                    data-testid="settings-dossier-mode-full"
+                    onClick={() => setDossierDetailMode('full')}
+                    className={`px-2 py-0.5 rounded transition-colors cursor-pointer ${
+                      dossierDetailMode === 'full'
+                        ? 'bg-[#D97757]/25 text-[#D97757] font-semibold border border-[#D97757]/50'
+                        : 'text-[#A6A29A] hover:text-[#ECEAE4]'
+                    }`}
+                  >
+                    Full
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="settings-dossier-mode-compact"
+                    onClick={() => setDossierDetailMode('compact')}
+                    className={`px-2 py-0.5 rounded transition-colors cursor-pointer ${
+                      dossierDetailMode === 'compact'
+                        ? 'bg-[#D4A853]/20 text-[#D4A853] font-semibold border border-[#D4A853]/50'
+                        : 'text-[#A6A29A] hover:text-[#ECEAE4]'
+                    }`}
+                  >
+                    Summary
+                  </button>
+                </div>
+                <span className="text-[10px] font-mono text-emerald-400">Key-Safe</span>
+              </div>
             </div>
 
             <p className="text-[11px] text-[#A6A29A] leading-relaxed">
-              Exports a live, key-safe architecture &amp; pipeline snapshot (module counts, Express routes, Electron IPC, search fan-out &amp; boolean env flags) for debugging or documentation.
+              Exports a live, key-safe architecture &amp; pipeline snapshot (module &amp; export map, Express routes, Electron IPC, tab matrix, search/classifier pipeline &amp; boolean env flags) scanned directly from disk.
             </p>
 
             <div className="grid grid-cols-2 gap-2 pt-0.5">
@@ -2450,11 +2501,14 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   <>
                     <Check className="w-3.5 h-3.5 shrink-0" />
                     <span>
-                      Copied!{dossierMeta ? ` (${dossierMeta.lineCount} lines)` : ''}
+                      Copied!
+                      {dossierMeta
+                        ? ` (${dossierMeta.lineCount}L · ${(dossierMeta.sizeBytes / 1024).toFixed(1)}KB)`
+                        : ''}
                     </span>
                   </>
                 ) : (
-                  <span>Copy Dossier</span>
+                  <span>Copy Dossier ({dossierDetailMode === 'full' ? 'Full' : 'Summary'})</span>
                 )}
               </button>
 

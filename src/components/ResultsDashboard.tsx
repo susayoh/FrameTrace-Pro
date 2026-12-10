@@ -1411,16 +1411,19 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
           role="status"
           aria-live="polite"
           data-testid="search-progress-banner"
-          className="p-4 sm:px-5 sm:py-4 rounded-xl bg-[#1C1B19] border border-[#383530] space-y-3 shadow-lg"
+          className="p-4 sm:px-5 sm:py-4 rounded-xl bg-[#1C1B19] border border-[#383530] space-y-3 shadow-lg transition-all duration-300"
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
-              <span className="w-2.5 h-2.5 rounded-full bg-[#D97757] animate-ping shrink-0" />
+              <span className="relative flex h-2.5 w-2.5 shrink-0">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#D97757] opacity-75" />
+                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-[#D97757]" />
+              </span>
               <div className="min-w-0 space-y-0.5">
                 <div className="flex flex-wrap items-center gap-2">
                   <span
                     data-testid="dashboard-progress-step-badge"
-                    className="px-2 py-0.5 rounded bg-[#282623] border border-[#3E3B36] text-[10px] font-mono font-semibold text-[#D97757]"
+                    className="px-2 py-0.5 rounded bg-[#282623] border border-[#D97757]/50 text-[10px] font-mono font-semibold text-[#D97757] search-step-badge-pulse"
                   >
                     {dashboardProgressStepInfo.stepBadgeText}
                   </span>
@@ -1434,7 +1437,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
               </div>
             </div>
             <div className="flex items-center gap-2 text-xs font-mono shrink-0">
-              <span className="px-2.5 py-1 rounded bg-[#141311] border border-[#383530] text-[#D97757] font-semibold tabular-nums">
+              <span className="px-2.5 py-1 rounded bg-[#141311] border border-[#383530] text-[#D97757] font-semibold tabular-nums animate-pulse">
                 {searchProgressPercent}%
               </span>
               <span className="px-2.5 py-1 rounded bg-[#141311] border border-[#312F2B] text-[#A6A29A] tabular-nums">
@@ -1449,13 +1452,12 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
               data-testid="dashboard-overall-progress-fill"
               style={{
                 width: `${Math.max(4, Math.min(100, searchProgressPercent))}%`,
-                transition: 'width 550ms cubic-bezier(0.22, 1, 0.36, 1), background-color 400ms ease',
               }}
-              className="h-full rounded-full bg-gradient-to-r from-[#D97757] via-[#E5A93C] to-[#6B9E78] will-change-[width]"
+              className="h-full rounded-full bg-gradient-to-r from-[#D97757] via-[#E5A93C] to-[#6B9E78] search-progress-bar-fill"
             />
           </div>
 
-          {/* Clean Segmented 4-Step Track with Smooth Width Transitions */}
+          {/* Clean Segmented 4-Step Track with Smooth Easing & Active Pulse */}
           <div
             data-testid="dashboard-progress-steps-grid"
             className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-0.5"
@@ -1477,13 +1479,12 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                     <div
                       style={{
                         width: `${stageWidthPct}%`,
-                        transition: 'width 520ms cubic-bezier(0.22, 1, 0.36, 1), background-color 350ms ease',
                       }}
-                      className={`h-full rounded-full will-change-[width] ${
+                      className={`h-full rounded-full search-step-bar-fill ${
                         isDone
-                          ? 'bg-[#6B9E78]'
+                          ? 'bg-[#6B9E78] search-step-bar-fill-done'
                           : isCurrent
-                            ? 'bg-[#D97757]'
+                            ? 'bg-gradient-to-r from-[#D97757] to-[#E5A93C] search-step-bar-fill-active'
                             : 'bg-transparent'
                       }`}
                     />
@@ -1497,8 +1498,11 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                           : 'text-[#6E6A63]'
                     }`}
                   >
-                    <span className="truncate">
-                      0{st.stepNumber} · {st.shortLabel}
+                    <span className="truncate flex items-center gap-1">
+                      {isCurrent && (
+                        <span className="inline-block w-1.5 h-1.5 rounded-full bg-[#D97757] animate-pulse shrink-0" />
+                      )}
+                      <span>0{st.stepNumber} · {st.shortLabel}</span>
                     </span>
                     {isDone && <Check className="w-3 h-3 text-[#6B9E78] shrink-0" />}
                   </div>

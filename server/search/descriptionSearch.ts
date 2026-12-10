@@ -81,6 +81,9 @@ import {
 } from './deepFanout';
 import {
   fetchZeroKeyDuckDuckGoFallback,
+  isBlockedAnimatedOrBooruNsfw,
+  isBlockedByPermanentAbuseGuard,
+  isBlockedByPermanentMinorSafetyGuard,
   isExplicitNsfwResultOnSfwSearch,
   QaTelemetrySummary,
   runQaFusionPipeline,
@@ -1268,6 +1271,13 @@ export function mergeAndDeduplicateDescriptionResults(
     const cleanUrl = unwrapSearchRedirectUrl(item.url);
     if (!cleanUrl) continue;
     const cleanDomain = computeResultDisplayDomain(cleanUrl, item.domain);
+    if (
+      isBlockedAnimatedOrBooruNsfw({ ...item, url: cleanUrl, domain: cleanDomain }) ||
+      isBlockedByPermanentMinorSafetyGuard({ ...item, url: cleanUrl, domain: cleanDomain }) ||
+      isBlockedByPermanentAbuseGuard({ ...item, url: cleanUrl, domain: cleanDomain })
+    ) {
+      continue;
+    }
     if (isForbiddenOrBlockedSearchUrl(cleanUrl) || isForbiddenOrBlockedSearchUrl(cleanDomain)) {
       continue;
     }
@@ -1556,11 +1566,38 @@ export function scoreAndFilterDescriptionResults(params: {
       safeSearchOff: params.safeSearchOff,
     });
 
+  const combinedQueryText = [
+    params.description,
+    params.visualDetailsHint,
+    params.quoteOrDialogueHint,
+    params.eraOrYearHint,
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .trim();
+
+  if (
+    isBlockedAnimatedOrBooruNsfw(combinedQueryText) ||
+    isBlockedByPermanentMinorSafetyGuard({ title: combinedQueryText }, combinedQueryText) ||
+    isBlockedByPermanentAbuseGuard({ title: combinedQueryText }, combinedQueryText)
+  ) {
+    return {
+      results: [],
+      irrelevantFilteredCount: Array.isArray(params.items) ? params.items.length : 0,
+      intentProfile,
+    };
+  }
+
   const excludeEncyclopedia = params.excludeEncyclopedia !== false;
   const allowUnfiltered =
     params.safeSearchOff === true ||
     (params.safeSearchOff === undefined && intentProfile.effectiveSafeSearchOff === true);
-  const rawDeduped = mergeAndDeduplicateDescriptionResults(params.items, excludeEncyclopedia);
+  const rawDeduped = mergeAndDeduplicateDescriptionResults(params.items, excludeEncyclopedia).filter(
+    (item) =>
+      !isBlockedAnimatedOrBooruNsfw(item, combinedQueryText) &&
+      !isBlockedByPermanentMinorSafetyGuard(item, combinedQueryText) &&
+      !isBlockedByPermanentAbuseGuard(item, combinedQueryText)
+  );
   const deduped = allowUnfiltered
     ? rawDeduped
     : rawDeduped.filter((item) => {
@@ -2643,6 +2680,75 @@ export async function executeMultiEngineDescriptionSerpSearch(params: {
     .filter(Boolean)
     .join(' ')
     .trim();
+
+  // Permanent Non-Bypassable Child-Safety & Anti-Underage-Art Lockdown
+  if (
+    isBlockedAnimatedOrBooruNsfw(combinedQueryForIntent) ||
+    isBlockedByPermanentMinorSafetyGuard({ title: combinedQueryForIntent }, combinedQueryForIntent) ||
+    isBlockedByPermanentAbuseGuard({ title: combinedQueryForIntent }, combinedQueryForIntent)
+  ) {
+    const blockedEngineMode: DescriptionSearchEngineMode =
+      params.engineMode || params.engine || 'all';
+    const blockedFallback = buildDeterministicDescriptionSearchResult({
+      description: 'Blocked query',
+      subjectCategory: 'any',
+    });
+    return {
+      results: [],
+      serpapiStatus: {
+        configured: true,
+        serperConfigured: Boolean(params.serperApiKey),
+        searxngConfigured: true,
+        called: false,
+        providerMode: (params.providerMode as DescriptionProviderMode) || 'auto',
+        providerUsed: 'searxng',
+        matchedEngines: [],
+        zeroCreditUsed: true,
+        engine: blockedEngineMode,
+        enginesExecuted: [],
+        callsMade: 0,
+        totalResults: 0,
+        googleVideosCount: 0,
+        googleWebCount: 0,
+        yandexWebCount: 0,
+        safeSearchOff: false,
+        autoSafeSearchOff: false,
+        categoryRequested: requestedCategory,
+        resolvedCategory: 'general',
+        intentReason: 'Blocked by permanent child-safety and anti-underage-art guard.',
+        smartQueryBoostUsed: false,
+        searchBothCategoriesUsed: false,
+        intentLabel: 'Safety Blocked',
+        targetPlatformsLabel: '',
+        irrelevantFilteredCount: 1,
+        excludeEncyclopedia: true,
+        smartQueryUsed: false,
+        executedQueries: [],
+        searchDepth,
+        searchRound,
+        anglesSearched: 0,
+        pagesSearched: [],
+        timeRangeUsed: 'all',
+        freshResultsCount: 0,
+        previouslySeenHiddenCount: 0,
+        exhaustedFreshResults: false,
+        qaTelemetry: {
+          rawCount: 0,
+          blockedCount: 1,
+          deduplicatedCount: 0,
+          verifiedCount: 0,
+        },
+      },
+      resolvedCategory: 'general',
+      intentReason: 'Blocked by permanent child-safety and anti-underage-art guard.',
+      candidateEntities: [],
+      report: {
+        ...blockedFallback.report,
+        executiveSummary: 'This search query is blocked by FrameTrace permanent safety rules.',
+      },
+      matches: [],
+    };
+  }
 
   const explicitSafeSearchOff = params.safeSearchOff === true;
   const effectiveRequestedCategory: SearchCategory =

@@ -13,8 +13,16 @@ import {
   unwrapSearchRedirectUrl,
   upgradeMediaThumbnailResolution,
 } from './searchUtils';
+import {
+  buildAdultSafetyExcludedQuery,
+  isBlockedAnimatedOrBooruNsfw,
+  isBlockedByPermanentMinorSafetyGuard,
+  isExplicitAdultVideoQuery,
+} from './qaEngine';
+import { isBlockedByPermanentAbuseGuard } from './videoClassifier';
 
 const PROVIDER_TIMEOUT_MS = 5000;
+const PUBLIC_VIDEO_JSON_TIMEOUT_MS = 4000;
 
 export interface FreeProviderSearchItem {
   title: string;
@@ -349,6 +357,7 @@ export async function fetchDuckDuckGoVideos(
   query: string,
   safeSearchOff: boolean,
   options?: {
+    baseQueryForMatch?: string;
     pageno?: number;
     nextCursor?: string;
     fetchImpl?: typeof fetch;
@@ -357,6 +366,18 @@ export async function fetchDuckDuckGoVideos(
 ): Promise<{ items: FreeProviderSearchItem[]; nextCursor?: string }> {
   const cleanQuery = String(query || '').trim();
   if (!cleanQuery) return { items: [] };
+  const baseQuery = String(options?.baseQueryForMatch || cleanQuery).trim();
+  if (
+    isBlockedByPermanentMinorSafetyGuard({ title: baseQuery }, baseQuery) ||
+    isBlockedByPermanentAbuseGuard({ title: baseQuery }, baseQuery)
+  ) {
+    return { items: [] };
+  }
+
+  const upstreamQuery =
+    safeSearchOff && isExplicitAdultVideoQuery(baseQuery)
+      ? buildAdultSafetyExcludedQuery(cleanQuery)
+      : cleanQuery;
 
   const fetchImpl = options?.fetchImpl ?? fetch;
   const timeoutMs =
@@ -372,6 +393,8 @@ export async function fetchDuckDuckGoVideos(
       ? options.nextCursor.trim()
       : undefined;
 
+  const hasSiteExclusions = /\s-site:/i.test(cleanQuery);
+
   try {
     let vqd = '';
     // If nextCursor already embeds a vqd parameter, extract it first as a fast path
@@ -383,7 +406,7 @@ export async function fetchDuckDuckGoVideos(
     }
 
     if (!vqd) {
-      const tokenEndpoint = `https://duckduckgo.com/?q=${encodeURIComponent(cleanQuery)}&iax=videos&ia=videos`;
+      const tokenEndpoint = `https://duckduckgo.com/?q=${encodeURIComponent(upstreamQuery)}&iax=videos&ia=videos`;
       const tokenResp = await fetchImpl(tokenEndpoint, {
         method: 'GET',
         headers: {
@@ -408,7 +431,7 @@ export async function fetchDuckDuckGoVideos(
 
     if (!vqd) {
       const fallbackResp = await fetchImpl(
-        `https://html.duckduckgo.com/html/?q=${encodeURIComponent(cleanQuery)}`,
+        `https://html.duckduckgo.com/html/?q=${encodeURIComponent(upstreamQuery)}`,
         {
           method: 'GET',
           headers: {
@@ -433,24 +456,20 @@ export async function fetchDuckDuckGoVideos(
 
     const pParam = safeSearchOff ? '-1' : '1';
     let offsetParam = '';
-    if (pageno > 1) {
-      if (rawNextCursor) {
-        const sMatch = rawNextCursor.match(/(?:^|[?&])s=([^&]+)/i);
-        if (sMatch?.[1]) {
-          offsetParam = `&s=${encodeURIComponent(decodeURIComponent(sMatch[1]))}`;
-        } else if (/^\d+$/.test(rawNextCursor)) {
-          offsetParam = `&s=${rawNextCursor}`;
-        } else {
-          offsetParam = `&s=${(pageno - 1) * 30}`;
-        }
-      } else {
-        offsetParam = `&s=${(pageno - 1) * 30}`;
+    if (rawNextCursor) {
+      const sMatch = rawNextCursor.match(/(?:^|[?&])s=([^&]+)/i);
+      if (sMatch?.[1]) {
+        offsetParam = `&s=${encodeURIComponent(decodeURIComponent(sMatch[1]))}`;
+      } else if (/^\d+$/.test(rawNextCursor)) {
+        offsetParam = `&s=${rawNextCursor}`;
       }
+    } else if (pageno > 1 && !hasSiteExclusions) {
+      offsetParam = `&s=${(pageno - 1) * 30}`;
     }
 
     const vjsEndpoint =
       `https://duckduckgo.com/v.js` +
-      `?l=us-en&o=json&q=${encodeURIComponent(cleanQuery)}` +
+      `?l=us-en&o=json&q=${encodeURIComponent(upstreamQuery)}` +
       `&vqd=${encodeURIComponent(vqd)}&f=,,,,,&p=${pParam}${offsetParam}`;
 
     const videoResp = await fetchImpl(vjsEndpoint, {
@@ -495,7 +514,53 @@ export async function fetchDuckDuckGoVideos(
       return { items: [] };
     }
 
-    const rawResults = Array.isArray(payload?.results) ? payload.results : [];
+    let rawResults = Array.isArray(payload?.results) ? payload.results : [];
+    let nextCursor =
+      typeof payload?.next === 'string' && payload.next.trim()
+        ? payload.next.trim()
+        : undefined;
+
+    // When a -site: excluded query is requested on pageno > 1 without an explicit nextCursor,
+    // DDG v.js requires fetching page 1 first to obtain the exact &s= cursor for page 2
+    if (hasSiteExclusions && pageno > 1 && !rawNextCursor && nextCursor) {
+      const sMatch2 = nextCursor.match(/(?:^|[?&])s=([^&]+)/i);
+      const cursorVqd2 = nextCursor.match(/(?:^|[?&])vqd=([0-9-]+)/i)?.[1] || vqd;
+      if (sMatch2?.[1]) {
+        const page2Endpoint =
+          `https://duckduckgo.com/v.js` +
+          `?l=us-en&o=json&q=${encodeURIComponent(cleanQuery)}` +
+          `&vqd=${encodeURIComponent(cursorVqd2)}&f=,,,,,&p=${pParam}&s=${encodeURIComponent(
+            decodeURIComponent(sMatch2[1])
+          )}`;
+        try {
+          const resp2 = await fetchImpl(page2Endpoint, {
+            method: 'GET',
+            headers: {
+              'User-Agent': BROWSER_USER_AGENT,
+              Accept: 'application/json, text/javascript, */*; q=0.01',
+              'Accept-Language': 'en-US,en;q=0.9',
+              Referer: 'https://duckduckgo.com/',
+              'X-Requested-With': 'XMLHttpRequest',
+            },
+            signal: AbortSignal.timeout(timeoutMs),
+          });
+          if (resp2.ok) {
+            const payload2 = JSON.parse(await resp2.text()) as typeof payload;
+            const results2 = Array.isArray(payload2?.results) ? payload2.results : [];
+            if (results2.length > 0) {
+              // Prepend page 2 results followed by page 1 results so pageno > 1 has fresh results AND full pool depth
+              rawResults = [...results2, ...rawResults];
+              if (typeof payload2?.next === 'string' && payload2.next.trim()) {
+                nextCursor = payload2.next.trim();
+              }
+            }
+          }
+        } catch {
+          // keep initial rawResults if page 2 cursor fetch fails
+        }
+      }
+    }
+
     const items: FreeProviderSearchItem[] = [];
     const seenUrls = new Set<string>();
 
@@ -534,8 +599,6 @@ export async function fetchDuckDuckGoVideos(
         continue;
       }
 
-      seenUrls.add(dedupKey);
-
       const title = stripHtmlTags(String(r.title || '')).trim() || displayDomain;
       const description = stripHtmlTags(String(r.description || '')).trim();
       const uploader = stripHtmlTags(String(r.uploader || r.publisher || '')).trim() || undefined;
@@ -550,7 +613,7 @@ export async function fetchDuckDuckGoVideos(
         description ||
         `Video on ${displayDomain}`;
 
-      items.push({
+      const candidateItem: FreeProviderSearchItem = {
         title,
         url: pageUrl,
         snippet,
@@ -563,13 +626,19 @@ export async function fetchDuckDuckGoVideos(
         engines: ['duckduckgo_videos'],
         enginesMatched: ['duckduckgo_videos'],
         displayDomain,
-      });
-    }
+      };
 
-    const nextCursor =
-      typeof payload?.next === 'string' && payload.next.trim()
-        ? payload.next.trim()
-        : undefined;
+      if (
+        isBlockedAnimatedOrBooruNsfw(candidateItem, baseQuery) ||
+        isBlockedByPermanentMinorSafetyGuard(candidateItem, baseQuery) ||
+        isBlockedByPermanentAbuseGuard(candidateItem, baseQuery)
+      ) {
+        continue;
+      }
+
+      seenUrls.add(dedupKey);
+      items.push(candidateItem);
+    }
 
     return { items, nextCursor };
   } catch {
@@ -868,3 +937,328 @@ export async function fetchYouTubeDataApiVideos(
     return [];
   }
 }
+
+export interface PublicVideoJsonOptions {
+  pageno?: number;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}
+
+/**
+ * 4. Eporner Public JSON API v2 (0 keys, 0 credits, Unfiltered Mode only)
+ * Endpoint: https://www.eporner.com/api/v2/video/search/?query=${encodeURIComponent(query)}&per_page=15&page=${pageno}&thumbsize=big&order=top-weekly&gay=0&lq=1&format=json
+ * Maps title, url, default_thumb.src (crisp unblurred HD CDN thumbnail), length_min (duration), added (publishedDate), isVideo: true, displayDomain: 'eporner.com'.
+ * Immediately filters every item through isBlockedByPermanentMinorSafetyGuard & isBlockedByPermanentAbuseGuard.
+ */
+export async function fetchEpornerPublicVideos(
+  query: string,
+  safeSearchOff: boolean,
+  options?: PublicVideoJsonOptions
+): Promise<FreeProviderSearchItem[]> {
+  if (!safeSearchOff) return [];
+  const cleanQuery = String(query || '').trim();
+  if (!cleanQuery) return [];
+  if (
+    isBlockedByPermanentMinorSafetyGuard({ title: cleanQuery }, cleanQuery) ||
+    isBlockedByPermanentAbuseGuard({ title: cleanQuery }, cleanQuery)
+  ) {
+    return [];
+  }
+
+  const fetchImpl = options?.fetchImpl ?? fetch;
+  const timeoutMs =
+    typeof options?.timeoutMs === 'number' && options.timeoutMs > 0
+      ? options.timeoutMs
+      : PUBLIC_VIDEO_JSON_TIMEOUT_MS;
+  const pageno =
+    typeof options?.pageno === 'number' && options.pageno >= 1
+      ? Math.floor(options.pageno)
+      : 1;
+
+  const upstreamQuery = isExplicitAdultVideoQuery(cleanQuery)
+    ? buildAdultSafetyExcludedQuery(cleanQuery)
+    : cleanQuery;
+
+  const buildEpornerEndpoint = (qStr: string) =>
+    `https://www.eporner.com/api/v2/video/search/` +
+    `?query=${encodeURIComponent(qStr)}` +
+    `&per_page=15` +
+    `&page=${pageno}` +
+    `&thumbsize=big` +
+    `&order=top-weekly` +
+    `&gay=0` +
+    `&lq=1` +
+    `&format=json`;
+
+  try {
+    const resp = await fetchImpl(buildEpornerEndpoint(upstreamQuery), {
+      method: 'GET',
+      headers: {
+        'User-Agent': BROWSER_USER_AGENT,
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    if (!resp.ok) return [];
+    let payload = (await resp.json()) as {
+      videos?: Array<{
+        title?: string;
+        url?: string;
+        keywords?: string;
+        length_min?: string;
+        added?: string;
+        default_thumb?: {
+          src?: string;
+        };
+      }>;
+    };
+
+    let rawVideos = Array.isArray(payload?.videos) ? payload.videos : [];
+    if (rawVideos.length === 0 && upstreamQuery !== cleanQuery) {
+      try {
+        const fallbackResp = await fetchImpl(buildEpornerEndpoint(cleanQuery), {
+          method: 'GET',
+          headers: {
+            'User-Agent': BROWSER_USER_AGENT,
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (fallbackResp.ok) {
+          payload = (await fallbackResp.json()) as typeof payload;
+          rawVideos = Array.isArray(payload?.videos) ? payload.videos : [];
+        }
+      } catch {
+        // ignore fallback error
+      }
+    }
+
+    const items: FreeProviderSearchItem[] = [];
+    const seenUrls = new Set<string>();
+
+    for (const v of rawVideos) {
+      if (!v || typeof v !== 'object') continue;
+      const rawUrl = String(v.url || '').trim();
+      const cleanUrl = unwrapSearchRedirectUrl(rawUrl) || rawUrl;
+      if (!cleanUrl || !/^https?:\/\//i.test(cleanUrl)) continue;
+
+      const dedupKey = cleanUrl.toLowerCase();
+      if (seenUrls.has(dedupKey)) continue;
+
+      const title = stripHtmlTags(String(v.title || '')).trim() || 'eporner.com';
+      const thumbSrc =
+        typeof v.default_thumb?.src === 'string' && v.default_thumb.src.trim()
+          ? v.default_thumb.src.trim()
+          : undefined;
+      const upgradedThumb =
+        upgradeMediaThumbnailResolution(thumbSrc) || thumbSrc;
+      const keywordsSnippet = stripHtmlTags(String(v.keywords || '')).trim();
+      const snippet = keywordsSnippet || `HD Video on eporner.com — ${title}`;
+      const duration =
+        typeof v.length_min === 'string' && v.length_min.trim()
+          ? v.length_min.trim()
+          : undefined;
+      const publishedDate =
+        typeof v.added === 'string' && v.added.trim()
+          ? v.added.trim().split(/[T ]/)[0]
+          : undefined;
+
+      const candidateItem: FreeProviderSearchItem = {
+        title,
+        url: cleanUrl,
+        snippet,
+        thumbnail: upgradedThumb,
+        duration,
+        publishedDate,
+        isVideo: true,
+        engine: 'eporner_api',
+        engines: ['eporner_api'],
+        enginesMatched: ['eporner_api'],
+        displayDomain: 'eporner.com',
+      };
+
+      if (
+        isBlockedAnimatedOrBooruNsfw(candidateItem, cleanQuery) ||
+        isBlockedByPermanentMinorSafetyGuard(candidateItem, cleanQuery) ||
+        isBlockedByPermanentAbuseGuard(candidateItem, cleanQuery) ||
+        isUntrustedMediaOrMalwareResult(cleanUrl, upgradedThumb, upgradedThumb)
+      ) {
+        continue;
+      }
+
+      seenUrls.add(dedupKey);
+      items.push(candidateItem);
+    }
+
+    return items;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 5. Redtube Public JSON API (0 keys, 0 credits, Unfiltered Mode only)
+ * Endpoint: https://api.redtube.com/?data=redtube.Videos.searchVideos&output=json&search=${encodeURIComponent(query)}&thumbsize=big&page=${pageno}
+ * Maps video.title, video.url, video.thumb, video.duration, video.publish_date, isVideo: true, displayDomain: 'redtube.com'.
+ * Immediately filters every item through isBlockedByPermanentMinorSafetyGuard & isBlockedByPermanentAbuseGuard.
+ */
+export async function fetchRedtubePublicVideos(
+  query: string,
+  safeSearchOff: boolean,
+  options?: PublicVideoJsonOptions
+): Promise<FreeProviderSearchItem[]> {
+  if (!safeSearchOff) return [];
+  const cleanQuery = String(query || '').trim();
+  if (!cleanQuery) return [];
+  if (
+    isBlockedByPermanentMinorSafetyGuard({ title: cleanQuery }, cleanQuery) ||
+    isBlockedByPermanentAbuseGuard({ title: cleanQuery }, cleanQuery)
+  ) {
+    return [];
+  }
+
+  const fetchImpl = options?.fetchImpl ?? fetch;
+  const timeoutMs =
+    typeof options?.timeoutMs === 'number' && options.timeoutMs > 0
+      ? options.timeoutMs
+      : PUBLIC_VIDEO_JSON_TIMEOUT_MS;
+  const pageno =
+    typeof options?.pageno === 'number' && options.pageno >= 1
+      ? Math.floor(options.pageno)
+      : 1;
+
+  const upstreamQuery = isExplicitAdultVideoQuery(cleanQuery)
+    ? buildAdultSafetyExcludedQuery(cleanQuery)
+    : cleanQuery;
+
+  const buildRedtubeEndpoint = (qStr: string) =>
+    `https://api.redtube.com/` +
+    `?data=redtube.Videos.searchVideos` +
+    `&output=json` +
+    `&search=${encodeURIComponent(qStr)}` +
+    `&thumbsize=big` +
+    `&page=${pageno}`;
+
+  try {
+    const resp = await fetchImpl(buildRedtubeEndpoint(upstreamQuery), {
+      method: 'GET',
+      headers: {
+        'User-Agent': BROWSER_USER_AGENT,
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    if (!resp.ok) return [];
+    let payload = (await resp.json()) as {
+      videos?: Array<{
+        video?: {
+          title?: string;
+          url?: string;
+          thumb?: string;
+          default_thumb?: string;
+          duration?: string;
+          publish_date?: string;
+          tags?: Array<{ tag_name?: string } | string>;
+        };
+        title?: string;
+        url?: string;
+        thumb?: string;
+        default_thumb?: string;
+        duration?: string;
+        publish_date?: string;
+      }>;
+    };
+
+    let rawVideos = Array.isArray(payload?.videos) ? payload.videos : [];
+    if (rawVideos.length === 0 && upstreamQuery !== cleanQuery) {
+      try {
+        const fallbackResp = await fetchImpl(buildRedtubeEndpoint(cleanQuery), {
+          method: 'GET',
+          headers: {
+            'User-Agent': BROWSER_USER_AGENT,
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (fallbackResp.ok) {
+          payload = (await fallbackResp.json()) as typeof payload;
+          rawVideos = Array.isArray(payload?.videos) ? payload.videos : [];
+        }
+      } catch {
+        // ignore fallback error
+      }
+    }
+    const items: FreeProviderSearchItem[] = [];
+    const seenUrls = new Set<string>();
+
+    for (const entry of rawVideos) {
+      const video = entry?.video && typeof entry.video === 'object' ? entry.video : entry;
+      if (!video || typeof video !== 'object') continue;
+
+      const rawUrl = String(video.url || '').trim();
+      const cleanUrl = unwrapSearchRedirectUrl(rawUrl) || rawUrl;
+      if (!cleanUrl || !/^https?:\/\//i.test(cleanUrl)) continue;
+
+      const dedupKey = cleanUrl.toLowerCase();
+      if (seenUrls.has(dedupKey)) continue;
+
+      const title = stripHtmlTags(String(video.title || '')).trim() || 'redtube.com';
+      const rawThumb =
+        typeof video.thumb === 'string' && video.thumb.trim()
+          ? video.thumb.trim()
+          : typeof video.default_thumb === 'string' && video.default_thumb.trim()
+            ? video.default_thumb.trim()
+            : undefined;
+      const upgradedThumb =
+        upgradeMediaThumbnailResolution(rawThumb) || rawThumb;
+      const duration =
+        typeof video.duration === 'string' && video.duration.trim()
+          ? video.duration.trim()
+          : undefined;
+      const publishedDate =
+        typeof video.publish_date === 'string' && video.publish_date.trim()
+          ? video.publish_date.trim().split(/[T ]/)[0]
+          : undefined;
+      const tagsList = Array.isArray((video as { tags?: Array<{ tag_name?: string } | string> }).tags)
+        ? (video as { tags?: Array<{ tag_name?: string } | string> }).tags!
+            .map((t) => (typeof t === 'string' ? t : t?.tag_name || ''))
+            .filter(Boolean)
+            .slice(0, 8)
+            .join(', ')
+        : '';
+      const snippet = tagsList ? `${tagsList} — ${title}` : `HD Video on redtube.com — ${title}`;
+
+      const candidateItem: FreeProviderSearchItem = {
+        title,
+        url: cleanUrl,
+        snippet,
+        thumbnail: upgradedThumb,
+        duration,
+        publishedDate,
+        isVideo: true,
+        engine: 'redtube_api',
+        engines: ['redtube_api'],
+        enginesMatched: ['redtube_api'],
+        displayDomain: 'redtube.com',
+      };
+
+      if (
+        isBlockedByPermanentMinorSafetyGuard(candidateItem, cleanQuery) ||
+        isBlockedByPermanentAbuseGuard(candidateItem, cleanQuery) ||
+        isUntrustedMediaOrMalwareResult(cleanUrl, upgradedThumb, upgradedThumb)
+      ) {
+        continue;
+      }
+
+      seenUrls.add(dedupKey);
+      items.push(candidateItem);
+    }
+
+    return items;
+  } catch {
+    return [];
+  }
+}
+

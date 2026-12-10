@@ -195,37 +195,39 @@ export const SearchResultGrid: React.FC<SearchResultGridProps> = ({
       {isSearching && (
         <div
           data-testid="description-search-progress-bar"
-          className="bg-[#181715] border border-[#33312E] rounded-xl p-3.5 space-y-2.5"
+          className="bg-[#181715] border border-[#33312E] rounded-xl p-3.5 space-y-2.5 transition-all duration-300"
         >
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
-              <span className="w-2 h-2 rounded-full bg-[#D97757] animate-ping shrink-0" />
+              <span className="relative flex h-2.5 w-2.5 shrink-0">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#D97757] opacity-75" />
+                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-[#D97757]" />
+              </span>
               <span className="text-xs font-medium text-[#ECEAE4] truncate">
                 {progressInfo.detailMessage}
               </span>
             </div>
             <div className="flex items-center gap-2 shrink-0">
-              <span className="px-2 py-0.5 rounded bg-[#252422] border border-[#383632] text-[10px] font-mono text-[#A6A29A]">
+              <span className="px-2 py-0.5 rounded bg-[#252422] border border-[#D97757]/50 text-[10px] font-mono text-[#D97757] font-semibold search-step-badge-pulse">
                 {progressInfo.stepBadgeText}
               </span>
-              <span className="text-xs font-mono font-semibold text-[#D97757] tabular-nums">
+              <span className="text-xs font-mono font-semibold text-[#D97757] tabular-nums animate-pulse">
                 {Math.round(progressPercent)}%
               </span>
             </div>
           </div>
 
-          <div className="h-1.5 w-full rounded-full bg-[#262421] overflow-hidden">
+          <div className="h-2 w-full rounded-full bg-[#262421] overflow-hidden border border-[#312F2B]">
             <div
               data-testid="description-overall-progress-fill"
-              className="h-full rounded-full bg-gradient-to-r from-[#D97757] via-[#E59866] to-[#6B9E78]"
+              className="h-full rounded-full bg-gradient-to-r from-[#D97757] via-[#E5A93C] to-[#6B9E78] search-progress-bar-fill"
               style={{
-                width: `${Math.max(2, Math.min(100, progressPercent))}%`,
-                transition: 'width 520ms cubic-bezier(0.22, 1, 0.36, 1)',
+                width: `${Math.max(4, Math.min(100, progressPercent))}%`,
               }}
             />
           </div>
 
-          <div className="grid grid-cols-4 gap-1.5">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-0.5">
             {progressInfo.steps.map((step) => {
               const isDone = step.status === 'completed';
               const isCurrent = step.status === 'active';
@@ -241,33 +243,34 @@ export const SearchResultGrid: React.FC<SearchResultGridProps> = ({
                 <div key={step.stepNumber} className="space-y-1">
                   <div className="h-1.5 w-full rounded-full bg-[#262421] overflow-hidden">
                     <div
-                      className={`h-full rounded-full ${
+                      className={`h-full rounded-full search-step-bar-fill ${
                         isDone
-                          ? 'bg-[#6B9E78]'
+                          ? 'bg-[#6B9E78] search-step-bar-fill-done'
                           : isCurrent
-                            ? 'bg-[#D97757]'
+                            ? 'bg-gradient-to-r from-[#D97757] to-[#E5A93C] search-step-bar-fill-active'
                             : 'bg-transparent'
                       }`}
                       style={{
                         width: `${stageWidthPct}%`,
-                        transition:
-                          'width 520ms cubic-bezier(0.22, 1, 0.36, 1), background-color 350ms ease',
                       }}
                     />
                   </div>
-                  <div className="flex items-center justify-between text-[10px] font-mono">
+                  <div className="flex items-center justify-between text-[10px] font-mono transition-colors duration-300">
                     <span
-                      className={
+                      className={`truncate flex items-center gap-1 ${
                         isCurrent
                           ? 'text-[#ECEAE4] font-semibold'
                           : isDone
                             ? 'text-[#6B9E78]'
                             : 'text-[#6E6B64]'
-                      }
+                      }`}
                     >
-                      {step.shortLabel}
+                      {isCurrent && (
+                        <span className="inline-block w-1.5 h-1.5 rounded-full bg-[#D97757] animate-pulse shrink-0" />
+                      )}
+                      <span>0{step.stepNumber} {step.shortLabel}</span>
                     </span>
-                    {isDone && <Check className="w-2.5 h-2.5 text-[#6B9E78]" />}
+                    {isDone && <Check className="w-2.5 h-2.5 text-[#6B9E78] shrink-0" />}
                   </div>
                 </div>
               );

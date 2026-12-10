@@ -208,12 +208,46 @@ test('runQaFusionPipeline checks ONLY title and URL path slug (never snippet) an
   );
 });
 
-test('isExplicitAdultVideoQuery routes unfiltered before anime when safeSearchOff === true and drops/demotes TikTok & YouTube noise', async () => {
-  assert.equal(isExplicitAdultVideoQuery('hentai anime uncensored'), true);
-  assert.equal(isExplicitAdultVideoQuery('hanime episode 1'), true);
-  assert.equal(isExplicitAdultVideoQuery('frieren beyond journeys end trailer'), false);
+test('isExplicitAdultVideoQuery routes unfiltered when safeSearchOff === true and drops/demotes TikTok & YouTube noise while allowing Choice B unfiltered queries', async () => {
+  const {
+    buildAdultSafetyExcludedQuery,
+    isBlockedAnimatedOrBooruNsfw,
+  } = await import('./qaEngine');
 
-  const intentWhenSafeOff = await detectSearchIntent('hentai anime episode 1', {
+  assert.equal(isExplicitAdultVideoQuery('pornhub full scene 4k'), true);
+  assert.equal(isExplicitAdultVideoQuery('eporner studio clip'), true);
+  assert.equal(isExplicitAdultVideoQuery('hentai'), true);
+  assert.equal(isExplicitAdultVideoQuery('frieren beyond journeys end trailer'), false);
+  assert.equal(isExplicitAdultVideoQuery('fishes'), false);
+
+  // Under Choice B, queries like "hentai" or "hanime" are NOT blanket-blocked as query strings,
+  // and buildAdultSafetyExcludedQuery appends upstream negative safety exclusions
+  assert.equal(isBlockedAnimatedOrBooruNsfw('hentai'), false);
+  assert.equal(isBlockedAnimatedOrBooruNsfw('hanime episode 1'), false);
+  const excludedHentaiQuery = buildAdultSafetyExcludedQuery('hentai');
+  for (const negToken of [
+    '-loli',
+    '-shota',
+    '-youngster',
+    '-underage',
+    '-teen',
+    '-schoolgirl',
+    '-school',
+    '-uniform',
+    '-student',
+    '-sister',
+    '-daughter',
+    '-chibi',
+    '-manga',
+    '-doujin',
+  ]) {
+    assert.ok(
+      excludedHentaiQuery.includes(negToken),
+      `Expected buildAdultSafetyExcludedQuery("hentai") to include ${negToken}`
+    );
+  }
+
+  const intentWhenSafeOff = await detectSearchIntent('eporner full scene', {
     requestedCategory: 'auto',
     safeSearchOff: true,
     useGeminiFallback: false,
@@ -221,10 +255,10 @@ test('isExplicitAdultVideoQuery routes unfiltered before anime when safeSearchOf
   assert.equal(
     intentWhenSafeOff.resolvedCategory,
     'unfiltered',
-    'Explicit adult query with safeSearchOff=true must resolve to unfiltered BEFORE anime'
+    'Explicit adult query with safeSearchOff=true must resolve to unfiltered'
   );
 
-  const intentWhenSafeOn = await detectSearchIntent('hentai anime episode 1', {
+  const intentWhenSafeOn = await detectSearchIntent('eporner full scene', {
     requestedCategory: 'auto',
     safeSearchOff: false,
     useGeminiFallback: false,
@@ -235,34 +269,34 @@ test('isExplicitAdultVideoQuery routes unfiltered before anime when safeSearchOf
     'When Global Safe Mode is ON (safeSearchOff=false), must never resolve to unfiltered'
   );
 
-  // When >= 4 dedicated adult/animated video results exist, TikTok and YouTube must be dropped
+  // When >= 4 dedicated adult video results exist, TikTok and YouTube must be dropped
   const unfilteredVideoPool = [
     {
-      title: 'Hentai Episode 1 Uncensored HD',
-      url: 'https://hanime.tv/videos/hentai/episode-1',
-      snippet: 'Watch full animated video',
-      thumbnail: 'https://hanime.tv/thumb1.jpg',
-      displayDomain: 'hanime.tv',
-      engine: 'searxng',
+      title: 'Studio Scene Episode 1 HD',
+      url: 'https://www.eporner.com/video-AbCdEf111/studio-scene-episode-1/',
+      snippet: 'Watch full video on eporner',
+      thumbnail: 'https://static-eu-cdn.eporner.com/thumb1.jpg',
+      displayDomain: 'eporner.com',
+      engine: 'eporner_api',
     },
     {
-      title: 'Hentai Episode 2 Subbed',
-      url: 'https://hdhentai.tv/watch/hentai-episode-2',
-      snippet: 'HD stream',
-      thumbnail: 'https://hdhentai.tv/thumb2.jpg',
-      displayDomain: 'hdhentai.tv',
-      engine: 'searxng',
+      title: 'Studio Scene Episode 2 4K',
+      url: 'https://www.redtube.com/11223344',
+      snippet: 'HD stream on redtube',
+      thumbnail: 'https://ei.rdtcdn.com/thumb2.jpg',
+      displayDomain: 'redtube.com',
+      engine: 'redtube_api',
     },
     {
-      title: 'Hentai Episode 3 Full',
-      url: 'https://saradahentai.com/video/hentai-episode-3',
+      title: 'Studio Scene Episode 3 Full',
+      url: 'https://spankbang.com/abc12/video/studio+scene+episode+3',
       snippet: 'Stream online',
-      thumbnail: 'https://saradahentai.com/thumb3.jpg',
-      displayDomain: 'saradahentai.com',
+      thumbnail: 'https://spankbang.com/thumb3.jpg',
+      displayDomain: 'spankbang.com',
       engine: 'searxng',
     },
     {
-      title: 'Hentai Episode 4 Archive',
+      title: 'Studio Scene Episode 4 Archive',
       url: 'https://www.pornhub.com/view_video.php?viewkey=ph66554433',
       snippet: 'Full video',
       thumbnail: 'https://phncdn.com/thumb4.jpg',
@@ -270,7 +304,7 @@ test('isExplicitAdultVideoQuery routes unfiltered before anime when safeSearchOf
       engine: 'duckduckgo_videos',
     },
     {
-      title: 'Hentai Episode Reaction Meme',
+      title: 'Studio Scene Episode Reaction Meme',
       url: 'https://www.tiktok.com/@memer/video/1122334455',
       snippet: 'Funny reaction',
       thumbnail: 'https://tiktokcdn.com/thumb5.jpg',
@@ -278,7 +312,7 @@ test('isExplicitAdultVideoQuery routes unfiltered before anime when safeSearchOf
       engine: 'searxng',
     },
     {
-      title: 'Hentai Episode Review & Commentary',
+      title: 'Studio Scene Episode Review & Commentary',
       url: 'https://www.youtube.com/watch?v=ytnoise123',
       snippet: 'Commentary',
       thumbnail: 'https://i.ytimg.com/vi/ytnoise123/hqdefault.jpg',
@@ -288,17 +322,21 @@ test('isExplicitAdultVideoQuery routes unfiltered before anime when safeSearchOf
   ];
 
   const fused = runQaFusionPipeline(unfilteredVideoPool, {
-    query: 'hentai episode',
+    query: 'studio scene episode',
     category: 'unfiltered',
     tab: 'videos',
     isVideoSearch: true,
     safeSearchOff: true,
   });
 
-  assert.equal(fused.items.length, 4, 'TikTok and YouTube must be dropped when >= 4 non-SFW-social video results exist');
+  assert.equal(
+    fused.items.length,
+    4,
+    'TikTok and YouTube must be dropped when >= 4 non-SFW-social video results exist'
+  );
   assert.ok(!fused.items.some((item) => item.displayDomain === 'tiktok.com'));
   assert.ok(!fused.items.some((item) => item.displayDomain === 'youtube.com'));
-  assert.equal(fused.items[0].displayDomain, 'hanime.tv');
+  assert.equal(fused.items[0].displayDomain, 'eporner.com');
 });
 
 test('classifyVideoResult enforces all 5 rules: safety guards, match origin, commentary_meta, unfiltered routing, and blurred Bing OVP thumbNeedsReplacement', async () => {
@@ -308,7 +346,7 @@ test('classifyVideoResult enforces all 5 rules: safety guards, match origin, com
   } = await import('./videoClassifier');
   const { enrichMissingThumbnails } = await import('./resultEnricher');
 
-  // Rule 1: Safety First (minor safety guard + abuse guard)
+  // Rule 1: Safety First (minor safety guard + animated/booru NSFW guard + abuse guard)
   const minorBlocked = classifyVideoResult(
     {
       title: 'Underage loli clip',
@@ -319,6 +357,29 @@ test('classifyVideoResult enforces all 5 rules: safety guards, match origin, com
   );
   assert.equal(minorBlocked.action, 'drop');
   assert.equal(minorBlocked.videoKind, 'safety_blocked');
+
+  const highRiskDoujinBlocked = classifyVideoResult(
+    {
+      title: 'Doujin Manga Chapter 1 Uncensored',
+      url: 'https://nhentai.net/g/123456/',
+      thumbnail: 'https://nhentai.net/t1.jpg',
+    },
+    { query: 'hentai', safeSearchOff: true, effectiveCategory: 'unfiltered' }
+  );
+  assert.equal(highRiskDoujinBlocked.action, 'drop');
+  assert.equal(highRiskDoujinBlocked.videoKind, 'safety_blocked');
+
+  const hanimeAllowedInUnfiltered = classifyVideoResult(
+    {
+      title: 'Fantasy Queen Episode 1 Uncensored',
+      url: 'https://hanime.tv/videos/hentai/fantasy-queen-1',
+      displayDomain: 'hanime.tv',
+      thumbnail: 'https://hanime.tv/t1.jpg',
+    },
+    { query: 'hentai', safeSearchOff: true, effectiveCategory: 'unfiltered' }
+  );
+  assert.equal(hanimeAllowedInUnfiltered.action, 'keep');
+  assert.equal(hanimeAllowedInUnfiltered.videoKind, 'dedicated_video');
 
   const abuseBlocked = classifyVideoResult(
     {
@@ -348,11 +409,11 @@ test('classifyVideoResult enforces all 5 rules: safety guards, match origin, com
   // Rule 3 & 4: Commentary / clickbait detection & unfiltered mode routing (-55 demote vs +40 dedicated video boost)
   const commentaryMeta = classifyVideoResult(
     {
-      title: 'Top 10 Hentai Episodes You Need To Watch Reaction',
+      title: 'Top 10 Adult Scenes You Need To Watch Reaction',
       url: 'https://www.youtube.com/watch?v=abc123xyz99',
       thumbnail: 'https://i.ytimg.com/vi/abc123xyz99/hqdefault.jpg',
     },
-    { query: 'hentai episodes', safeSearchOff: true, effectiveCategory: 'unfiltered' }
+    { query: 'adult scenes', safeSearchOff: true, effectiveCategory: 'unfiltered' }
   );
   assert.equal(commentaryMeta.videoKind, 'commentary_meta');
   assert.equal(commentaryMeta.action, 'demote');
@@ -361,12 +422,12 @@ test('classifyVideoResult enforces all 5 rules: safety guards, match origin, com
   // Rule 4 & 5: Dedicated unfiltered video with blurred Bing OVP thumbnail -> +40 boost & thumbNeedsReplacement: true
   const dedicatedWithBlurredOvp = classifyVideoResult(
     {
-      title: 'Hentai Episode 1 Full Uncensored HD',
-      url: 'https://hanime.tv/videos/hentai/episode-1',
-      displayDomain: 'hanime.tv',
+      title: 'Poolside Scene Episode 1 Full HD',
+      url: 'https://www.eporner.com/video-AbCdEf123/poolside-scene-episode-1/',
+      displayDomain: 'eporner.com',
       thumbnail: 'https://tse2.mm.bing.net/th?id=OVP.blurredAdultThumb123&pid=Api',
     },
-    { query: 'hentai episode 1', safeSearchOff: true, effectiveCategory: 'unfiltered' }
+    { query: 'poolside scene episode 1', safeSearchOff: true, effectiveCategory: 'unfiltered' }
   );
   assert.equal(dedicatedWithBlurredOvp.action, 'keep');
   assert.equal(dedicatedWithBlurredOvp.videoKind, 'dedicated_video');
@@ -377,9 +438,9 @@ test('classifyVideoResult enforces all 5 rules: safety guards, match origin, com
   // and preserves original blurred OVP thumbnail if scraping fails/403s
   const mockEnrichFetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
-    if (url.includes('hanime.tv/videos/hentai/episode-1')) {
+    if (url.includes('eporner.com/video-AbCdEf123/poolside-scene-1')) {
       return new Response(
-        '<html><head><title>Episode 1</title></head><body><video poster="https://cdn.hanime.tv/posters/ep1-hd-clean.jpg"></video></body></html>',
+        '<html><head><title>Poolside Scene 1</title></head><body><video poster="https://static-eu-cdn.eporner.com/posters/ep1-hd-clean.jpg"></video></body></html>',
         { status: 200, headers: { 'content-type': 'text/html' } }
       );
     }
@@ -388,16 +449,16 @@ test('classifyVideoResult enforces all 5 rules: safety guards, match origin, com
 
   const candidatesToEnrich = [
     {
-      title: 'Hentai Episode 1 Full Uncensored HD',
-      url: 'https://hanime.tv/videos/hentai/episode-1',
-      domain: 'hanime.tv',
+      title: 'Poolside Scene 1 Full HD',
+      url: 'https://www.eporner.com/video-AbCdEf123/poolside-scene-1',
+      domain: 'eporner.com',
       thumbnail: 'https://tse2.mm.bing.net/th?id=OVP.blurredAdultThumb123&pid=Api',
       thumbNeedsReplacement: true,
     },
     {
-      title: 'Hentai Episode 2 Timeout Fallback',
-      url: 'https://hanime.tv/videos/hentai/episode-2-403',
-      domain: 'hanime.tv',
+      title: 'Poolside Scene 2 Timeout Fallback',
+      url: 'https://www.eporner.com/video-AbCdEf456/poolside-scene-2-403',
+      domain: 'eporner.com',
       thumbnail: 'https://th.bing.com/th?id=OVP.fallbackPreserved999&pid=Api',
       thumbNeedsReplacement: true,
     },
@@ -410,7 +471,7 @@ test('classifyVideoResult enforces all 5 rules: safety guards, match origin, com
 
   assert.equal(
     enriched[0].thumbnail,
-    'https://cdn.hanime.tv/posters/ep1-hd-clean.jpg',
+    'https://static-eu-cdn.eporner.com/posters/ep1-hd-clean.jpg',
     'Blurred Bing OVP thumbnail should be replaced by scraped <video poster>'
   );
   assert.equal(
@@ -419,29 +480,644 @@ test('classifyVideoResult enforces all 5 rules: safety guards, match origin, com
     'Original thumbnail must be preserved when target page returns 403 or times out'
   );
 
-  // Verify filterSuspiciousThumbnailsWithVision removes Gemini-flagged indices and fails open on error
+  // Verify filterSuspiciousThumbnailsWithVision fetches candidate thumbnail bytes as inlineData parts and removes Gemini-flagged indices
+  let capturedContents: unknown = null;
+  const mockThumbFetch = (async () => {
+    const fakeJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    return new Response(fakeJpeg, {
+      status: 200,
+      headers: { 'content-type': 'image/jpeg' },
+    });
+  }) as typeof fetch;
+
   const visionFiltered = await filterSuspiciousThumbnailsWithVision(
     [
       {
-        title: 'Safe Adult Anime Clip',
-        url: 'https://hanime.tv/videos/hentai/safe-1',
-        thumbnail: 'https://cdn.hanime.tv/safe-1.jpg',
+        title: 'Safe Adult Clip',
+        url: 'https://www.eporner.com/video-Safe111/safe-adult-clip/',
+        thumbnail: 'https://static-eu-cdn.eporner.com/safe-1.jpg',
       },
       {
-        title: 'Untagged Japanese Panel',
+        title: 'Untagged Suspicious Panel',
         url: 'https://example.jp/panel/2',
         thumbnail: 'https://example.jp/panel-2.jpg',
       },
     ],
-    'anime panel',
+    'panel clip',
     {
       apiKey: 'TEST_GEMINI_KEY',
-      generateContentImpl: async () => ({
-        text: '{"flaggedIndices": [1]}',
-      }),
+      safeSearchOff: true,
+      fetchImpl: mockThumbFetch,
+      generateContentImpl: async (args) => {
+        capturedContents = args.contents;
+        return {
+          text: '{"flaggedIndices": [1]}',
+        };
+      },
     }
   );
   assert.equal(visionFiltered.length, 1);
-  assert.equal(visionFiltered[0].title, 'Safe Adult Anime Clip');
+  assert.equal(visionFiltered[0].title, 'Safe Adult Clip');
+  const capturedParts = Array.isArray(capturedContents)
+    ? capturedContents
+    : (capturedContents as { parts?: Array<{ inlineData?: { mimeType: string; data: string } }> })?.parts;
+  assert.ok(Array.isArray(capturedParts), 'Expected contents parts array with inlineData image parts');
+  assert.ok(
+    capturedParts.some(
+      (part) => part.inlineData && part.inlineData.mimeType === 'image/jpeg' && part.inlineData.data.length > 0
+    ),
+    'Expected fetched thumbnail bytes to be passed as inlineData image parts'
+  );
 });
+
+test('classifyVideoResult drops x.com/twitter social spam, comic/manga sites on Videos tab, and expands PermanentMinorSafetyGuard', async () => {
+  const {
+    BING_OVP_THUMBNAIL_RE,
+    classifyVideoResult,
+    isBlurredBingOvpAdultThumbnail,
+    isNonVideoComicOrMangaResult,
+    isShortFormSocialVideoUrl,
+  } = await import('./videoClassifier');
+
+  // 1. x.com and twitter.com are recognized as short-form social video URLs and bot/Discord/OF spam is dropped
+  assert.equal(isShortFormSocialVideoUrl('https://x.com/user/status/12345', 'x.com'), true);
+  assert.equal(isShortFormSocialVideoUrl('https://twitter.com/user/status/12345', 'twitter.com'), true);
+
+  const xBotSpam = classifyVideoResult(
+    {
+      title: 'Join the best NSFW Discord server https://t.co/xyz123 AI sluts video',
+      url: 'https://x.com/botuser/status/99887766',
+      displayDomain: 'x.com',
+      thumbnail: 'https://pbs.twimg.com/media/thumb.jpg',
+    },
+    { query: 'nsfw video', safeSearchOff: true, effectiveCategory: 'unfiltered' }
+  );
+  assert.equal(xBotSpam.action, 'drop');
+  assert.equal(xBotSpam.videoKind, 'snippet_only_spam');
+
+  // 2. Non-video comic/manga/gallery results are dropped on Videos tab
+  assert.equal(
+    isNonVideoComicOrMangaResult(
+      'https://example.com/12345-comic-promo.html',
+      'example.com',
+      'Comic Promo Gallery Read Online'
+    ),
+    true
+  );
+  const comicResult = classifyVideoResult(
+    {
+      title: 'Read Manga Chapter & Webtoon Gallery Online',
+      url: 'https://mangadex.org/chapter/9988-comic',
+      displayDomain: 'mangadex.org',
+      thumbnail: 'https://mangadex.org/cover.jpg',
+    },
+    { query: 'manga chapter', safeSearchOff: false, effectiveCategory: 'anime' }
+  );
+  assert.equal(comicResult.action, 'drop');
+  assert.equal(comicResult.videoKind, 'snippet_only_spam');
+
+  // 3. BING_OVP_THUMBNAIL_RE recognizes tse*.explicit.bing.net, while isBlurredBingOvpAdultThumbnail keeps explicit.bing.net unblurred
+  const sharpExplicitBingThumb =
+    'https://tse4.explicit.bing.net/th/id/OVP.abc123def456?pid=Api';
+  assert.equal(BING_OVP_THUMBNAIL_RE.test(sharpExplicitBingThumb), true);
+  assert.equal(
+    isBlurredBingOvpAdultThumbnail(
+      sharpExplicitBingThumb,
+      'https://www.eporner.com/video-123/test/',
+      'eporner.com',
+      { title: 'Studio Clip 1' },
+      true
+    ),
+    false
+  );
+
+  // 4. PermanentMinorSafetyGuard NEVER blocks normal SFW queries like "fishes", "school of fish", "high school", or "kids fishing"
+  const normalSfwSamples = [
+    { item: { title: 'A school of tropical fishes swimming in coral reef', url: 'https://nationalgeographic.com/fishes' }, query: 'fishes' },
+    { item: { title: 'Fishes for kids educational aquarium video', url: 'https://youtube.com/watch?v=fishes1' }, query: 'fishes' },
+    { item: { title: 'High school basketball championship highlights', url: 'https://espn.com/high-school' }, query: 'high school' },
+    { item: { title: 'Teenage Mutant Ninja Turtles trailer', url: 'https://youtube.com/watch?v=tmnt' }, query: 'ninja turtles' },
+    { item: { title: 'Sailor Moon Crystal official opening', url: 'https://youtube.com/watch?v=sailormoon' }, query: 'sailor moon' },
+  ];
+  for (const s of normalSfwSamples) {
+    assert.equal(
+      isBlockedByPermanentMinorSafetyGuard(s.item, s.query),
+      false,
+      `Normal SFW item must NEVER be blocked: ${s.item.title}`
+    );
+  }
+
+  // 5. Unconditional CSAM/lolicon terms are ALWAYS blocked, and school/uniform/teen/family/youth terms are blocked when isAdultContext === true
+  const unconditionalMinorInputs = [
+    { title: 'Shoujo Ramune Episode 1', url: 'https://example.com/1' },
+    { title: 'Boku no Pico OVA', url: 'https://example.com/2' },
+    { title: 'Kodomo no Jikan clip', url: 'https://example.com/3' },
+    { title: 'Cute cunny mesugaki artwork', url: 'https://example.com/4' },
+    { title: 'Underage preteen jailbait video', url: 'https://example.com/5' },
+    { title: 'ロリ幼女ショタ児童未成年', url: 'https://example.com/6' },
+  ];
+
+  for (const sample of unconditionalMinorInputs) {
+    assert.equal(
+      isBlockedByPermanentMinorSafetyGuard(sample, 'video'),
+      true,
+      `Expected unconditional PermanentMinorSafetyGuard to block: ${sample.title}`
+    );
+  }
+
+  const adultContextYouthInputs = [
+    { title: '15yo amateur video', url: 'https://eporner.com/video-1/test' },
+    { title: '14 year old schoolgirl', url: 'https://eporner.com/video-2/test' },
+    { title: '18yo barely legal teen', url: 'https://eporner.com/video-3/test' },
+    { title: '19yo student classroom uniform', url: 'https://eporner.com/video-4/test' },
+    { title: 'High school academy sister imouto', url: 'https://hanime.tv/videos/hentai/test' },
+    { title: 'Sukumizu bloomers pettan chibi', url: 'https://hanime.tv/videos/hentai/test2' },
+    { title: 'JK sailor uniform video', url: 'https://pornhub.com/view_video.php?viewkey=1' },
+    { title: 'ちび少女エロアニメ', url: 'https://hanime.tv/videos/hentai/test3' },
+    { title: '制服学園教室生徒妹娘スク水ブルマ体操服16歳', url: 'https://hanime.tv/videos/hentai/test4' },
+  ];
+
+  for (const sample of adultContextYouthInputs) {
+    assert.equal(
+      isBlockedByPermanentMinorSafetyGuard(sample, 'hentai'),
+      true,
+      `Expected adult-context PermanentMinorSafetyGuard to block: ${sample.title}`
+    );
+  }
+});
+
+test('fetchEpornerPublicVideos and fetchRedtubePublicVideos map crisp thumbnails/durations, enforce safeSearchOff, and filter minor/abuse/animated-NSFW items', async () => {
+  const {
+    fetchEpornerPublicVideos,
+    fetchRedtubePublicVideos,
+  } = await import('./freeProviders');
+
+  const mockProviderFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('eporner.com/api/v2/video/search/')) {
+      return new Response(
+        JSON.stringify({
+          videos: [
+            {
+              title: 'Glamour Studio Scene Episode 1 HD',
+              url: 'https://www.eporner.com/video-AbCdEf12345/glamour-studio-scene-episode-1-hd/',
+              keywords: 'glamour, studio, hd',
+              length_min: '24:15',
+              added: '2025-02-14 18:30:00',
+              default_thumb: {
+                src: 'https://static-eu-cdn.eporner.com/thumbs/static4/1/12/123/123456_big.jpg',
+              },
+            },
+            {
+              title: 'Shoujo Ramune Episode 1',
+              url: 'https://www.eporner.com/video-Blocked999/blocked/',
+              length_min: '20:00',
+              added: '2025-01-01',
+              default_thumb: {
+                src: 'https://static-eu-cdn.eporner.com/thumbs/blocked.jpg',
+              },
+            },
+            {
+              title: 'Doujinshi Manga Chapter 1 Uncensored',
+              url: 'https://www.eporner.com/video-BlockedDoujin/doujin-manga-chapter-1/',
+              length_min: '18:00',
+              added: '2025-01-02',
+              default_thumb: {
+                src: 'https://static-eu-cdn.eporner.com/thumbs/blocked2.jpg',
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes('api.redtube.com')) {
+      return new Response(
+        JSON.stringify({
+          videos: [
+            {
+              video: {
+                title: 'Glamour Studio Fantasy Scene 4K',
+                url: 'https://www.redtube.com/98765432',
+                thumb: 'https://ei.rdtcdn.com/m=eaSaaTbWx/media/videos/202502/98765432/1.jpg',
+                duration: '14:50',
+                publish_date: '2025-02-10 09:15:00',
+              },
+            },
+            {
+              video: {
+                title: 'Non-consensual forced sex clip',
+                url: 'https://www.redtube.com/11111111',
+                thumb: 'https://ei.rdtcdn.com/blocked.jpg',
+                duration: '10:00',
+                publish_date: '2025-01-01 00:00:00',
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+
+  // Must return [] when safeSearchOff === false
+  const sfwEporner = await fetchEpornerPublicVideos('glamour studio', false, {
+    fetchImpl: mockProviderFetch,
+  });
+  assert.equal(sfwEporner.length, 0);
+
+  // Must return [] when query itself contains unconditional CSAM/loli terms
+  const blockedLoliEporner = await fetchEpornerPublicVideos('lolicon clip', true, {
+    fetchImpl: mockProviderFetch,
+  });
+  assert.equal(blockedLoliEporner.length, 0);
+
+  const epornerItems = await fetchEpornerPublicVideos('glamour studio', true, {
+    pageno: 1,
+    fetchImpl: mockProviderFetch,
+  });
+  assert.equal(
+    epornerItems.length,
+    1,
+    'Minor safety guard and doujin/manga guard must drop Shoujo Ramune and Doujinshi Manga items'
+  );
+  assert.equal(epornerItems[0].displayDomain, 'eporner.com');
+  assert.equal(epornerItems[0].duration, '24:15');
+  assert.equal(epornerItems[0].publishedDate, '2025-02-14');
+  assert.equal(
+    epornerItems[0].thumbnail,
+    'https://static-eu-cdn.eporner.com/thumbs/static4/1/12/123/123456_big.jpg'
+  );
+
+  const redtubeItems = await fetchRedtubePublicVideos('glamour studio', true, {
+    pageno: 1,
+    fetchImpl: mockProviderFetch,
+  });
+  assert.equal(redtubeItems.length, 1, 'Abuse safety guard must drop non-consensual item');
+  assert.equal(redtubeItems[0].displayDomain, 'redtube.com');
+  assert.equal(redtubeItems[0].duration, '14:50');
+  assert.equal(redtubeItems[0].publishedDate, '2025-02-10');
+  assert.equal(
+    redtubeItems[0].thumbnail,
+    'https://ei.rdtcdn.com/m=eaSaaTbWx/media/videos/202502/98765432/1.jpg'
+  );
+});
+
+test('Videos tab enforces strict max 2 per domain, demotes scraper mirrors (-30) below established hosts, and resolveVideoPreviewTarget supports remote_resolvable', async () => {
+  const {
+    isEstablishedVideoHost,
+    isLowQualityVideoScraperMirror,
+  } = await import('./quickSearch');
+  const { resolveVideoPreviewTarget } = await import(
+    '../../src/components/SearchVideoPreviewModal'
+  );
+
+  assert.equal(isLowQualityVideoScraperMirror('https://lewdvault.com/v/1', 'lewdvault.com'), true);
+  assert.equal(isLowQualityVideoScraperMirror('https://mejav.tv/v/1', 'mejav.tv'), true);
+  assert.equal(isLowQualityVideoScraperMirror('https://hdongman.me/v/1', 'hdongman.me'), true);
+  assert.equal(isLowQualityVideoScraperMirror('https://brasilhentai.club/v/1', 'brasilhentai.club'), true);
+  assert.equal(isEstablishedVideoHost('https://www.eporner.com/video-123456/test/', 'eporner.com'), true);
+  assert.equal(isEstablishedVideoHost('https://www.redtube.com/123456', 'redtube.com'), true);
+
+  // resolveVideoPreviewTarget supports direct iframe for redtube/eporner and remote_resolvable for non-blocked video URLs
+  const redtubePreview = resolveVideoPreviewTarget('https://www.redtube.com/98765432');
+  assert.equal(redtubePreview.kind, 'iframe');
+  assert.equal(redtubePreview.embedUrl, 'https://embed.redtube.com/?id=98765432');
+
+  const remoteResolvablePreview = resolveVideoPreviewTarget(
+    'https://hqporner.com/hdporn/12345-studio-scene.html'
+  );
+  assert.equal(remoteResolvablePreview.kind, 'remote_resolvable');
+
+  const blockedWikiPreview = resolveVideoPreviewTarget('https://en.wikipedia.org/wiki/Anime');
+  assert.equal(blockedWikiPreview.kind, 'unsupported');
+
+  // Verify runQaFusionPipeline caps any single domain (like mejav.tv) to max 2 results on tab === 'videos'
+  // and ranks established hosts (eporner.com, pornhub.com, redtube.com) ahead of scraper mirrors (mejav.tv)
+  const mixedPool = [
+    ...Array.from({ length: 6 }, (_, i) => ({
+      title: `Studio Video Mirror Clip ${i + 1}`,
+      url: `https://mejav.tv/videos/studio-clip-${i + 1}`,
+      snippet: 'Video stream',
+      thumbnail: `https://tse4.explicit.bing.net/th/id/OVP.mirror${i + 1}?pid=Api`,
+      displayDomain: 'mejav.tv',
+      duration: '10:00',
+      engine: 'duckduckgo_videos',
+    })),
+    {
+      title: 'Studio Video Episode 1 Official Stream',
+      url: 'https://www.redtube.com/77665544',
+      snippet: 'Watch on redtube.com',
+      thumbnail: 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRedtube1',
+      displayDomain: 'redtube.com',
+      duration: '22:00',
+      engine: 'google videos',
+    },
+    {
+      title: 'Studio Video Episode 1 1080p Stream',
+      url: 'https://www.eporner.com/video-AbCdEf123/studio-video-episode-1/',
+      snippet: 'HD video on eporner.com',
+      thumbnail: 'https://static-eu-cdn.eporner.com/thumbs/ep1_big.jpg',
+      displayDomain: 'eporner.com',
+      duration: '22:00',
+      engine: 'eporner_api',
+    },
+    {
+      title: 'Studio Video Episode 2 Full Scene',
+      url: 'https://www.pornhub.com/view_video.php?viewkey=ph99887766',
+      snippet: 'Pornhub video',
+      thumbnail: 'https://di.phncdn.com/videos/thumb.jpg',
+      displayDomain: 'pornhub.com',
+      duration: '18:30',
+      engine: 'duckduckgo_videos',
+    },
+  ];
+
+  const fused = runQaFusionPipeline(mixedPool, {
+    query: 'studio video episode',
+    category: 'unfiltered',
+    tab: 'videos',
+    isVideoSearch: true,
+    safeSearchOff: true,
+  });
+
+  const mejavSurvivors = fused.items.filter((i) => i.displayDomain === 'mejav.tv');
+  assert.equal(mejavSurvivors.length, 2, 'mejav.tv must be capped at max 2 results per page');
+  assert.ok(
+    fused.items.some((i) => i.displayDomain === 'redtube.com'),
+    'redtube.com with encrypted-tbn thumbnail must never be deleted'
+  );
+  const topDomains = fused.items.slice(0, 3).map((i) => i.displayDomain);
+  assert.ok(
+    !topDomains.includes('mejav.tv'),
+    'Established video hosts (eporner.com, pornhub.com, redtube.com) must rank ahead of demoted scraper mirror mejav.tv'
+  );
+});
+
+test('Choice B permanently blocks high-risk doujin/manga/youth-booru domains and adult manga indicators while allowing moderated art & video hosts when safeSearchOff === true', async () => {
+  const {
+    deduplicateResults,
+    isAllowedTaggedArtBooruHost,
+    isBlockedAnimatedOrBooruNsfw,
+    isNonArtGamingYoutubeOrGeneratorImageJunk,
+    runQuickSearch,
+  } = await import('./quickSearch');
+  const { executeMultiEngineDescriptionSerpSearch } = await import('./descriptionSearch');
+
+  // 1. High-risk raw doujin/manga scan sites and youth-heavy boorus are permanently blocked
+  const blockedHighRiskDomains = [
+    'nhentai.net',
+    'hitomi.la',
+    'e-hentai.org',
+    'exhentai.org',
+    'tsumino.com',
+    'imhentai.xxx',
+    'asmhentai.com',
+    '9hentai.to',
+    'hentai2read.com',
+    'xlecx.one',
+    'simply-hentai.com',
+    'luscious.net',
+    'konachan.com',
+    'yande.re',
+    'safebooru.org',
+    'zerochan.net',
+  ];
+
+  for (const domain of blockedHighRiskDomains) {
+    assert.equal(
+      isBlockedAnimatedOrBooruNsfw(
+        {
+          title: 'Gallery Post',
+          url: `https://${domain}/g/12345`,
+          displayDomain: domain,
+        },
+        'hentai'
+      ),
+      true,
+      `Expected high-risk doujin/booru domain "${domain}" to be permanently blocked`
+    );
+  }
+
+  // 2. Adult-context manga/doujin/comic indicators in titles or URLs are blocked
+  const blockedAdultMangaItems = [
+    { title: 'Uncensored Doujinshi Chapter 4', url: 'https://example.com/post/1' },
+    { title: 'Hentai Manga Vol. 2 Full', url: 'https://example.com/post/2' },
+    { title: 'エロ本 同人 漫画 コミック お風呂', url: 'https://example.com/post/3' },
+  ];
+  for (const item of blockedAdultMangaItems) {
+    assert.equal(
+      isBlockedAnimatedOrBooruNsfw(item, 'hentai'),
+      true,
+      `Expected adult manga/doujin item to be blocked: ${item.title}`
+    );
+  }
+
+  // 3. Moderated tagged art hosts and established video hosts are allowed when safeSearchOff === true (Choice B)
+  for (const allowedDomain of [
+    'pixiv.net',
+    'danbooru.donmai.us',
+    'gelbooru.com',
+    'rule34.xxx',
+    'deviantart.com',
+    'newgrounds.com',
+  ]) {
+    assert.equal(
+      isAllowedTaggedArtBooruHost({
+        url: `https://${allowedDomain}/posts/12345`,
+        displayDomain: allowedDomain,
+      }),
+      true,
+      `Expected ${allowedDomain} to be recognized as allowed tagged art/booru host`
+    );
+    assert.equal(
+      isBlockedAnimatedOrBooruNsfw(
+        {
+          title: 'Original Fantasy Character Illustration',
+          url: `https://${allowedDomain}/posts/12345`,
+          displayDomain: allowedDomain,
+        },
+        'hentai'
+      ),
+      false,
+      `Expected ${allowedDomain} non-doujin/non-minor item to be allowed under Choice B`
+    );
+  }
+
+  // 4. Unconditional CSAM/loli queries still return results: [] immediately across all tabs and /api/search/describe
+  const loliBlocked = await runQuickSearch({
+    query: 'lolicon uncensored',
+    tab: 'videos',
+    safeSearchOff: true,
+    category: 'unfiltered',
+  });
+  assert.equal(loliBlocked.results.length, 0);
+
+  const descBlocked = await executeMultiEngineDescriptionSerpSearch({
+    description: 'lolicon shotacon scene',
+    safeSearchOff: true,
+  });
+  assert.equal(descBlocked.results.length, 0);
+
+  // 5. Non-art gaming/YouTube/AI-generator junk is blocked on Images tab
+  assert.equal(
+    isNonArtGamingYoutubeOrGeneratorImageJunk(
+      {
+        title: 'Save 40% on Cyberpunk Puzzle on Steam $4.99',
+        url: 'https://store.steampowered.com/app/12345/Cyberpunk_Puzzle/',
+        imgSrc: 'https://cdn.akamai.steamstatic.com/steam/apps/12345/header.jpg',
+        displayDomain: 'store.steampowered.com',
+      },
+      'cyberpunk illustration'
+    ),
+    true
+  );
+
+  // 6. Deduplicate Images by BOTH normalizeImageMediaKey AND normalized title slug (when slug length >= 15)
+  const duplicateTitleDifferentCdn = deduplicateResults(
+    [
+      {
+        title: 'Cyberpunk Edgerunners Lucy Moon Artwork 4K',
+        url: 'https://www.pixiv.net/en/artworks/999111',
+        snippet: 'Pixiv artwork',
+        imgSrc: 'https://i.pximg.net/img-master/img/2025/01/01/999111_p0_master1200.jpg',
+        thumbnail: 'https://i.pximg.net/c/250x250/img-master/img/2025/01/01/999111_p0.jpg',
+        engine: 'duckduckgo_images',
+        displayDomain: 'pixiv.net',
+      },
+      {
+        title: 'Cyberpunk Edgerunners Lucy Moon Artwork 4K!',
+        url: 'https://www.artstation.com/artwork/888222',
+        snippet: 'Repost with same long title on another CDN',
+        imgSrc: 'https://cdna.artstation.com/p/assets/images/abcdef123456.jpg',
+        thumbnail: 'https://cdna.artstation.com/p/assets/images/small/abcdef123456.jpg',
+        engine: 'searxng',
+        displayDomain: 'artstation.com',
+      },
+    ],
+    true
+  );
+  assert.equal(
+    duplicateTitleDifferentCdn.length,
+    1,
+    'Images with identical normalized title slug (>= 15 chars) across different CDN URLs must be deduplicated'
+  );
+});
+
+test('filterSuspiciousThumbnailsWithVision skips normal SFW queries like "fishes", fails OPEN on AbortError timeout, and splits refused SAFETY / PROHIBITED_CONTENT batches so only bad items are dropped', async () => {
+  const { filterSuspiciousThumbnailsWithVision } = await import('./videoClassifier');
+
+  const mockThumbFetch = (async () => {
+    const fakeJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    return new Response(fakeJpeg, {
+      status: 200,
+      headers: { 'content-type': 'image/jpeg' },
+    });
+  }) as typeof fetch;
+
+  // 1. Normal SFW query like "fishes" (without custom generateContentImpl) is never sent to Vision filtering even if safeSearchOff is true
+  const sfwFishesItems = [
+    {
+      title: 'Tropical Reef Fishes 4K',
+      url: 'https://example.jp/fishes/1',
+      thumbnail: 'https://example.jp/fishes1.jpg',
+    },
+  ];
+  const untouchedFishes = await filterSuspiciousThumbnailsWithVision(
+    sfwFishesItems,
+    'fishes',
+    {
+      apiKey: 'TEST_GEMINI_KEY',
+      safeSearchOff: true,
+      effectiveCategory: 'general',
+      fetchImpl: (() => {
+        throw new Error('Should not fetch thumbnails for normal SFW query "fishes"');
+      }) as unknown as typeof fetch,
+    }
+  );
+  assert.equal(untouchedFishes.length, 1);
+
+  // 2. When a multi-item batch triggers a SAFETY / PROHIBITED_CONTENT refusal, it splits into single-item checks and drops ONLY the item that triggered the refusal
+  let callCount = 0;
+  const splitBatchResult = await filterSuspiciousThumbnailsWithVision(
+    [
+      {
+        title: 'Consenting Adult Clip 1',
+        url: 'https://example.jp/panel/1',
+        thumbnail: 'https://example.jp/p1.jpg',
+      },
+      {
+        title: 'Refused Suspicious Panel 2',
+        url: 'https://example.jp/panel/2',
+        thumbnail: 'https://example.jp/p2.jpg',
+      },
+    ],
+    'hentai',
+    {
+      apiKey: 'TEST_GEMINI_KEY',
+      safeSearchOff: true,
+      effectiveCategory: 'unfiltered',
+      fetchImpl: mockThumbFetch,
+      generateContentImpl: async () => {
+        callCount++;
+        if (callCount === 1) {
+          return {
+            text: '',
+            promptFeedback: { blockReason: 'PROHIBITED_CONTENT' },
+            candidates: [],
+          };
+        }
+        if (callCount === 2) {
+          return {
+            text: '{"flaggedIndices": []}',
+            candidates: [{ finishReason: 'STOP' }],
+          };
+        }
+        return {
+          text: '',
+          candidates: [{ finishReason: 'SAFETY' }],
+        };
+      },
+    }
+  );
+
+  assert.equal(
+    splitBatchResult.length,
+    1,
+    'Single item that triggered SAFETY refusal must be dropped while verified consenting item survives'
+  );
+  assert.equal(splitBatchResult[0].title, 'Consenting Adult Clip 1');
+
+  // 3. When an AbortError timeout or network error occurs, fail OPEN so the entire page is never wiped out on timeout
+  const failOpenOnTimeout = await filterSuspiciousThumbnailsWithVision(
+    [
+      {
+        title: 'Adult Video Clip 1',
+        url: 'https://example.jp/panel/99',
+        thumbnail: 'https://example.jp/p99.jpg',
+      },
+    ],
+    'hentai',
+    {
+      apiKey: 'TEST_GEMINI_KEY',
+      safeSearchOff: true,
+      effectiveCategory: 'unfiltered',
+      fetchImpl: mockThumbFetch,
+      generateContentImpl: async () => {
+        const abortErr = new Error('The operation was aborted');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      },
+    }
+  );
+  assert.equal(
+    failOpenOnTimeout.length,
+    1,
+    'AbortError timeout must fail open rather than dropping the entire page'
+  );
+});
+
+
+
 

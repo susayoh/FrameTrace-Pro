@@ -20,7 +20,7 @@ export interface SearchVideoPreviewModalProps {
 }
 
 export interface VideoPreviewTarget {
-  kind: 'iframe' | 'video' | 'unsupported';
+  kind: 'iframe' | 'video' | 'remote_resolvable' | 'unsupported';
   embedUrl?: string;
   streamUrl?: string;
   platformLabel?: string;
@@ -28,6 +28,12 @@ export interface VideoPreviewTarget {
 }
 
 const DIRECT_VIDEO_EXTENSIONS = ['.mp4', '.webm', '.mov', '.m4v'];
+
+const KNOWN_BLOCKED_OR_NON_VIDEO_PREVIEW_HOST_RE =
+  /(?:^|\.)(?:localhost|127\.0\.0\.1|0\.0\.0\.0|wikipedia\.org|wikimedia\.org|wikidata\.org|wiktionary\.org|fandom\.com|goodreads\.com|amazon\.[a-z.]+|ebay\.[a-z.]+|walmart\.com|etsy\.com|github\.com|stackoverflow\.com|quora\.com|medium\.com|linkedin\.com|pinterest\.[a-z.]+|nhentai\.[a-z.]+|hitomi\.[a-z.]+|e-hentai\.org|exhentai\.org|tsumino\.com|imhentai\.[a-z.]+|asmhentai\.com|9hentai\.[a-z.]+|hentai2read\.com|xlecx\.[a-z.]+)$/i;
+
+const STATIC_NON_VIDEO_ASSET_EXT_RE =
+  /\.(?:jpe?g|png|gif|webp|svg|avif|bmp|ico|pdf|zip|rar|7z|tar|gz|mp3|wav|ogg|flac|txt|json|xml|css|js)(?:$|[?#])/i;
 
 function extractDomain(url: string): string {
   try {
@@ -113,6 +119,13 @@ export function resolveVideoPreviewTarget(url: string): VideoPreviewTarget {
       const m = path.match(/(?:video-|hd-porn\/)([a-z0-9]{6,})/i);
       if (m?.[1]) {
         return { kind: 'iframe', embedUrl: `https://www.eporner.com/embed/${m[1]}/`, platformLabel: 'Eporner' };
+      }
+    }
+
+    if (host === 'redtube.com' || host.endsWith('.redtube.com')) {
+      const m = path.match(/\/(\d{4,})(?:\/|$)/i) || searchParams.get('id')?.match(/^(\d{4,})$/);
+      if (m?.[1]) {
+        return { kind: 'iframe', embedUrl: `https://embed.redtube.com/?id=${m[1]}`, platformLabel: 'RedTube' };
       }
     }
 
@@ -206,6 +219,21 @@ export function resolveVideoPreviewTarget(url: string): VideoPreviewTarget {
     if (DIRECT_VIDEO_EXTENSIONS.some((ext) => lowerPath.endsWith(ext))) {
       return { kind: 'video', streamUrl: trimmed, embedUrl: trimmed, platformLabel: extractDomain(trimmed) };
     }
+
+    if (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      host &&
+      host.includes('.') &&
+      !KNOWN_BLOCKED_OR_NON_VIDEO_PREVIEW_HOST_RE.test(host) &&
+      !STATIC_NON_VIDEO_ASSET_EXT_RE.test(lowerPath) &&
+      path &&
+      path !== '/'
+    ) {
+      return {
+        kind: 'remote_resolvable',
+        platformLabel: host,
+      };
+    }
   } catch {
     const lower = trimmed.toLowerCase();
     if (DIRECT_VIDEO_EXTENSIONS.some((ext) => lower.endsWith(ext))) {
@@ -238,7 +266,10 @@ export const SearchVideoPreviewModal: React.FC<SearchVideoPreviewModalProps> = (
     setShowBlockedFallback(false);
     setServerTarget(null);
 
-    if (!item?.url || localTarget.kind !== 'unsupported') {
+    if (
+      !item?.url ||
+      (localTarget.kind !== 'unsupported' && localTarget.kind !== 'remote_resolvable')
+    ) {
       setResolvingServer(false);
       return;
     }
@@ -266,7 +297,9 @@ export const SearchVideoPreviewModal: React.FC<SearchVideoPreviewModalProps> = (
   }, [item?.url, localTarget.kind]);
 
   const effectiveTarget =
-    localTarget.kind !== 'unsupported' ? localTarget : serverTarget ?? { kind: 'unsupported' as const };
+    localTarget.kind === 'iframe' || localTarget.kind === 'video'
+      ? localTarget
+      : serverTarget ?? localTarget;
 
   const goPrev = useCallback(() => {
     if (safeIndex > 0) onChangeIndex(safeIndex - 1);

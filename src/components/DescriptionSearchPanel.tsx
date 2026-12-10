@@ -186,6 +186,18 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    if (!isSearching) return;
+    const progressTimer = window.setInterval(() => {
+      setProgressPercent((prev) => {
+        if (prev >= 94) return prev;
+        const step = prev < 48 ? 3 : prev < 78 ? 2 : 1;
+        return Math.min(94, prev + step);
+      });
+    }, 450);
+    return () => window.clearInterval(progressTimer);
+  }, [isSearching]);
+
   const handleSelectProvider = (nextProvider: DescriptionProviderOption) => {
     setActiveProviderPref(nextProvider);
     setStorageStr('frametrace_search_provider_v1', nextProvider);

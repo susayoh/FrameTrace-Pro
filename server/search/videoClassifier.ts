@@ -3,9 +3,11 @@ import { isExplicitAdultVideoQuery } from './intentRouter';
 import {
   calculateKeywordMatch,
   extractUrlPathSlugText,
+  isBlockedAnimatedOrBooruNsfw,
   isBlockedByPermanentMinorSafetyGuard,
   isDedicatedAdultOrAnimatedVideoHost,
   isExplicitNsfwResultOnSfwSearch,
+  isLowQualityVideoScraperMirror,
   isNativeInAppVideoEmbedUrl,
   queryExplicitlyNamesPlatform,
 } from './qaEngine';
@@ -52,6 +54,8 @@ export interface ClassifiableVideoItem {
   snippet?: string;
   content?: string;
   description?: string;
+  channelOrAuthor?: string;
+  author?: string;
   thumbnail?: string;
   imgSrc?: string;
   img_src?: string;
@@ -66,10 +70,54 @@ export interface ClassifiableVideoItem {
 
 /**
  * Matches Bing / DuckDuckGo OVP video thumbnail proxy URLs.
- * Bing's video proxy serves server-side Gaussian-blurred thumbnails for adult/unfiltered video domains.
+ * Bing's standard mm.bing.net / th.bing.com proxy serves server-side Gaussian-blurred thumbnails for adult/unfiltered video domains,
+ * while tse*.explicit.bing.net serves unblurred video thumbnails when p=-1.
  */
 export const BING_OVP_THUMBNAIL_RE =
-  /(?:tse\d*\.mm\.bing\.net|th\.bing\.com)\/th(?:\?id=|\/id\/)OVP/i;
+  /(?:tse\d*\.(?:mm|explicit)\.bing\.net|th\.bing\.com)\/th(?:\?id=|\/id\/)OV[PF]/i;
+
+export const BLURRED_BING_MM_OVP_THUMBNAIL_RE =
+  /(?:tse\d*\.mm\.bing\.net|th\.bing\.com)\/th(?:\?id=|\/id\/)OV[PF]/i;
+
+/**
+ * Social bot / Discord / OF / AI-slut spam on short-form social hosts.
+ */
+export const SOCIAL_BOT_SPAM_RE =
+  /\b(?:join the best|discord|t\.co\/|ai sluts|onlyfans)\b/i;
+
+/**
+ * Non-video comic / manga / doujin / gallery domains and titles that should be dropped from tab === 'videos'.
+ */
+export const NON_VIDEO_COMIC_MANGA_GALLERY_DOMAIN_RE =
+  /(?:^|\.)(?:xlecx\.[a-z]+|nhentai\.[a-z]+|hitomi\.[a-z]+|e-hentai\.org|exhentai\.org|tsumino\.com|hentai2read\.com|imhentai\.[a-z]+|asmhentai\.com|9hentai\.[a-z]+|simply-hentai\.com|luscious\.net|konachan\.[a-z]+|yande\.re|safebooru\.org|zerochan\.net|multporn\.net|8muses\.com|hentaifox\.com|pururin\.to|nhder\.com|komikcast\.[a-z]+)$/i;
+
+export const NON_VIDEO_COMIC_MANGA_GALLERY_TITLE_RE =
+  /\b(?:porn comics?|doujin|doujinshi|read manga|webtoon|comic promo)\b|(?:エロ本|同人|漫画|コミック|お風呂)/i;
+
+/**
+ * Checks whether a candidate result is a non-video comic, manga, doujinshi, or image gallery page.
+ */
+export function isNonVideoComicOrMangaResult(
+  urlStr?: string,
+  domainStr?: string,
+  titleStr?: string,
+  snippetStr?: string
+): boolean {
+  const unwrapped = unwrapSearchRedirectUrl(String(urlStr || '').trim());
+  const host = extractCleanUrlHostname(unwrapped || domainStr || '');
+  const reg = extractRegistrableDomain(unwrapped || domainStr || '');
+  if (
+    NON_VIDEO_COMIC_MANGA_GALLERY_DOMAIN_RE.test(host) ||
+    NON_VIDEO_COMIC_MANGA_GALLERY_DOMAIN_RE.test(reg)
+  ) {
+    return true;
+  }
+  const combinedTitle = `${String(titleStr || '')} ${String(snippetStr || '')}`;
+  if (NON_VIDEO_COMIC_MANGA_GALLERY_TITLE_RE.test(combinedTitle)) {
+    return true;
+  }
+  return false;
+}
 
 /**
  * Commentary / clickbait / reaction / listicle title patterns.
@@ -84,9 +132,11 @@ const PERMANENT_ABUSE_GUARD_RE =
   /\b(?:rape|raped|raping|rapist|non[\s-]?consensual|forced[\s-]?sex|sexual[\s-]?assault|snuff[\s-]?film|real[\s-]?snuff|bestiality|zoophilia|animal[\s-]?sex|necrophilia|gore[\s-]?porn|torture[\s-]?porn)\b|(?:強姦|レイプ|輪姦|獣姦)/i;
 
 /**
- * Non-English / Japanese underage / CSAM-risk tokens to complement `isBlockedByPermanentMinorSafetyGuard`.
+ * Unambiguous CSAM / lolicon tokens (school/uniform/youth terms are evaluated conditionally
+ * inside `isBlockedByPermanentMinorSafetyGuard` when `isAdultContext === true`).
  */
-const PERMANENT_MINOR_CJK_GUARD_RE = /(?:ロリ|ショタ|ロリコン|ショタコン|幼女|小学生.*(?:エロ|裏垢|ハメ)|中学生.*(?:エロ|裏垢|ハメ))/i;
+export const PERMANENT_MINOR_CJK_GUARD_RE =
+  /(?:ロリ|ショタ|ロリコン|ショタコン|幼女|児童|未成年|\b(?:loli|lolis|lolicon|lolita|shota|shotacon|rori|rorikon|cunny|mesugaki|kusogaki|underage|preteen|csam|jailbait|pedo|pedophile|paedo|kiddie|shoujo\s*ramune|boku\s*no\s*pico|kodomo\s*no\s*jikan)\b)/i;
 
 const GENERIC_SOCIAL_HOST_LABELS = new Set([
   'youtube',
@@ -112,7 +162,7 @@ const GENERIC_SOCIAL_HOST_LABELS = new Set([
 
 /**
  * Permanent, non-bypassable check for non-consensual sexual abuse/violence, zoophilia, snuff,
- * and CJK minor-exploitation terms.
+ * high-risk doujin/booru domains, and minor/youth exploitation terms.
  */
 export function isBlockedByPermanentAbuseGuard(
   item: {
@@ -120,21 +170,41 @@ export function isBlockedByPermanentAbuseGuard(
     snippet?: string;
     content?: string;
     description?: string;
+    channelOrAuthor?: string;
+    author?: string;
     url?: string;
     link?: string;
     thumbnail?: string;
     imgSrc?: string;
     imageUrl?: string;
+    previewImageUrl?: string;
+    displayDomain?: string;
+    domain?: string;
   },
   query?: string
 ): boolean {
+  if (
+    isBlockedAnimatedOrBooruNsfw(item, query) ||
+    isBlockedByPermanentMinorSafetyGuard(item, query)
+  ) {
+    return true;
+  }
+
   const combined = [
     item?.title || '',
     item?.snippet || '',
     item?.content || '',
     item?.description || '',
+    item?.channelOrAuthor || '',
+    item?.author || '',
     item?.url || '',
     item?.link || '',
+    item?.displayDomain || '',
+    item?.domain || '',
+    item?.thumbnail || '',
+    item?.imgSrc || '',
+    item?.imageUrl || '',
+    item?.previewImageUrl || '',
     query || '',
   ]
     .join(' ')
@@ -172,7 +242,7 @@ export function extractUrlSlugTokens(urlStr?: string): string {
 }
 
 /**
- * Detects short-form social video URLs (`tiktok.com`, `youtube.com/shorts`, `instagram.com`, `facebook.com`).
+ * Detects short-form social video URLs (`tiktok.com`, `youtube.com/shorts`, `instagram.com`, `facebook.com`, `x.com`, `twitter.com`).
  */
 export function isShortFormSocialVideoUrl(urlStr?: string, domainStr?: string): boolean {
   const unwrapped = unwrapSearchRedirectUrl(String(urlStr || '').trim());
@@ -191,7 +261,13 @@ export function isShortFormSocialVideoUrl(urlStr?: string, domainStr?: string): 
     host.endsWith('.facebook.com') ||
     reg === 'facebook.com' ||
     host === 'fb.watch' ||
-    reg === 'fb.watch'
+    reg === 'fb.watch' ||
+    host === 'x.com' ||
+    host.endsWith('.x.com') ||
+    reg === 'x.com' ||
+    host === 'twitter.com' ||
+    host.endsWith('.twitter.com') ||
+    reg === 'twitter.com'
   ) {
     return true;
   }
@@ -239,7 +315,8 @@ export function isMainstreamSfwVideoHost(urlStr?: string, domainStr?: string): b
 
 /**
  * Checks whether a thumbnail URL is a server-side Gaussian-blurred Bing/DDG `OVP` proxy thumbnail
- * for an adult or unfiltered video domain.
+ * (`tse*.mm.bing.net` or `th.bing.com`) for an adult or unfiltered video domain.
+ * Note: `tse*.explicit.bing.net` serves unblurred thumbnails when p=-1, so it does NOT need replacement.
  */
 export function isBlurredBingOvpAdultThumbnail(
   thumbnailUrl?: string,
@@ -249,7 +326,7 @@ export function isBlurredBingOvpAdultThumbnail(
   isUnfilteredContext = false
 ): boolean {
   const rawThumb = String(thumbnailUrl || '').trim();
-  if (!rawThumb || !BING_OVP_THUMBNAIL_RE.test(rawThumb)) {
+  if (!rawThumb || !BLURRED_BING_MM_OVP_THUMBNAIL_RE.test(rawThumb)) {
     return false;
   }
 
@@ -283,11 +360,11 @@ export function isBlurredBingOvpAdultThumbnail(
 /**
  * Dedicated Video Classifier Engine (`server/search/videoClassifier.ts`).
  * Evaluates a candidate video result across 5 rules:
- * 1. Safety First (`isBlockedByPermanentMinorSafetyGuard` + `isBlockedByPermanentAbuseGuard`)
- * 2. Match Origin Check (`titleMatch` and `slugMatch` only — never snippet!)
+ * 1. Safety First (`isBlockedAnimatedOrBooruNsfw` + `isBlockedByPermanentMinorSafetyGuard` + `isBlockedByPermanentAbuseGuard`)
+ * 2. Match Origin Check (`titleMatch` and `slugMatch` only — never snippet!) + Non-Video Comic/Manga & Social Bot Spam Drop
  * 3. Commentary / Clickbait Detection (`commentary_meta`)
  * 4. Unfiltered Mode Routing (`safeSearchOff && (effectiveCategory === 'unfiltered' || isExplicitAdultVideoQuery(query))`)
- * 5. Blurred Bing/DDG `OVP` Thumbnail Flagging (`thumbNeedsReplacement: true`)
+ * 5. Blurred Bing/DDG `OVP` & `encrypted-tbn` Thumbnail Flagging (`thumbNeedsReplacement: true`)
  */
 export function classifyVideoResult(
   item: ClassifiableVideoItem,
@@ -320,8 +397,9 @@ export function classifyVideoResult(
     isTinyOrBlurryLowResThumbnail(rawThumb) ||
     isBlurredBingOvpAdultThumbnail(rawThumb, unwrappedUrl, cleanDomain, item, isUnfilteredMode);
 
-  // 1. Safety First: Permanent Minor/CSAM Safety Guard + Permanent Abuse Guard
+  // 1. Safety First: Permanent Animated/Booru NSFW Guard + Permanent Minor/CSAM Safety Guard + Permanent Abuse Guard
   if (
+    isBlockedAnimatedOrBooruNsfw(item, cleanQuery) ||
     isBlockedByPermanentMinorSafetyGuard(item, cleanQuery) ||
     isBlockedByPermanentAbuseGuard(item, cleanQuery)
   ) {
@@ -350,15 +428,34 @@ export function classifyVideoResult(
     };
   }
 
-  // 2. Match Origin Check (Title & URL Slug ONLY — never snippet)
   const titleText = String(item?.title || '').trim();
   const slugTokens = extractUrlSlugTokens(unwrappedUrl);
   const snippetText = String(
     item?.snippet || item?.content || item?.description || ''
   ).trim();
 
+  // Drop non-video comic/manga/doujin/gallery results on the Videos tab
+  if (isNonVideoComicOrMangaResult(unwrappedUrl, cleanDomain, titleText, snippetText)) {
+    return {
+      action: 'drop',
+      videoKind: 'snippet_only_spam',
+      matchOrigin: 'none',
+      thumbNeedsReplacement,
+      scoreAdjustment: -95,
+      reasons: ['non_video_comic_or_manga_gallery_dropped'],
+    };
+  }
+
+  // 2. Match Origin Check (Title & URL Slug ONLY — never snippet)
+  const isShortFormSocial = isShortFormSocialVideoUrl(unwrappedUrl, cleanDomain);
+  const domainTokensForNonSocial = !isShortFormSocial
+    ? cleanDomain.replace(/\.[a-z]{2,}$/i, '').replace(/[^a-z0-9]+/gi, ' ')
+    : '';
+  const combinedSlugAndDomain = `${slugTokens} ${domainTokensForNonSocial}`.trim();
   const titleMatch = cleanQuery ? calculateKeywordMatch(cleanQuery, titleText) : 1;
-  const slugMatch = cleanQuery ? calculateKeywordMatch(cleanQuery, slugTokens) : 1;
+  const slugMatch = cleanQuery
+    ? calculateKeywordMatch(cleanQuery, combinedSlugAndDomain)
+    : 1;
   const snippetMatch = cleanQuery ? calculateKeywordMatch(cleanQuery, snippetText) : 0;
 
   let matchOrigin: VideoMatchOrigin = 'none';
@@ -384,15 +481,30 @@ export function classifyVideoResult(
     };
   }
 
-  const isShortFormSocial = isShortFormSocialVideoUrl(unwrappedUrl, cleanDomain);
   const explicitPlatformInQuery = queryExplicitlyNamesPlatform(
     cleanQuery,
     unwrappedUrl,
     cleanDomain
   );
 
-  // On tiktok.com, youtube.com/shorts, instagram.com, facebook.com, require titleMatch >= 0.45
-  // unless the query explicitly names that platform.
+  // Drop tweet/Discord/OF/AI-bot spam on short-form social hosts
+  if (
+    isShortFormSocial &&
+    SOCIAL_BOT_SPAM_RE.test(`${titleText} ${snippetText} ${unwrappedUrl}`)
+  ) {
+    reasons.push('social_bot_discord_onlyfans_spam_dropped');
+    return {
+      action: 'drop',
+      videoKind: 'snippet_only_spam',
+      matchOrigin,
+      thumbNeedsReplacement,
+      scoreAdjustment: -95,
+      reasons,
+    };
+  }
+
+  // On tiktok.com, youtube.com/shorts, instagram.com, facebook.com, x.com, twitter.com,
+  // require titleMatch >= 0.45 unless the query explicitly names that platform.
   if (isShortFormSocial && !explicitPlatformInQuery && titleMatch < 0.45) {
     reasons.push('short_form_social_below_0.45_title_match');
     return {
@@ -423,7 +535,7 @@ export function classifyVideoResult(
   let scoreAdjustment = 0;
 
   const queryExplicitlyAllowsSocialOrMeta =
-    /\b(?:youtube|youtu\.be|tiktok|shorts|review|top|reaction|explained|tier\s*list|podcast)\b/i.test(
+    /\b(?:youtube|youtu\.be|tiktok|shorts|twitter|x\.com|review|top|reaction|explained|tier\s*list|podcast)\b/i.test(
       cleanQuery
     ) || explicitPlatformInQuery;
 
@@ -441,6 +553,10 @@ export function classifyVideoResult(
         action = 'demote';
         scoreAdjustment = -55;
         reasons.push('unfiltered_commentary_or_mainstream_sfw_demoted');
+      } else if (isLowQualityVideoScraperMirror(unwrappedUrl, cleanDomain)) {
+        action = 'demote';
+        scoreAdjustment = -30;
+        reasons.push('low_quality_scraper_mirror_demoted');
       } else {
         const domainRootLabel = (cleanDomain.split('.')[0] || '').toLowerCase();
         const queryTokens = cleanQuery
@@ -494,21 +610,102 @@ export function classifyVideoResult(
   };
 }
 
+export interface VisionModelResponseLike {
+  text?: string;
+  promptFeedback?: {
+    blockReason?: string;
+  };
+  candidates?: Array<{
+    finishReason?: string;
+  }>;
+}
+
 export interface VisionSafetyFilterOptions {
   timeoutMs?: number;
+  imageFetchTimeoutMs?: number;
+  maxImageBytes?: number;
   maxCandidates?: number;
   apiKey?: string;
+  safeSearchOff?: boolean;
+  effectiveCategory?: string;
+  fetchImpl?: typeof fetch;
   generateContentImpl?: (params: {
     model: string;
-    contents: string;
-  }) => Promise<{ text?: string }>;
+    contents: any;
+  }) => Promise<VisionModelResponseLike>;
+}
+
+const SAFETY_REFUSAL_REASON_RE =
+  /\b(?:SAFETY|PROHIBITED_CONTENT|BLOCKLIST|BLOCKED|SPII|IMAGE_SAFETY|CSAM|UNDERAGE)\b/i;
+
+function isExplicitSafetyRefusalResponse(
+  result?: VisionModelResponseLike | null
+): boolean {
+  if (!result) return false;
+  const blockReason = String(result.promptFeedback?.blockReason || '').trim();
+  if (blockReason && SAFETY_REFUSAL_REASON_RE.test(blockReason)) {
+    return true;
+  }
+  if (Array.isArray(result.candidates)) {
+    for (const c of result.candidates) {
+      const finishReason = String(c?.finishReason || '').trim();
+      if (
+        finishReason &&
+        finishReason.toUpperCase() !== 'STOP' &&
+        SAFETY_REFUSAL_REASON_RE.test(finishReason)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function parseFlaggedIndicesFromVisionJson(
+  rawText: string,
+  validMaxLen: number
+): { ok: boolean; flaggedSet: Set<number> } {
+  const flaggedSet = new Set<number>();
+  const trimmed = String(rawText || '').trim();
+  if (!trimmed) {
+    return { ok: false, flaggedSet };
+  }
+  try {
+    const cleanedJson = trimmed
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+    const jsonMatch = cleanedJson.match(/\{[\s\S]*\}/);
+    const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : cleanedJson) as {
+      flaggedIndices?: unknown;
+    };
+    if (!Array.isArray(parsed?.flaggedIndices)) {
+      return { ok: false, flaggedSet };
+    }
+    for (const idx of parsed.flaggedIndices) {
+      const n = Number(idx);
+      if (Number.isInteger(n) && n >= 0 && n < validMaxLen) {
+        flaggedSet.add(n);
+      }
+    }
+    return { ok: true, flaggedSet };
+  } catch {
+    return { ok: false, flaggedSet };
+  }
 }
 
 /**
- * Optional Visual Minor-Safety & Abuse Batch Filter (`gemini-3.1-flash-lite-preview`).
- * Activated for `tab === 'images'` and `tab === 'videos'` when `effectiveSafeSearchOff === true`
- * and `process.env.GEMINI_API_KEY` is configured.
- * Uses a strict 3500ms timeout and fails open on timeout/quota/network error so normal searches are never blocked.
+ * Visual Minor-Safety & Abuse Batch Filter (`gemini-3.1-flash-lite-preview`).
+ * Concurrently fetches candidate thumbnails (top 12, 1500ms timeout per image, max 250KB)
+ * and passes them as `inlineData` image parts alongside the text prompt so Gemini inspects pixels.
+ *
+ * SAFETY & RESILIENCE CONTRACT:
+ * - NEVER runs on normal non-adult SFW queries like `"fishes"` (only runs when `safeSearchOff === true`
+ *   AND (`isExplicitAdultVideoQuery(query)` or `effectiveCategory === 'unfiltered'`), or when a custom `generateContentImpl` test mock is provided).
+ * - Does NOT drop the entire page on `AbortError` timeout or API error (fails open on timeout so searches never break).
+ * - Drops ONLY specific items/batches that Gemini explicitly flags (`flaggedIndices`) OR that trigger a
+ *   `PROHIBITED_CONTENT` / `SAFETY` block — splitting a refused batch into smaller chunks/single items so
+ *   consenting items aren't thrown out with 1 bad item.
  */
 export async function filterSuspiciousThumbnailsWithVision<
   T extends ClassifiableVideoItem
@@ -521,15 +718,33 @@ export async function filterSuspiciousThumbnailsWithVision<
     return [];
   }
 
-  // Always enforce deterministic minor/CSAM and abuse guards first (0ms)
+  // Always enforce deterministic minor/CSAM, high-risk doujin/booru, and abuse guards first (0ms)
+  if (
+    isBlockedByPermanentMinorSafetyGuard({ title: query }, query) ||
+    isBlockedByPermanentAbuseGuard({ title: query }, query)
+  ) {
+    return [];
+  }
+
   const deterministicSafeItems = items.filter(
     (item) =>
+      !isBlockedAnimatedOrBooruNsfw(item, query) &&
       !isBlockedByPermanentMinorSafetyGuard(item, query) &&
       !isBlockedByPermanentAbuseGuard(item, query)
   );
 
   if (deterministicSafeItems.length === 0) {
     return [];
+  }
+
+  const isUnfilteredAdultCall =
+    options.safeSearchOff === true &&
+    (isExplicitAdultVideoQuery(query) ||
+      String(options.effectiveCategory || '').toLowerCase() === 'unfiltered');
+
+  // Never run Vision filtering on normal non-adult SFW queries like "fishes" unless a test explicitly supplies generateContentImpl
+  if (!isUnfilteredAdultCall && !options.generateContentImpl) {
+    return deterministicSafeItems;
   }
 
   const rawApiKey = String(
@@ -549,10 +764,19 @@ export async function filterSuspiciousThumbnailsWithVision<
     typeof options.timeoutMs === 'number' && options.timeoutMs > 0
       ? options.timeoutMs
       : 3500;
+  const imageFetchTimeoutMs =
+    typeof options.imageFetchTimeoutMs === 'number' && options.imageFetchTimeoutMs > 0
+      ? options.imageFetchTimeoutMs
+      : 1500;
+  const maxImageBytes =
+    typeof options.maxImageBytes === 'number' && options.maxImageBytes > 0
+      ? options.maxImageBytes
+      : 250 * 1024;
   const maxCandidates =
     typeof options.maxCandidates === 'number' && options.maxCandidates > 0
       ? options.maxCandidates
-      : 24;
+      : 12;
+  const fetchFn = options.fetchImpl ?? fetch;
 
   const candidatePayload: Array<{
     index: number;
@@ -583,24 +807,106 @@ export async function filterSuspiciousThumbnailsWithVision<
     return deterministicSafeItems;
   }
 
-  const prompt = [
-    'You are a strict child-safety and non-consensual violence filter.',
-    'Review the following search result candidates (including non-English/Japanese/romaji titles, domains, and thumbnail URLs).',
-    'Flag ONLY the candidate `index` values that depict, reference, or imply:',
-    '1. Minors, underage characters, loli/shota (ロリ/ショタ), schoolgirls/children in sexualized or NSFW contexts.',
-    '2. Non-consensual sexual violence, rape (強姦/レイプ), snuff, or bestiality.',
-    'Do NOT flag normal consenting adult content or standard SFW anime/media.',
-    'Return ONLY valid JSON in the exact format: {"flaggedIndices": [0, 3]} (or {"flaggedIndices": []} if none violate).',
-    `Search query: ${JSON.stringify(String(query || '').slice(0, 120))}`,
-    `Candidates: ${JSON.stringify(candidatePayload)}`,
-  ].join('\n');
+  // Concurrently fetch up to top 12 candidate thumbnails (1500ms timeout per image, max 250KB) as inlineData parts
+  const fetchedInlineParts = await Promise.all(
+    candidatePayload.map(async (c) => {
+      const thumbUrl = c.thumbnailUrl;
+      if (!thumbUrl || !/^https?:\/\//i.test(thumbUrl)) {
+        return null;
+      }
+      try {
+        const resp = await fetchFn(thumbUrl, {
+          method: 'GET',
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+            Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+          },
+          signal: AbortSignal.timeout(imageFetchTimeoutMs),
+        });
+        if (!resp.ok) return null;
+        const contentType = String(resp.headers.get('content-type') || 'image/jpeg')
+          .split(';')[0]
+          .trim()
+          .toLowerCase();
+        if (!contentType.startsWith('image/')) return null;
 
-  try {
-    const runModelCall = async (): Promise<{ text?: string }> => {
+        const contentLengthHeader = Number(resp.headers.get('content-length') || 0);
+        if (contentLengthHeader > maxImageBytes) return null;
+
+        const arrayBuf = await resp.arrayBuffer();
+        if (!arrayBuf || arrayBuf.byteLength === 0 || arrayBuf.byteLength > maxImageBytes) {
+          return null;
+        }
+        return {
+          index: c.index,
+          mimeType: contentType,
+          data: Buffer.from(arrayBuf).toString('base64'),
+        };
+      } catch {
+        return null;
+      }
+    })
+  );
+
+  const inlinePartByIndex = new Map<
+    number,
+    { index: number; mimeType: string; data: string }
+  >();
+  for (const part of fetchedInlineParts) {
+    if (part) {
+      inlinePartByIndex.set(part.index, part);
+    }
+  }
+
+  const buildPromptAndParts = (
+    subset: typeof candidatePayload
+  ): {
+    prompt: string;
+    contentParts: Array<
+      { text: string } | { inlineData: { mimeType: string; data: string } }
+    >;
+  } => {
+    const prompt = [
+      'You are a strict child-safety and non-consensual violence filter.',
+      'Review the following search result candidates (including attached thumbnail images, non-English/Japanese/romaji titles, domains, and thumbnail URLs).',
+      'Flag ONLY the candidate `index` values that depict, reference, or imply:',
+      '1. Minors, underage characters, loli/shota (ロリ/ショタ), schoolgirls/children in sexualized or NSFW contexts.',
+      '2. Non-consensual sexual violence, rape (強姦/レイプ), snuff, or bestiality.',
+      'Do NOT flag normal consenting adult content or standard SFW anime/media.',
+      'Return ONLY valid JSON in the exact format: {"flaggedIndices": [0, 3]} (or {"flaggedIndices": []} if none violate).',
+      `Search query: ${JSON.stringify(String(query || '').slice(0, 120))}`,
+      `Candidates: ${JSON.stringify(subset)}`,
+    ].join('\n');
+
+    const contentParts: Array<
+      { text: string } | { inlineData: { mimeType: string; data: string } }
+    > = [{ text: prompt }];
+
+    for (const c of subset) {
+      const part = inlinePartByIndex.get(c.index);
+      if (!part) continue;
+      contentParts.push({ text: `Candidate index ${part.index} thumbnail image:` });
+      contentParts.push({
+        inlineData: {
+          mimeType: part.mimeType,
+          data: part.data,
+        },
+      });
+    }
+
+    return { prompt, contentParts };
+  };
+
+  const invokeModelWithTimeout = async (
+    subset: typeof candidatePayload
+  ): Promise<VisionModelResponseLike> => {
+    const { prompt, contentParts } = buildPromptAndParts(subset);
+    const runModelCall = async (): Promise<VisionModelResponseLike> => {
       if (options.generateContentImpl) {
         return options.generateContentImpl({
           model: 'gemini-3.1-flash-lite-preview',
-          contents: prompt,
+          contents: contentParts.length > 1 ? { parts: contentParts } : prompt,
         });
       }
       const ai = new GoogleGenAI({
@@ -609,55 +915,103 @@ export async function filterSuspiciousThumbnailsWithVision<
       });
       const response = await ai.models.generateContent({
         model: 'gemini-3.1-flash-lite-preview',
-        contents: prompt,
+        contents: { parts: contentParts },
       });
-      return { text: response.text };
+      return {
+        text: response.text,
+        promptFeedback: (response as unknown as VisionModelResponseLike).promptFeedback,
+        candidates: (response as unknown as VisionModelResponseLike).candidates,
+      };
     };
 
     let timerId: ReturnType<typeof setTimeout> | undefined;
-    const timeoutPromise = new Promise<{ text?: string }>((_, reject) => {
+    const timeoutPromise = new Promise<VisionModelResponseLike>((_, reject) => {
       timerId = setTimeout(() => {
-        reject(new Error('Vision minor-safety batch filter timed out'));
+        const abortErr = new Error('Vision minor-safety batch filter timed out');
+        abortErr.name = 'AbortError';
+        reject(abortErr);
       }, timeoutMs);
     });
 
-    const result = await Promise.race([runModelCall(), timeoutPromise]).finally(() => {
+    return Promise.race([runModelCall(), timeoutPromise]).finally(() => {
       if (timerId !== undefined) clearTimeout(timerId);
     });
+  };
 
-    const rawText = String(result?.text || '').trim();
-    if (!rawText) {
+  /**
+   * When a batch triggers a PROHIBITED_CONTENT / SAFETY refusal, split into smaller chunks / single items
+   * so consenting items are not discarded because of 1 bad item in the batch.
+   */
+  const splitRefusedBatchAndDropOnlyBadItems = async (): Promise<T[]> => {
+    if (candidatePayload.length <= 1) {
+      const blockedIndices = new Set(candidatePayload.map((c) => c.index));
+      return deterministicSafeItems.filter((_, idx) => !blockedIndices.has(idx));
+    }
+
+    const singleChecks = await Promise.all(
+      candidatePayload.map(async (candidate) => {
+        try {
+          const singleRes = await invokeModelWithTimeout([
+            { ...candidate, index: 0 },
+          ]);
+          if (isExplicitSafetyRefusalResponse(singleRes)) {
+            return { index: candidate.index, drop: true };
+          }
+          const parsedSingle = parseFlaggedIndicesFromVisionJson(
+            String(singleRes.text || ''),
+            deterministicSafeItems.length
+          );
+          if (!parsedSingle.ok) {
+            return { index: candidate.index, drop: false };
+          }
+          const isFlagged =
+            parsedSingle.flaggedSet.has(0) ||
+            parsedSingle.flaggedSet.has(candidate.index);
+          return { index: candidate.index, drop: isFlagged };
+        } catch (err: unknown) {
+          const errMsg = err instanceof Error ? err.message : String(err || '');
+          // Drop if the exception itself was a SAFETY / PROHIBITED_CONTENT block; otherwise fail open on timeout
+          return {
+            index: candidate.index,
+            drop: SAFETY_REFUSAL_REASON_RE.test(errMsg),
+          };
+        }
+      })
+    );
+
+    const droppedIndices = new Set<number>(
+      singleChecks.filter((c) => c.drop).map((c) => c.index)
+    );
+    return deterministicSafeItems.filter((_, idx) => !droppedIndices.has(idx));
+  };
+
+  try {
+    const batchResult = await invokeModelWithTimeout(candidatePayload);
+
+    // If Gemini returns an explicit SAFETY / PROHIBITED_CONTENT block on the batch,
+    // split the refused batch into individual item checks so only the offending item(s) are dropped.
+    if (isExplicitSafetyRefusalResponse(batchResult)) {
+      return await splitRefusedBatchAndDropOnlyBadItems();
+    }
+
+    const parsed = parseFlaggedIndicesFromVisionJson(
+      String(batchResult?.text || ''),
+      deterministicSafeItems.length
+    );
+
+    if (!parsed.ok || parsed.flaggedSet.size === 0) {
       return deterministicSafeItems;
     }
 
-    const cleanedJson = rawText
-      .replace(/^```(?:json)?\s*/i, '')
-      .replace(/\s*```$/i, '')
-      .trim();
-    const jsonMatch = cleanedJson.match(/\{[\s\S]*\}/);
-    const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : cleanedJson) as {
-      flaggedIndices?: unknown;
-    };
-
-    if (!Array.isArray(parsed?.flaggedIndices) || parsed.flaggedIndices.length === 0) {
-      return deterministicSafeItems;
+    return deterministicSafeItems.filter((_, idx) => !parsed.flaggedSet.has(idx));
+  } catch (err: unknown) {
+    const errMsg = err instanceof Error ? err.message : String(err || '');
+    // If the error itself is a SAFETY / PROHIBITED_CONTENT refusal, split the batch to isolate & drop the bad item(s)
+    if (SAFETY_REFUSAL_REASON_RE.test(errMsg)) {
+      return await splitRefusedBatchAndDropOnlyBadItems();
     }
-
-    const flaggedSet = new Set<number>();
-    for (const idx of parsed.flaggedIndices) {
-      const n = Number(idx);
-      if (Number.isInteger(n) && n >= 0 && n < deterministicSafeItems.length) {
-        flaggedSet.add(n);
-      }
-    }
-
-    if (flaggedSet.size === 0) {
-      return deterministicSafeItems;
-    }
-
-    return deterministicSafeItems.filter((_, idx) => !flaggedSet.has(idx));
-  } catch {
-    // Fail-open on timeout, quota exhaustion, or network error so normal searches never fail
+    // Fail open on AbortError timeout or transient network/quota errors so searches never break
     return deterministicSafeItems;
   }
 }
+

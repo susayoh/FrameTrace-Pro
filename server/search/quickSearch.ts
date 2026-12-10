@@ -27,20 +27,27 @@ import {
   urlMatchesDomainList,
 } from './intentRouter';
 import {
+  buildAdultSafetyExcludedQuery,
   calculateKeywordMatch,
   extractUrlPathSlugText,
   fetchZeroKeyDuckDuckGoFallback,
   filterVisualMatchesForSafeMode,
   isAiGeneratorAdBaitOrInfographicSpam,
+  isAllowedTaggedArtBooruHost,
   isAnimatedSearchQuery,
+  isBlockedAnimatedOrBooruNsfw,
   isBlockedByPermanentMinorSafetyGuard,
   isBlockedByQaThreatShield,
+  isEstablishedVideoHost,
   isExplicitNsfwResultOnSfwSearch,
   isGifImageUrl,
   isImageSpamResult,
+  isLowQualityVideoScraperMirror,
   isMainstreamSfwSocialVideoPlatform,
+  isNonArtGamingYoutubeOrGeneratorImageJunk,
   isStrictTitleOverlapSfwSocialHost,
   isUnfilteredVideoFalsePositive,
+  isUnmoderatedDoujinScanDumpImageResult,
   isVimeoOrDailymotionResult,
   isVimeoResult,
   isWikimediaDomainOrVideoNoise,
@@ -50,11 +57,14 @@ import {
 } from './qaEngine';
 import {
   enrichMissingThumbnails,
+  isTinyOrBlurryLowResThumbnail,
 } from './resultEnricher';
 import {
   fetchDirectDuckDuckGoWeb,
   fetchDirectRedditSearch,
   fetchDuckDuckGoVideos,
+  fetchEpornerPublicVideos,
+  fetchRedtubePublicVideos,
   fetchYouTubeDataApiVideos,
   FreeProviderSearchItem,
 } from './freeProviders';
@@ -63,19 +73,29 @@ import {
   filterSuspiciousThumbnailsWithVision,
   isBlockedByPermanentAbuseGuard,
   isBlurredBingOvpAdultThumbnail,
+  isNonVideoComicOrMangaResult,
 } from './videoClassifier';
 
 export {
+  buildAdultSafetyExcludedQuery,
   classifyVideoResult,
+  deduplicateResults,
   extractCleanUrlHostname,
   extractRegistrableDomain,
   filterSuspiciousThumbnailsWithVision,
+  isAllowedTaggedArtBooruHost,
+  isBlockedAnimatedOrBooruNsfw,
   isBlockedByPermanentAbuseGuard,
   isBlurredBingOvpAdultThumbnail,
+  isEstablishedVideoHost,
+  isLowQualityVideoScraperMirror,
+  isNonArtGamingYoutubeOrGeneratorImageJunk,
+  isUnmoderatedDoujinScanDumpImageResult,
   isUntrustedMediaOrMalwareResult,
   isUntrustedUrl,
   isWikimediaAudioOrTextNoise,
   isWikimediaImageSpam,
+  normalizeImageMediaKey,
   UNTRUSTED_MEDIA_DOMAINS,
   unwrapSearchRedirectUrl,
   upgradeMediaThumbnailResolution,
@@ -418,6 +438,15 @@ function normalizeImageMediaKey(rawUrl?: string): string {
   }
 }
 
+function normalizeImageTitleSlugForDedup(rawTitle?: string): string {
+  const cleaned = String(rawTitle || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return cleaned.length >= 15 ? cleaned : '';
+}
+
 function deduplicateResults(
   items: QuickSearchResultItem[],
   isImageTab = false
@@ -439,21 +468,30 @@ function deduplicateResults(
     return deduped;
   }
 
-  // For images: deduplicate strictly by normalized media URL (and thumbnail URL)
-  // so distinct photos across different sites that happen to share an SEO filename
-  // like "short-hair-woman.jpg" are never erroneously collapsed into a single result.
+  // For images: deduplicate by BOTH normalizeImageMediaKey (and thumbnail key)
+  // AND normalized title slug (when slug length >= 15) so the exact same image
+  // doesn't appear twice via two different CDN thumbnails.
+  const seenTitleSlugs = new Set<string>();
   const resultList: QuickSearchResultItem[] = [];
 
   for (const item of items) {
     const rawMedia = (item.imgSrc || item.thumbnail || '').trim();
     const mediaKey = normalizeImageMediaKey(rawMedia);
     const thumbKey = normalizeImageMediaKey(item.thumbnail);
+    const titleSlug = normalizeImageTitleSlugForDedup(item.title);
     if (!mediaKey) continue;
-    if (seenMedia.has(mediaKey) || (thumbKey && seenMedia.has(thumbKey))) continue;
+    if (
+      seenMedia.has(mediaKey) ||
+      (thumbKey && seenMedia.has(thumbKey)) ||
+      (titleSlug && seenTitleSlugs.has(titleSlug))
+    ) {
+      continue;
+    }
 
     resultList.push(item);
     seenMedia.add(mediaKey);
     if (thumbKey) seenMedia.add(thumbKey);
+    if (titleSlug) seenTitleSlugs.add(titleSlug);
   }
 
   return resultList;
@@ -644,10 +682,23 @@ function buildImageQueryVariant(
 
 export async function fetchDuckDuckGoImages(
   query: string,
-  safeSearchOff: boolean
+  safeSearchOff = false,
+  options?: { baseQueryForMatch?: string }
 ): Promise<QuickSearchResultItem[]> {
   const cleanQuery = String(query || '').trim();
+  const matchQuery = String(options?.baseQueryForMatch || cleanQuery).trim();
   if (!cleanQuery) return [];
+  if (
+    isBlockedByPermanentMinorSafetyGuard({ title: matchQuery }, matchQuery) ||
+    isBlockedByPermanentAbuseGuard({ title: matchQuery }, matchQuery)
+  ) {
+    return [];
+  }
+
+  const upstreamQuery =
+    safeSearchOff && isExplicitAdultVideoQuery(matchQuery)
+      ? buildAdultSafetyExcludedQuery(cleanQuery)
+      : cleanQuery;
 
   const tokenEndpoint = `https://duckduckgo.com/?q=${encodeURIComponent(cleanQuery)}&iax=images&ia=images`;
   const tokenResp = await fetch(tokenEndpoint, {
@@ -698,41 +749,47 @@ export async function fetchDuckDuckGoImages(
   if (!vqd) return [];
 
   const pParam = safeSearchOff ? '-1' : '1';
-  const ijsEndpoint =
-    `https://duckduckgo.com/i.js` +
-    `?l=us-en&o=json&q=${encodeURIComponent(cleanQuery)}` +
-    `&vqd=${encodeURIComponent(vqd)}&f=,,,,,&p=${pParam}`;
+  const fetchIjs = async (qStr: string) => {
+    const ijsEndpoint =
+      `https://duckduckgo.com/i.js` +
+      `?l=us-en&o=json&q=${encodeURIComponent(qStr)}` +
+      `&vqd=${encodeURIComponent(vqd)}&f=,,,,,&p=${pParam}`;
 
-  const imgResp = await fetch(ijsEndpoint, {
-    method: 'GET',
-    headers: {
-      'User-Agent': REALISTIC_UA,
-      Accept: 'application/json, text/javascript, */*; q=0.01',
-      'Accept-Language': 'en-US,en;q=0.9',
-      Referer: 'https://duckduckgo.com/',
-      'X-Requested-With': 'XMLHttpRequest',
-    },
-    signal: AbortSignal.timeout(5000),
-  });
+    const imgResp = await fetch(ijsEndpoint, {
+      method: 'GET',
+      headers: {
+        'User-Agent': REALISTIC_UA,
+        Accept: 'application/json, text/javascript, */*; q=0.01',
+        'Accept-Language': 'en-US,en;q=0.9',
+        Referer: 'https://duckduckgo.com/',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
+      signal: AbortSignal.timeout(5000),
+    });
 
-  if (!imgResp.ok) return [];
-  const rawText = await imgResp.text();
-  let payload: {
-    results?: Array<{
-      title?: string;
-      image?: string;
-      thumbnail?: string;
-      url?: string;
-      source?: string;
-    }>;
+    if (!imgResp.ok) return [];
+    const rawText = await imgResp.text();
+    try {
+      const payload = JSON.parse(rawText) as {
+        results?: Array<{
+          title?: string;
+          image?: string;
+          thumbnail?: string;
+          url?: string;
+          source?: string;
+        }>;
+      };
+      return Array.isArray(payload?.results) ? payload.results : [];
+    } catch {
+      return [];
+    }
   };
-  try {
-    payload = JSON.parse(rawText);
-  } catch {
-    return [];
+
+  let rawResults = await fetchIjs(upstreamQuery);
+  if (rawResults.length < 3 && upstreamQuery !== cleanQuery) {
+    rawResults = await fetchIjs(cleanQuery);
   }
 
-  const rawResults = Array.isArray(payload?.results) ? payload.results : [];
   const items: QuickSearchResultItem[] = [];
   for (const r of rawResults) {
     const pageUrl = unwrapSearchRedirectUrl(r.url) || String(r.url || r.image || '').trim();
@@ -753,7 +810,7 @@ export async function fetchDuckDuckGoImages(
       extractRegistrableDomain(pageUrl) || extractCleanUrlHostname(pageUrl) || 'web';
     const title = String(r.title || r.source || displayDomain).trim();
 
-    items.push({
+    const candidateItem: QuickSearchResultItem = {
       title,
       url: pageUrl,
       snippet: String(r.source || title || displayDomain).trim(),
@@ -763,7 +820,19 @@ export async function fetchDuckDuckGoImages(
       engines: ['duckduckgo_images'],
       enginesMatched: ['duckduckgo_images'],
       displayDomain,
-    });
+    };
+
+    if (
+      isBlockedAnimatedOrBooruNsfw(candidateItem, matchQuery) ||
+      isBlockedByPermanentMinorSafetyGuard(candidateItem, matchQuery) ||
+      isBlockedByPermanentAbuseGuard(candidateItem, matchQuery) ||
+      (!safeSearchOff &&
+        isExplicitNsfwResultOnSfwSearch(candidateItem, pageUrl, displayDomain))
+    ) {
+      continue;
+    }
+
+    items.push(candidateItem);
   }
 
   return items;
@@ -778,7 +847,6 @@ async function querySearxngCategory(opts: {
   pageno: number;
   safeSearchOff: boolean;
   searxngUrl?: string;
-  forceSafesearchZero?: boolean;
   searchCategory?: string;
 }): Promise<{ results: QuickSearchResultItem[]; unresponsiveEngines: string[] }> {
   const {
@@ -788,17 +856,22 @@ async function querySearxngCategory(opts: {
     pageno,
     safeSearchOff,
     searxngUrl,
-    forceSafesearchZero,
     searchCategory,
   } = opts;
   const matchQuery = baseQueryForMatch || query;
   const baseUrl = resolveBaseUrl(searxngUrl);
   const category = tabToCategory(tab);
-  const safeSearch = forceSafesearchZero || safeSearchOff ? 0 : 1;
+  const safeSearch = safeSearchOff ? 0 : 1;
+  const upstreamQuery =
+    safeSearchOff &&
+    (isExplicitAdultVideoQuery(matchQuery) ||
+      String(searchCategory || '').toLowerCase() === 'unfiltered')
+      ? buildAdultSafetyExcludedQuery(query)
+      : query;
 
   const searchUrl =
     `${baseUrl}/search` +
-    `?q=${encodeURIComponent(query)}` +
+    `?q=${encodeURIComponent(upstreamQuery)}` +
     `&format=json` +
     `&categories=${encodeURIComponent(category)}` +
     `&pageno=${pageno}` +
@@ -837,7 +910,10 @@ async function querySearxngCategory(opts: {
     .filter((item): item is QuickSearchResultItem => item !== null);
 
   let filtered = normalized.filter(
-    (item) => !isBlockedByPermanentMinorSafetyGuard(item, matchQuery)
+    (item) =>
+      !isBlockedAnimatedOrBooruNsfw(item, matchQuery) &&
+      !isBlockedByPermanentMinorSafetyGuard(item, matchQuery) &&
+      !isBlockedByPermanentAbuseGuard(item, matchQuery)
   );
   if (tab === 'videos') {
     const preFilterCandidates = filtered.filter((item) => {
@@ -908,6 +984,8 @@ async function querySearxngCategory(opts: {
         (item) =>
           Boolean(item.imgSrc || item.thumbnail) &&
           !isAiGeneratorAdBaitOrInfographicSpam(item) &&
+          (safeSearchOff ||
+            !isExplicitNsfwResultOnSfwSearch(item, item.url, item.displayDomain)) &&
           !isImageSpamResult(item, matchQuery) &&
           !isWikimediaImageSpam(item, matchQuery) &&
           isRelevantImageResult(item, matchQuery)
@@ -974,8 +1052,12 @@ export async function runQuickSearch(
   const { query, tab = 'all', pageno = 1 } = opts;
 
   try {
-    // Permanent Non-Bypassable Minor/CSAM Safety Guard (always active regardless of Global Safe Mode)
-    if (isBlockedByPermanentMinorSafetyGuard({ title: query }, query)) {
+    // Permanent Non-Bypassable Minor/CSAM, Animated/Booru NSFW & Abuse Safety Guard (always active regardless of Global Safe Mode)
+    if (
+      isBlockedAnimatedOrBooruNsfw(query) ||
+      isBlockedByPermanentMinorSafetyGuard({ title: query }, query) ||
+      isBlockedByPermanentAbuseGuard({ title: query }, query)
+    ) {
       return {
         results: [],
         query,
@@ -991,7 +1073,7 @@ export async function runQuickSearch(
       };
     }
 
-    // Strictly enforce Global Safe Mode: only allow unfiltered results when safeSearchOff === true
+    // Respect Global Safe Mode across all tabs: only allow unfiltered results when safeSearchOff === true
     const effectiveSafeSearchOff = opts.safeSearchOff === true;
     const isExplicitAdultQuery = isExplicitAdultVideoQuery(query);
     const requestedCategory: SearchCategory = isValidSearchCategory(opts.category)
@@ -1023,12 +1105,20 @@ export async function runQuickSearch(
       let ddgImages: QuickSearchResultItem[] = [];
       let ddgFailed = false;
       try {
-        const rawDdg = await fetchDuckDuckGoImages(activeVariant, effectiveSafeSearchOff);
+        const rawDdg = await fetchDuckDuckGoImages(activeVariant, effectiveSafeSearchOff, {
+          baseQueryForMatch: query,
+        });
         ddgImages = rawDdg.filter(
           (item) =>
             Boolean(item.imgSrc || item.thumbnail) &&
+            !isBlockedAnimatedOrBooruNsfw(item, query) &&
             !isBlockedByPermanentMinorSafetyGuard(item, query) &&
+            !isBlockedByPermanentAbuseGuard(item, query) &&
             !isAiGeneratorAdBaitOrInfographicSpam(item) &&
+            !isUnmoderatedDoujinScanDumpImageResult(item) &&
+            !isNonArtGamingYoutubeOrGeneratorImageJunk(item, query) &&
+            (effectiveSafeSearchOff ||
+              !isExplicitNsfwResultOnSfwSearch(item, item.url, item.displayDomain)) &&
             !isImageSpamResult(item, query) &&
             !isWikimediaImageSpam(item, query) &&
             isRelevantImageResult(item, query)
@@ -1041,7 +1131,7 @@ export async function runQuickSearch(
       let unresponsiveEngines: string[] = [];
 
       // If fetchDuckDuckGoImages throws an error or returns < 5 images,
-      // await a parallel fallback to SearXNG with categories=images and safesearch=0, merging the results.
+      // await a parallel fallback to SearXNG with categories=images, merging the results.
       if (ddgFailed || ddgImages.length < 5) {
         const searxTasks: Array<
           Promise<{ results: QuickSearchResultItem[]; unresponsiveEngines: string[] }>
@@ -1051,9 +1141,9 @@ export async function runQuickSearch(
             baseQueryForMatch: query,
             tab: 'images',
             pageno: 1,
-            safeSearchOff: true,
-            forceSafesearchZero: true,
+            safeSearchOff: effectiveSafeSearchOff,
             searxngUrl: opts.searxngUrl,
+            searchCategory: effectiveCategory,
           }),
         ];
         if (backupVariant !== activeVariant) {
@@ -1063,9 +1153,9 @@ export async function runQuickSearch(
               baseQueryForMatch: query,
               tab: 'images',
               pageno: 1,
-              safeSearchOff: true,
-              forceSafesearchZero: true,
+              safeSearchOff: effectiveSafeSearchOff,
               searxngUrl: opts.searxngUrl,
+              searchCategory: effectiveCategory,
             })
           );
         }
@@ -1089,6 +1179,7 @@ export async function runQuickSearch(
             pageno: 1,
             safeSearchOff: effectiveSafeSearchOff,
             searxngUrl: opts.searxngUrl,
+            searchCategory: effectiveCategory,
           });
           combinedResults.push(...searxng.results);
           unresponsiveEngines = searxng.unresponsiveEngines;
@@ -1097,25 +1188,32 @@ export async function runQuickSearch(
         }
       }
 
-      // Apply Stage 1 Threat Shield + Permanent Minor Safety Guard + Image Spam Filter + customBlockedDomains + Global Safe Mode filtering to images
+      // Apply Stage 1 Threat Shield + Permanent Minor Safety Guard + High-Risk Doujin/Booru Guard + Image Spam Filter + customBlockedDomains + Safe Mode filtering to images
       const rawImageCount = combinedResults.length;
       const animatedQuery = isAnimatedSearchQuery(query);
       const shieldFiltered = combinedResults.filter((item) => {
         if (!item.imgSrc && !item.thumbnail) return false;
         if (
+          isBlockedAnimatedOrBooruNsfw(item, query) ||
           isBlockedByPermanentMinorSafetyGuard(item, query) ||
           isBlockedByPermanentAbuseGuard(item, query)
         ) {
           return false;
         }
         if (isAiGeneratorAdBaitOrInfographicSpam(item)) return false;
+        if (isUnmoderatedDoujinScanDumpImageResult(item)) return false;
+        if (isNonArtGamingYoutubeOrGeneratorImageJunk(item, query)) return false;
         if (
           !animatedQuery &&
           (isGifImageUrl(item.url) || isGifImageUrl(item.imgSrc) || isGifImageUrl(item.thumbnail))
         ) {
           return false;
         }
-        if (calculateKeywordMatch(query, item.title) < 0.35) {
+        const isTaggedArtBooru = isAllowedTaggedArtBooruHost(item);
+        const matchTarget = isTaggedArtBooru
+          ? `${item.title || ''} ${item.snippet || ''} ${extractUrlPathSlugText(item.url)} ${item.displayDomain || ''}`
+          : `${item.title || ''} ${extractUrlPathSlugText(item.url)}`;
+        if (calculateKeywordMatch(query, matchTarget) < 0.35) {
           return false;
         }
         if (isBlockedByQaThreatShield(item, blockedDomains, query)) {
@@ -1129,9 +1227,10 @@ export async function runQuickSearch(
         }
         return true;
       });
-      const filteredImagePool = effectiveSafeSearchOff
-        ? shieldFiltered
-        : filterVisualMatchesForSafeMode(shieldFiltered, effectiveSafeSearchOff);
+      const filteredImagePool = filterVisualMatchesForSafeMode(
+        shieldFiltered,
+        effectiveSafeSearchOff
+      );
       const blockedCount = rawImageCount - filteredImagePool.length;
       const merged = deduplicateResults(filteredImagePool, true);
       const deduplicatedCount = filteredImagePool.length - merged.length;
@@ -1160,11 +1259,14 @@ export async function runQuickSearch(
 
       if (
         effectiveSafeSearchOff &&
+        (isExplicitAdultQuery || effectiveCategory === 'unfiltered') &&
         Boolean(process.env.GEMINI_API_KEY) &&
         ranked.length > 0
       ) {
         ranked = await filterSuspiciousThumbnailsWithVision(ranked, query, {
           timeoutMs: 3500,
+          safeSearchOff: effectiveSafeSearchOff,
+          effectiveCategory,
         });
       }
 
@@ -1204,6 +1306,14 @@ export async function runQuickSearch(
       effectiveSafeSearchOff &&
       (effectiveCategory === 'unfiltered' || isExplicitAdultQuery);
     const queryExplicitlyNamesYouTube = /\b(?:youtube|youtu\.be)\b/i.test(query);
+    const queryExplicitlyNamesSocialOrDm =
+      /\b(?:youtube|youtu\.be|tiktok|twitter|x\.com|dailymotion|dai\.ly)\b/i.test(query);
+    const shouldExcludeSocialFromDdgVideos =
+      isUnfiltered && !queryExplicitlyNamesSocialOrDm;
+    const initialDdgVideoQuery = shouldExcludeSocialFromDdgVideos
+      ? `${buildAdultSafetyExcludedQuery(query)} -site:youtube.com -site:tiktok.com -site:x.com -site:twitter.com -site:dailymotion.com`
+      : query;
+    let activeDdgVideoQuery = initialDdgVideoQuery;
 
     if (tab === 'all') {
       const [searxSettled, ddgSettled, redditSettled] = await Promise.allSettled([
@@ -1229,31 +1339,67 @@ export async function runQuickSearch(
         combinedResults.push(...redditSettled.value.map(mapFreeItemToQuickResult));
       }
     } else if (tab === 'videos') {
-      const [searxSettled, ddgVideosSettled, ytSettled, redditSettled] =
-        await Promise.allSettled([
-          querySearxngCategory({
-            query,
-            tab: 'videos',
-            pageno,
-            safeSearchOff: effectiveSafeSearchOff,
-            searxngUrl: opts.searxngUrl,
-            searchCategory: effectiveCategory,
-          }),
-          fetchDuckDuckGoVideos(query, effectiveSafeSearchOff, {
+      const fetchDdgVideosWithFallback = async () => {
+        const primary = await fetchDuckDuckGoVideos(
+          initialDdgVideoQuery,
+          effectiveSafeSearchOff,
+          {
+            baseQueryForMatch: query,
             pageno,
             nextCursor: opts.nextCursor,
-          }),
-          isUnfiltered && !queryExplicitlyNamesYouTube
-            ? Promise.resolve([] as FreeProviderSearchItem[])
-            : fetchYouTubeDataApiVideos(query, effectiveSafeSearchOff, { pageno }),
-          pageno === 1
-            ? fetchDirectRedditSearch(query, effectiveSafeSearchOff)
-            : Promise.resolve([] as FreeProviderSearchItem[]),
-        ]);
+          }
+        );
+        if (shouldExcludeSocialFromDdgVideos && primary.items.length < 5) {
+          activeDdgVideoQuery = query;
+          return fetchDuckDuckGoVideos(query, effectiveSafeSearchOff, {
+            baseQueryForMatch: query,
+            pageno,
+            nextCursor: opts.nextCursor,
+          });
+        }
+        return primary;
+      };
+
+      const [
+        searxSettled,
+        ddgVideosSettled,
+        ytSettled,
+        redditSettled,
+        epornerSettled,
+        redtubeSettled,
+      ] = await Promise.allSettled([
+        querySearxngCategory({
+          query,
+          tab: 'videos',
+          pageno,
+          safeSearchOff: effectiveSafeSearchOff,
+          searxngUrl: opts.searxngUrl,
+          searchCategory: effectiveCategory,
+        }),
+        fetchDdgVideosWithFallback(),
+        isUnfiltered && !queryExplicitlyNamesYouTube
+          ? Promise.resolve([] as FreeProviderSearchItem[])
+          : fetchYouTubeDataApiVideos(query, effectiveSafeSearchOff, { pageno }),
+        pageno === 1
+          ? fetchDirectRedditSearch(query, effectiveSafeSearchOff)
+          : Promise.resolve([] as FreeProviderSearchItem[]),
+        isUnfiltered
+          ? fetchEpornerPublicVideos(query, effectiveSafeSearchOff, { pageno })
+          : Promise.resolve([] as FreeProviderSearchItem[]),
+        isUnfiltered
+          ? fetchRedtubePublicVideos(query, effectiveSafeSearchOff, { pageno })
+          : Promise.resolve([] as FreeProviderSearchItem[]),
+      ]);
 
       if (searxSettled.status === 'fulfilled') {
         combinedResults.push(...searxSettled.value.results);
         unresponsiveEngines = searxSettled.value.unresponsiveEngines;
+      }
+      if (epornerSettled.status === 'fulfilled' && epornerSettled.value.length > 0) {
+        combinedResults.push(...epornerSettled.value.map(mapFreeItemToQuickResult));
+      }
+      if (redtubeSettled.status === 'fulfilled' && redtubeSettled.value.length > 0) {
+        combinedResults.push(...redtubeSettled.value.map(mapFreeItemToQuickResult));
       }
       if (ddgVideosSettled.status === 'fulfilled') {
         if (ddgVideosSettled.value.items.length > 0) {
@@ -1324,6 +1470,7 @@ export async function runQuickSearch(
     if (tab === 'videos' && finalResults.length > 0) {
       // Only apply the 2-card Vimeo/Dailymotion cap and shouldDropVimeo when nonVimeoDmCount >= 4;
       // when nonVimeoDmCount < 4, allow up to 12 Vimeo/Dailymotion results so pages are not starved to 2 cards.
+      // Exception: in isUnfiltered mode, always cap dailymotion.com at max 2 per page unless explicitly searched.
       const nonVimeoDmCount = finalResults.filter(
         (r) => !isVimeoOrDailymotionResult(r.url, r.displayDomain)
       ).length;
@@ -1338,17 +1485,30 @@ export async function runQuickSearch(
           intent.resolvedCategory === 'anime' ||
           String(opts.category || '').toLowerCase() === 'anime');
       const queryAsksForVimeoOrDm = /\b(?:vimeo|dailymotion|dai\.ly)\b/i.test(query);
+      const queryExplicitlyNamesDailymotion = /\b(?:dailymotion|dai\.ly)\b/i.test(query);
       const maxVimeoDmPerPage = nonVimeoDmCount >= 4 ? 2 : 12;
       let vimeoDmPageCount = 0;
+      let dailymotionUnfilteredCount = 0;
 
-      const preFilteredVideoCandidates = finalResults.filter((item) => {
+      const filterVideoCandidate = (item: QuickSearchResultItem): boolean => {
         if (
+          isBlockedAnimatedOrBooruNsfw(item, query) ||
           isBlockedByPermanentMinorSafetyGuard(item, query) ||
           isBlockedByPermanentAbuseGuard(item, query)
         ) {
           return false;
         }
         if (isAiGeneratorAdBaitOrInfographicSpam(item)) {
+          return false;
+        }
+        if (
+          isNonVideoComicOrMangaResult(
+            item.url,
+            item.displayDomain,
+            item.title,
+            item.snippet
+          )
+        ) {
           return false;
         }
         if (!item.displayDomain || item.displayDomain.toLowerCase() === 'web') {
@@ -1360,6 +1520,21 @@ export async function runQuickSearch(
         if (shouldDropVimeo && isVimeoResult(item.url, item.displayDomain)) {
           return false;
         }
+        const host = extractCleanUrlHostname(item.url || item.displayDomain || '');
+        const reg = extractRegistrableDomain(item.url || item.displayDomain || '');
+        const isDailymotionHost =
+          host === 'dailymotion.com' ||
+          host.endsWith('.dailymotion.com') ||
+          host === 'dai.ly' ||
+          reg === 'dailymotion.com' ||
+          reg === 'dai.ly';
+        if (isUnfiltered && !queryExplicitlyNamesDailymotion && isDailymotionHost) {
+          if (dailymotionUnfilteredCount >= 2) {
+            return false;
+          }
+          dailymotionUnfilteredCount++;
+        }
+
         const explicitPlatform = queryExplicitlyNamesPlatform(
           query,
           item.url,
@@ -1376,11 +1551,15 @@ export async function runQuickSearch(
         if (
           isUnfiltered &&
           nonSfwSocialCount >= 4 &&
-          isMainstreamSfwSocialVideoPlatform(item.url, item.displayDomain) &&
+          (isMainstreamSfwSocialVideoPlatform(item.url, item.displayDomain) ||
+            host === 'x.com' ||
+            host.endsWith('.x.com') ||
+            reg === 'x.com' ||
+            host === 'twitter.com' ||
+            host.endsWith('.twitter.com') ||
+            reg === 'twitter.com') &&
           !explicitPlatform
         ) {
-          const host = extractCleanUrlHostname(item.url || item.displayDomain || '');
-          const reg = extractRegistrableDomain(item.url || item.displayDomain || '');
           if (
             host === 'tiktok.com' ||
             host.endsWith('.tiktok.com') ||
@@ -1395,7 +1574,13 @@ export async function runQuickSearch(
             reg === 'bilibili.com' ||
             host === 'vimeo.com' ||
             host.endsWith('.vimeo.com') ||
-            reg === 'vimeo.com'
+            reg === 'vimeo.com' ||
+            host === 'x.com' ||
+            host.endsWith('.x.com') ||
+            reg === 'x.com' ||
+            host === 'twitter.com' ||
+            host.endsWith('.twitter.com') ||
+            reg === 'twitter.com'
           ) {
             return false;
           }
@@ -1421,66 +1606,166 @@ export async function runQuickSearch(
         }
         vimeoDmPageCount++;
         return true;
-      });
+      };
+
+      const preFilteredVideoCandidates = finalResults.filter(filterVideoCandidate);
 
       // Run Video Classifier Engine (`classifyVideoResult`) on all merged candidates,
       // drop `'drop'` items (preserving `-80` short_form_social fallback only if < 4 items survive),
       // sort using `scoreAdjustment`, and flag `thumbNeedsReplacement` (including blurred Bing OVP thumbs).
-      const keptOrDemotedEntries: Array<{
-        item: (typeof preFilteredVideoCandidates)[number] & {
+      type QaVideoItem = (typeof finalResults)[number];
+      type ClassifiedVideoEntry = {
+        item: QaVideoItem & {
           thumbNeedsReplacement?: boolean;
         };
         sortScore: number;
         originalIdx: number;
-      }> = [];
-      const fallbackEntries: Array<{
-        item: (typeof preFilteredVideoCandidates)[number] & {
-          thumbNeedsReplacement?: boolean;
-        };
-        sortScore: number;
-        originalIdx: number;
-      }> = [];
+      };
+      const keptOrDemotedEntries: ClassifiedVideoEntry[] = [];
+      const fallbackEntries: ClassifiedVideoEntry[] = [];
 
-      preFilteredVideoCandidates.forEach((candidate, idx) => {
-        const classification = classifyVideoResult(candidate, {
-          query,
-          safeSearchOff: effectiveSafeSearchOff,
-          effectiveCategory,
-        });
+      const classifyAndCollect = (
+        candidates: QaVideoItem[],
+        idxOffset = 0
+      ) => {
+        candidates.forEach((candidate, idx) => {
+          const classification = classifyVideoResult(candidate, {
+            query,
+            safeSearchOff: effectiveSafeSearchOff,
+            effectiveCategory,
+          });
 
-        if (
-          classification.videoKind === 'safety_blocked' ||
-          classification.videoKind === 'snippet_only_spam'
-        ) {
-          return;
-        }
-
-        const baseScore =
-          typeof candidate.qaScore === 'number' ? candidate.qaScore : 50;
-        const enrichedCandidate = {
-          ...candidate,
-          ...(classification.thumbNeedsReplacement
-            ? { thumbNeedsReplacement: true }
-            : {}),
-        };
-
-        if (classification.action === 'drop') {
-          if (classification.videoKind === 'short_form_social') {
-            fallbackEntries.push({
-              item: enrichedCandidate,
-              sortScore: baseScore - 80,
-              originalIdx: idx,
-            });
+          if (
+            classification.videoKind === 'safety_blocked' ||
+            classification.videoKind === 'snippet_only_spam'
+          ) {
+            return;
           }
-          return;
-        }
 
-        keptOrDemotedEntries.push({
-          item: enrichedCandidate,
-          sortScore: baseScore + classification.scoreAdjustment,
-          originalIdx: idx,
+          const baseScore =
+            typeof candidate.qaScore === 'number' ? candidate.qaScore : 50;
+          const enrichedCandidate = {
+            ...candidate,
+            ...(classification.thumbNeedsReplacement
+              ? { thumbNeedsReplacement: true }
+              : {}),
+          };
+
+          if (classification.action === 'drop') {
+            if (classification.videoKind === 'short_form_social') {
+              fallbackEntries.push({
+                item: enrichedCandidate,
+                sortScore: baseScore - 80,
+                originalIdx: idxOffset + idx,
+              });
+            }
+            return;
+          }
+
+          keptOrDemotedEntries.push({
+            item: enrichedCandidate,
+            sortScore: baseScore + classification.scoreAdjustment,
+            originalIdx: idxOffset + idx,
+          });
         });
-      });
+      };
+
+      classifyAndCollect(preFilteredVideoCandidates, 0);
+
+      // If surviving video results after classification are < 10,
+      // fetch 1 more fetchDuckDuckGoVideos cursor batch (and an unfiltered companion -site: batch if still < 10)
+      // and merge/dedupe so every page has 12-24 videos with sharp tse*.explicit.bing.net thumbnails.
+      const seenVideoUrls = new Set(
+        keptOrDemotedEntries.map((e) => e.item.url.trim())
+      );
+
+      const mergeSupplementaryDdgBatch = (
+        batchItems: FreeProviderSearchItem[],
+        idxBase: number
+      ) => {
+        if (batchItems.length === 0) return;
+        const rawExtraMapped = batchItems
+          .map(mapFreeItemToQuickResult)
+          .filter((item) => !seenVideoUrls.has(item.url.trim()));
+        if (rawExtraMapped.length === 0) return;
+        const extraQa = runQaFusionPipeline(rawExtraMapped, {
+          query,
+          category: effectiveCategory,
+          tab,
+          isVideoSearch: true,
+          safeSearchOff: effectiveSafeSearchOff,
+          customBlockedDomains: opts.customBlockedDomains,
+          customBoostDomains: opts.customBoostDomains,
+        });
+        const extraFiltered = extraQa.items.filter((item) => {
+          if (seenVideoUrls.has(item.url.trim())) return false;
+          const ok = filterVideoCandidate(item);
+          if (ok) seenVideoUrls.add(item.url.trim());
+          return ok;
+        });
+        classifyAndCollect(extraFiltered, idxBase);
+      };
+
+      const countSharpKeptEntries = () =>
+        keptOrDemotedEntries.filter((e) => !e.item.thumbNeedsReplacement).length;
+
+      if (
+        (keptOrDemotedEntries.length < 10 || countSharpKeptEntries() < 10) &&
+        videoNextCursor
+      ) {
+        try {
+          const extraBatch = await fetchDuckDuckGoVideos(
+            activeDdgVideoQuery,
+            effectiveSafeSearchOff,
+            {
+              baseQueryForMatch: query,
+              pageno: pageno + 1,
+              nextCursor: videoNextCursor,
+            }
+          );
+          if (extraBatch.nextCursor) {
+            videoNextCursor = extraBatch.nextCursor;
+          }
+          mergeSupplementaryDdgBatch(
+            extraBatch.items,
+            preFilteredVideoCandidates.length + keptOrDemotedEntries.length
+          );
+        } catch {
+          // Keep existing classified entries if supplementary batch fails
+        }
+      }
+
+      if (
+        (keptOrDemotedEntries.length < 10 || countSharpKeptEntries() < 10) &&
+        shouldExcludeSocialFromDdgVideos
+      ) {
+        const companionModifiers =
+          pageno % 2 === 1 ? ['uncensored', 'episode'] : ['episode', 'uncensored'];
+        for (const mod of companionModifiers) {
+          if (countSharpKeptEntries() >= 12) break;
+          if (new RegExp(`\\b${mod}\\b`, 'i').test(query)) continue;
+          const companionDdgQuery = `${query} ${mod} -site:youtube.com -site:tiktok.com -site:x.com -site:twitter.com -site:dailymotion.com`;
+          try {
+            const compBatch = await fetchDuckDuckGoVideos(
+              companionDdgQuery,
+              effectiveSafeSearchOff,
+              {
+                baseQueryForMatch: query,
+                pageno: 1,
+              }
+            );
+            if (!videoNextCursor && compBatch.nextCursor) {
+              videoNextCursor = compBatch.nextCursor;
+            }
+            mergeSupplementaryDdgBatch(
+              compBatch.items,
+              preFilteredVideoCandidates.length + keptOrDemotedEntries.length
+            );
+          } catch {
+            // ignore companion batch failure
+          }
+        }
+      }
 
       const activeVideoEntries =
         keptOrDemotedEntries.length >= 4
@@ -1493,7 +1778,27 @@ export async function runQuickSearch(
           : a.originalIdx - b.originalIdx
       );
 
-      const classifiedVideoResults = activeVideoEntries.map((entry) => entry.item);
+      // Enforce a strict max 2 results per domain per page on tab === 'videos' in unfiltered/adult mode
+      // (while allowing normal SFW searches dominated by mainstream video hosts like YouTube to return >= 12 results).
+      const maxPerDomainVideoCap = isUnfiltered ? 2 : 12;
+
+      const preEnrichDomainCounts = new Map<string, number>();
+      const diverseVideoEntries = activeVideoEntries.filter((entry) => {
+        const domKey = (
+          entry.item.displayDomain ||
+          extractRegistrableDomain(entry.item.url) ||
+          ''
+        )
+          .trim()
+          .toLowerCase();
+        if (!domKey) return true;
+        const count = preEnrichDomainCounts.get(domKey) || 0;
+        if (count >= maxPerDomainVideoCap) return false;
+        preEnrichDomainCounts.set(domKey, count + 1);
+        return true;
+      });
+
+      const classifiedVideoResults = diverseVideoEntries.map((entry) => entry.item);
 
       // Upgrade up to top 24 video results missing a crisp thumbnail (or flagged with thumbNeedsReplacement,
       // including blurred Bing OVP thumbnails) to og:image / twitter:image / <video poster> covers,
@@ -1509,18 +1814,116 @@ export async function runQuickSearch(
         }
         return item;
       });
-      finalResults = [...preservedTop, ...restSlice];
+      const mergedAfterEnrich = [...preservedTop, ...restSlice];
+
+      // Post-enrichment thumbnail quality & host tier pass:
+      // - Never delete hanime.tv or major video sites just because Google returned encrypted-tbn;
+      //   instead sort sharp-thumbnail videos ahead of encrypted-tbn items with a mild -15 penalty.
+      // - Demote low-quality scraper/aggregator mirrors (lewdvault.com, mejav.tv, hdongman.me, brasilhentai.club)
+      //   by -30 below established video hosts (hanime.tv, eporner.com, pornhub.com, xvideos.com, spankbang.com,
+      //   redtube.com, rule34video.com, hentaiporn.tube, saradahentai.com).
+      const ENCRYPTED_TBN_THUMB_RE =
+        /^https?:\/\/(?:encrypted-tbn\d*\.gstatic\.com|www\.gstatic\.com\/images\?q=tbn:)/i;
+
+      const postEnrichScored = mergedAfterEnrich.map((item, idx) => {
+        const origThumb = idx < originalThumbs.length ? originalThumbs[idx] : item.thumbnail;
+        const currentThumb = (item.thumbnail || item.imgSrc || '').trim();
+        const wasReplacedWithNewThumb = Boolean(
+          currentThumb && origThumb && currentThumb !== origThumb
+        );
+        const isEncryptedTbn = ENCRYPTED_TBN_THUMB_RE.test(currentThumb);
+        const isStillLowResOrBlurry =
+          !currentThumb ||
+          isEncryptedTbn ||
+          isTinyOrBlurryLowResThumbnail(currentThumb) ||
+          isBlurredBingOvpAdultThumbnail(
+            currentThumb,
+            item.url,
+            item.displayDomain,
+            item,
+            isUnfiltered
+          );
+        const stillNeedsReplacement =
+          isStillLowResOrBlurry ||
+          (Boolean(item.thumbNeedsReplacement) && !wasReplacedWithNewThumb);
+
+        const isLowQualityScraper = isLowQualityVideoScraperMirror(
+          item.url,
+          item.displayDomain
+        );
+        const isEstablishedHost = isEstablishedVideoHost(
+          item.url,
+          item.displayDomain
+        );
+
+        const baseQaScore = typeof item.qaScore === 'number' ? item.qaScore : 50;
+        const thumbPenalty = stillNeedsReplacement ? 15 : 0;
+        const scraperPenalty = isLowQualityScraper ? 30 : 0;
+        const adjustedQaScore = Math.max(
+          1,
+          Math.min(99, baseQaScore - thumbPenalty - scraperPenalty)
+        );
+        const baseSortScore =
+          idx < diverseVideoEntries.length
+            ? diverseVideoEntries[idx].sortScore
+            : baseQaScore;
+        const adjustedSortScore =
+          baseSortScore -
+          thumbPenalty -
+          scraperPenalty +
+          (isEstablishedHost ? 15 : 0);
+
+        return {
+          item: {
+            ...item,
+            qaScore: adjustedQaScore,
+            thumbNeedsReplacement: stillNeedsReplacement,
+          },
+          adjustedSortScore,
+          isEncryptedTbn,
+          stillNeedsReplacement,
+          idx,
+        };
+      });
+
+      postEnrichScored.sort((a, b) =>
+        b.adjustedSortScore !== a.adjustedSortScore
+          ? b.adjustedSortScore - a.adjustedSortScore
+          : a.idx - b.idx
+      );
+
+      // Final per-domain diversity enforcement on tab === 'videos'
+      const postEnrichDomainCounts = new Map<string, number>();
+      const finalPostEnrichEntries = postEnrichScored.filter((entry) => {
+        const domKey = (
+          entry.item.displayDomain ||
+          extractRegistrableDomain(entry.item.url) ||
+          ''
+        )
+          .trim()
+          .toLowerCase();
+        if (!domKey) return true;
+        const count = postEnrichDomainCounts.get(domKey) || 0;
+        if (count >= maxPerDomainVideoCap) return false;
+        postEnrichDomainCounts.set(domKey, count + 1);
+        return true;
+      });
+
+      finalResults = finalPostEnrichEntries.map((entry) => entry.item);
     }
 
-    // Optional Visual Minor-Safety Batch Filter when effectiveSafeSearchOff === true and GEMINI_API_KEY is configured
+    // Optional Visual Minor-Safety Batch Filter ONLY when effectiveSafeSearchOff === true and query is explicit adult or unfiltered
     if (
       tab === 'videos' &&
       effectiveSafeSearchOff &&
+      (isExplicitAdultQuery || effectiveCategory === 'unfiltered') &&
       Boolean(process.env.GEMINI_API_KEY) &&
       finalResults.length > 0
     ) {
       finalResults = await filterSuspiciousThumbnailsWithVision(finalResults, query, {
         timeoutMs: 3500,
+        safeSearchOff: effectiveSafeSearchOff,
+        effectiveCategory,
       });
     }
 

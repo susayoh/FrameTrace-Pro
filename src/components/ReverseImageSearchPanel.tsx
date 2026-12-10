@@ -496,15 +496,20 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
 
   useEffect(() => {
     if (!isImageSearching) return;
-    const timer = window.setInterval(() => {
-      setImageRemainingSeconds((prev) => (prev > 1 ? prev - 1 : 1));
+    const progressTimer = window.setInterval(() => {
       setImageProgressPercent((prev) => {
-        if (prev >= 94) return prev;
-        const step = prev < 50 ? 4 : prev < 80 ? 2 : 1;
-        return Math.min(94, prev + step);
+        if (prev >= 95) return prev;
+        const step = prev < 45 ? 3 : prev < 78 ? 2 : 1;
+        return Math.min(95, prev + step);
       });
-    }, 650);
-    return () => window.clearInterval(timer);
+    }, 480);
+    const countdownTimer = window.setInterval(() => {
+      setImageRemainingSeconds((prev) => (prev > 1 ? prev - 1 : 1));
+    }, 1000);
+    return () => {
+      window.clearInterval(progressTimer);
+      window.clearInterval(countdownTimer);
+    };
   }, [isImageSearching]);
 
   const showNotice = (msg: string) => {
@@ -2165,14 +2170,17 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
               return (
                 <div
                   data-testid="standalone-image-search-progress"
-                  className="p-3.5 rounded-xl bg-[#141311] border border-[#383530] space-y-2.5"
+                  className="p-3.5 rounded-xl bg-[#141311] border border-[#383530] space-y-2.5 transition-all duration-300"
                 >
                   <div className="flex items-center justify-between gap-2 text-[11px]">
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="w-2 h-2 rounded-full bg-[#D97757] animate-ping shrink-0" />
+                      <span className="relative flex h-2.5 w-2.5 shrink-0">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#D97757] opacity-75" />
+                        <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-[#D97757]" />
+                      </span>
                       <div className="min-w-0 space-y-0.5">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="px-1.5 py-0.5 rounded bg-[#24221F] border border-[#383530] text-[10px] font-mono font-semibold text-[#D97757]">
+                          <span className="px-1.5 py-0.5 rounded bg-[#24221F] border border-[#D97757]/50 text-[10px] font-mono font-semibold text-[#D97757] search-step-badge-pulse">
                             {imgStepInfo.stepBadgeText}
                           </span>
                           <span className="text-xs font-semibold text-[#ECEAE4] truncate">
@@ -2184,7 +2192,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                         </p>
                       </div>
                     </div>
-                    <span className="font-mono text-[#D97757] font-semibold tabular-nums shrink-0">
+                    <span className="font-mono text-[#D97757] font-semibold tabular-nums shrink-0 animate-pulse">
                       {imageProgressPercent}% · ~{imageRemainingSeconds}s
                     </span>
                   </div>
@@ -2195,9 +2203,8 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                       data-testid="standalone-image-overall-progress-fill"
                       style={{
                         width: `${Math.max(4, Math.min(100, imageProgressPercent))}%`,
-                        transition: 'width 550ms cubic-bezier(0.22, 1, 0.36, 1), background-color 400ms ease',
                       }}
-                      className="h-full rounded-full bg-gradient-to-r from-[#D97757] via-[#E5A93C] to-[#6B9E78] will-change-[width]"
+                      className="h-full rounded-full bg-gradient-to-r from-[#D97757] via-[#E5A93C] to-[#6B9E78] search-progress-bar-fill"
                     />
                   </div>
 
@@ -2219,13 +2226,12 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                             <div
                               style={{
                                 width: `${stageWidthPct}%`,
-                                transition: 'width 520ms cubic-bezier(0.22, 1, 0.36, 1), background-color 350ms ease',
                               }}
-                              className={`h-full rounded-full will-change-[width] ${
+                              className={`h-full rounded-full search-step-bar-fill ${
                                 isDone
-                                  ? 'bg-[#6B9E78]'
+                                  ? 'bg-[#6B9E78] search-step-bar-fill-done'
                                   : isCurrent
-                                    ? 'bg-[#D97757]'
+                                    ? 'bg-gradient-to-r from-[#D97757] to-[#E5A93C] search-step-bar-fill-active'
                                     : 'bg-transparent'
                               }`}
                             />
@@ -2239,7 +2245,12 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
                                   : 'text-[#6E6A63]'
                             }`}
                           >
-                            <span className="truncate">0{st.stepNumber} {st.shortLabel}</span>
+                            <span className="truncate flex items-center gap-1">
+                              {isCurrent && (
+                                <span className="inline-block w-1.5 h-1.5 rounded-full bg-[#D97757] animate-pulse shrink-0" />
+                              )}
+                              <span>0{st.stepNumber} {st.shortLabel}</span>
+                            </span>
                             {isDone && <Check className="w-2.5 h-2.5 text-[#6B9E78] shrink-0" />}
                           </div>
                         </div>
