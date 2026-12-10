@@ -1199,11 +1199,15 @@ function VideoResultCard({
   onPreview,
   onOpenInAppWebview,
   onBlockDomain,
+  thumbnailsOnly = false,
+  onThumbInvalid,
 }: {
   result: QuickResult;
   onPreview: (result: QuickResult) => void;
   onOpenInAppWebview?: (result: QuickResult) => void;
   onBlockDomain?: (domain: string) => void;
+  thumbnailsOnly?: boolean;
+  onThumbInvalid?: (url: string) => void;
 }) {
   const previewTarget = resolveVideoPreviewTarget(result.url);
   const isNativeVideoPreviewable = previewTarget.kind !== 'unsupported';
@@ -1222,7 +1226,7 @@ function VideoResultCard({
   };
 
   const [thumbFailed, setThumbFailed] = useState(false);
-  const hasThumb = Boolean(result.thumbnail) && !thumbFailed;
+  const hasThumb = Boolean(result.thumbnail && result.thumbnail.trim()) && !thumbFailed;
   const isConsensusVerified = Boolean(
     result.qaVerified || (result.consensusCount ?? 1) >= 2
   );
@@ -1241,6 +1245,9 @@ function VideoResultCard({
     globalSafeMode
   );
   if (safeVerdict.action === 'hide') {
+    return null;
+  }
+  if (thumbnailsOnly && !hasThumb) {
     return null;
   }
   const shouldBlurVideoThumb = safeVerdict.action === 'blur';
@@ -1267,9 +1274,13 @@ function VideoResultCard({
               const el = e.currentTarget;
               if (el.naturalWidth > 0 && el.naturalWidth < 180) {
                 setThumbFailed(true);
+                onThumbInvalid?.(result.url);
               }
             }}
-            onError={() => setThumbFailed(true)}
+            onError={() => {
+              setThumbFailed(true);
+              onThumbInvalid?.(result.url);
+            }}
           />
           {shouldBlurVideoThumb && (
             <span className="absolute inset-x-1 top-1 px-1 py-0.5 rounded bg-[#141311]/90 border border-emerald-500/40 text-[9px] font-mono text-emerald-300 text-center pointer-events-none group-hover/vthumb:opacity-0 transition-opacity">
@@ -1432,6 +1443,19 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
   const [hasSearched, setHasSearched] = useState(false);
   const [endOfResultsReached, setEndOfResultsReached] = useState(false);
 
+  // Videos tab: Hide Blank Thumbnail-Less Cards by Default (Thumbnails Only ON by default)
+  const [thumbnailsOnlyVideos, setThumbnailsOnlyVideos] = useState(true);
+  const [failedVideoThumbUrls, setFailedVideoThumbUrls] = useState<Set<string>>(() => new Set());
+  const handleMarkVideoThumbInvalid = useCallback((url: string) => {
+    if (!url) return;
+    setFailedVideoThumbUrls((prev) => {
+      if (prev.has(url)) return prev;
+      const next = new Set(prev);
+      next.add(url);
+      return next;
+    });
+  }, []);
+
   // Video preview modal state
   const [previewItems, setPreviewItems] = useState<SearchVideoPreviewResultItem[]>([]);
   const [previewIndex, setPreviewIndex] = useState(0);
@@ -1578,6 +1602,7 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
       setLoading(true);
       setError(null);
       setEndOfResultsReached(false);
+      setFailedVideoThumbUrls(new Set());
       try {
         const queryKey = `${trimmed.toLowerCase()}::${tab}::${effectiveCategory}`;
         if (page === 1 || seenQueryKeyRef.current !== queryKey) {
@@ -2229,6 +2254,8 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
         setReaderOpen(true);
       }}
       onBlockDomain={handleBlockDomain}
+      thumbnailsOnly={thumbnailsOnlyVideos}
+      onThumbInvalid={handleMarkVideoThumbInvalid}
     />
   );
 
@@ -2395,7 +2422,7 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
 
           {/* Sub-tabs + companion bar */}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1">
+              <div className="flex flex-wrap items-center gap-1">
               {TAB_CONFIG.map(({ id, label, Icon }) => (
                 <button
                   key={id}
@@ -2410,6 +2437,29 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
                   {label}
                 </button>
               ))}
+              {activeTab === 'videos' && (
+                <button
+                  type="button"
+                  onClick={() => setThumbnailsOnlyVideos((prev) => !prev)}
+                  title={
+                    thumbnailsOnlyVideos
+                      ? 'Showing only video results with valid thumbnails (click to show all)'
+                      : 'Showing all video results including cards without thumbnails (click for thumbnails only)'
+                  }
+                  className={`ml-1 inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-mono rounded-full border transition-colors ${
+                    thumbnailsOnlyVideos
+                      ? 'bg-[#D4A853]/20 text-[#D4A853] border-[#D4A853]/50 font-semibold'
+                      : 'bg-[#1A1917] text-[#A6A29A] hover:text-[#ECEAE4] border-[#312F2B]'
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      thumbnailsOnlyVideos ? 'bg-[#D4A853]' : 'bg-[#6B6965]'
+                    }`}
+                  />
+                  Thumbnails Only
+                </button>
+              )}
             </div>
             <CompanionBar />
           </div>
@@ -2483,25 +2533,45 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
               )}
 
               {/* Video cards */}
-              {activeTab === 'videos' && (
-                <div className="mt-3 max-w-2xl">
-                  {results
-                    .filter(
-                      (r) =>
-                        evaluateSafeModeContent(
-                          {
-                            title: r.title,
-                            snippet: r.snippet,
-                            url: r.url,
-                            domain: r.displayDomain,
-                            thumbnail: r.thumbnail,
-                          },
-                          globalSafeMode
-                        ).action !== 'hide'
-                    )
-                    .map((r, i) => renderVideoResult(r, i))}
-                </div>
-              )}
+              {activeTab === 'videos' &&
+                (() => {
+                  const safeVideoResults = results.filter(
+                    (r) =>
+                      evaluateSafeModeContent(
+                        {
+                          title: r.title,
+                          snippet: r.snippet,
+                          url: r.url,
+                          domain: r.displayDomain,
+                          thumbnail: r.thumbnail,
+                        },
+                        globalSafeMode
+                      ).action !== 'hide'
+                  );
+                  const hiddenNoThumbCount = safeVideoResults.filter(
+                    (r) =>
+                      !r.thumbnail ||
+                      !r.thumbnail.trim() ||
+                      failedVideoThumbUrls.has(r.url)
+                  ).length;
+
+                  return (
+                    <div className="mt-3 max-w-2xl">
+                      {safeVideoResults.map((r, i) => renderVideoResult(r, i))}
+                      {thumbnailsOnlyVideos && hiddenNoThumbCount > 0 && (
+                        <div className="mt-4 pt-2 flex justify-center">
+                          <button
+                            type="button"
+                            onClick={() => setThumbnailsOnlyVideos(false)}
+                            className="px-3.5 py-1.5 rounded-lg bg-[#1A1917] hover:bg-[#2C2A26] text-[#A6A29A] hover:text-[#D4A853] border border-[#312F2B] hover:border-[#D4A853]/40 text-xs font-mono transition-colors cursor-pointer"
+                          >
+                            Hiding {hiddenNoThumbCount} result{hiddenNoThumbCount === 1 ? '' : 's'} without thumbnails (Show all)
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
               {/* All / News single-column */}
               {(activeTab === 'all' || activeTab === 'news') && (

@@ -29,7 +29,9 @@ import {
   calculateKeywordMatch,
   fetchZeroKeyDuckDuckGoFallback,
   filterVisualMatchesForSafeMode,
+  isAiGeneratorAdBaitOrInfographicSpam,
   isAnimatedSearchQuery,
+  isBlockedByPermanentMinorSafetyGuard,
   isBlockedByQaThreatShield,
   isExplicitNsfwResultOnSfwSearch,
   isGifImageUrl,
@@ -817,15 +819,19 @@ async function querySearxngCategory(opts: {
     .map(normalizeResult)
     .filter((item): item is QuickSearchResultItem => item !== null);
 
-  let filtered = normalized;
+  let filtered = normalized.filter(
+    (item) => !isBlockedByPermanentMinorSafetyGuard(item, matchQuery)
+  );
   if (tab === 'videos') {
-    filtered = normalized
+    filtered = filtered
       .filter((item) => {
+        if (!item.displayDomain || item.displayDomain.toLowerCase() === 'web') return false;
+        if (isAiGeneratorAdBaitOrInfographicSpam(item)) return false;
         if (isWikimediaAudioOrTextNoise(item)) return false;
         if (isWikimediaDomainOrVideoNoise(item, item.url, item.displayDomain)) return false;
         const isVimeoOrDm = isVimeoOrDailymotionResult(item.url, item.displayDomain);
         const titleMatch = calculateKeywordMatch(matchQuery, item.title);
-        if (titleMatch < (isVimeoOrDm ? 0.5 : 0.35)) {
+        if (titleMatch < (isVimeoOrDm ? 0.65 : 0.35)) {
           return false;
         }
         if (
@@ -857,10 +863,11 @@ async function querySearxngCategory(opts: {
         };
       });
   } else if (tab === 'images') {
-    filtered = normalized
+    filtered = filtered
       .filter(
         (item) =>
           Boolean(item.imgSrc || item.thumbnail) &&
+          !isAiGeneratorAdBaitOrInfographicSpam(item) &&
           !isImageSpamResult(item, matchQuery) &&
           !isWikimediaImageSpam(item, matchQuery) &&
           isRelevantImageResult(item, matchQuery)
@@ -927,6 +934,23 @@ export async function runQuickSearch(
   const { query, tab = 'all', pageno = 1 } = opts;
 
   try {
+    // Permanent Non-Bypassable Minor/CSAM Safety Guard (always active regardless of Global Safe Mode)
+    if (isBlockedByPermanentMinorSafetyGuard({ title: query }, query)) {
+      return {
+        results: [],
+        query,
+        tab,
+        pageno,
+        unresponsiveEngines: [],
+        qaTelemetry: {
+          rawCount: 0,
+          blockedCount: 1,
+          deduplicatedCount: 0,
+          verifiedCount: 0,
+        },
+      };
+    }
+
     // Strictly enforce Global Safe Mode: only allow unfiltered results when safeSearchOff === true
     const effectiveSafeSearchOff = opts.safeSearchOff === true;
     const requestedCategory: SearchCategory = isValidSearchCategory(opts.category)
@@ -957,6 +981,8 @@ export async function runQuickSearch(
         ddgImages = rawDdg.filter(
           (item) =>
             Boolean(item.imgSrc || item.thumbnail) &&
+            !isBlockedByPermanentMinorSafetyGuard(item, query) &&
+            !isAiGeneratorAdBaitOrInfographicSpam(item) &&
             !isImageSpamResult(item, query) &&
             !isWikimediaImageSpam(item, query) &&
             isRelevantImageResult(item, query)
@@ -1025,11 +1051,13 @@ export async function runQuickSearch(
         }
       }
 
-      // Apply Stage 1 Threat Shield + Image Spam Filter + customBlockedDomains + Global Safe Mode filtering to images
+      // Apply Stage 1 Threat Shield + Permanent Minor Safety Guard + Image Spam Filter + customBlockedDomains + Global Safe Mode filtering to images
       const rawImageCount = combinedResults.length;
       const animatedQuery = isAnimatedSearchQuery(query);
       const shieldFiltered = combinedResults.filter((item) => {
         if (!item.imgSrc && !item.thumbnail) return false;
+        if (isBlockedByPermanentMinorSafetyGuard(item, query)) return false;
+        if (isAiGeneratorAdBaitOrInfographicSpam(item)) return false;
         if (
           !animatedQuery &&
           (isGifImageUrl(item.url) || isGifImageUrl(item.imgSrc) || isGifImageUrl(item.thumbnail))
@@ -1039,7 +1067,7 @@ export async function runQuickSearch(
         if (calculateKeywordMatch(query, item.title) < 0.35) {
           return false;
         }
-        if (isBlockedByQaThreatShield(item, blockedDomains)) {
+        if (isBlockedByQaThreatShield(item, blockedDomains, query)) {
           return false;
         }
         if (
@@ -1173,10 +1201,11 @@ export async function runQuickSearch(
     }
 
     // Zero-key DuckDuckGo fallback if all primary engines returned 0 results
-    if (combinedResults.length === 0) {
+    // (In tab === 'videos', NEVER fall back to general text-only web links)
+    if (combinedResults.length === 0 && tab !== 'videos') {
       const ddgFallback = await fetchZeroKeyDuckDuckGoFallback({
         query,
-        isVideo: tab === 'videos',
+        isVideo: false,
         safeSearchOff: effectiveSafeSearchOff,
       });
       combinedResults = ddgFallback.map((d) => ({
@@ -1204,8 +1233,8 @@ export async function runQuickSearch(
     let finalResults = qaOutcome.items;
 
     if (tab === 'videos' && finalResults.length > 0) {
-      // Strictly cap vimeo.com + dailymotion.com to at most 2 results total per page
-      // (and drop off-topic Vimeo/Dailymotion clips when safeSearchOff === true if better video-index results exist)
+      // Strictly cap vimeo.com + dailymotion.com to at most 2 results total per page,
+      // drop generic displayDomain = 'web', and block AI-generator ad bait / infographic spam
       const queryAsksForVimeoOrDm = /\b(?:vimeo|dailymotion|dai\.ly)\b/i.test(query);
       const nonVimeoDmCount = finalResults.filter(
         (r) => !isVimeoOrDailymotionResult(r.url, r.displayDomain)
@@ -1214,6 +1243,15 @@ export async function runQuickSearch(
 
       const cappedVideoResults = finalResults
         .filter((item) => {
+          if (isBlockedByPermanentMinorSafetyGuard(item, query)) {
+            return false;
+          }
+          if (isAiGeneratorAdBaitOrInfographicSpam(item)) {
+            return false;
+          }
+          if (!item.displayDomain || item.displayDomain.toLowerCase() === 'web') {
+            return false;
+          }
           if (isWikimediaDomainOrVideoNoise(item, item.url, item.displayDomain)) {
             return false;
           }
@@ -1221,7 +1259,7 @@ export async function runQuickSearch(
           if (!isVimeoOrDm || queryAsksForVimeoOrDm) {
             return true;
           }
-          if (effectiveSafeSearchOff && nonVimeoDmCount >= 2) {
+          if (nonVimeoDmCount >= 2) {
             const titleOverlap = calculateKeywordMatch(query, item.title);
             if (titleOverlap < 0.75) {
               return false;

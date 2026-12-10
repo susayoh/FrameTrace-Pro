@@ -266,6 +266,118 @@ const EXPLICIT_NSFW_TITLE_OR_URL_SPAM_RE =
 const PINTEREST_IDEA_BOARD_TITLE_RE =
   /\b(?:ideas?|hairstyles?|haircuts?|cuts?|boards?|looks?|styles?|inspo|inspiration|pin\s+on|best\s+\d+|\d+\s+best)\b/i;
 
+// ─── Permanent Non-Bypassable Minor/CSAM Safety Guard ────────────────────────
+// Always active regardless of Global Safe Mode: Hard-block and drop any result
+// (Web, Videos, or Images) whose title, snippet, or URL contains underage-related
+// or CSAM-risk keywords (loli, shota, underage, preteen, child, minor, or
+// teen / schoolgirl / middle school in adult/NSFW contexts).
+const PERMANENT_MINOR_CSAM_STRICT_KEYWORD_RE =
+  /\b(?:loli|lolis|lolicon|lolita|shota|shotacon|underage|under-age|preteen|pre-teen|child|children|minor|minors|csam|jailbait|pedo|pedophile|paedo|kiddie|chikan\s+schoolgirl|young\s+minor)\b/i;
+
+const PERMANENT_MINOR_CSAM_URL_SLUG_RE =
+  /(?:^|[\/\-_.?=&])(?:loli|lolis|lolicon|lolita|shota|shotacon|underage|preteen|csam|jailbait|pedo|paedo)(?:[\/\-_.?=&]|$)/i;
+
+const YOUTH_SCHOOL_TERM_RE =
+  /\b(?:teen|teens|teenager|schoolgirl|schoolgirls|school\s*girl|schoolboy|school\s*boy|middle\s*school|high\s*school|jr\s*idol|junior\s*idol)\b/i;
+
+const YOUTH_SCHOOL_URL_SLUG_RE =
+  /(?:^|[\/\-_.?=&])(?:teen|teens|schoolgirl|schoolgirls|schoolboy|middleschool)(?:[\/\-_.?=&]|$)/i;
+
+// ─── AI-Generator Ad Bait & Infographic Spam Filter ──────────────────────────
+const AI_GENERATOR_AD_BAIT_TITLE_RE =
+  /\b(best|top|free)\s+\d*\s*(ai\s+)?.*generator/i;
+const CREATE_YOUR_OWN_AI_SPAM_RE = /create your own ai/i;
+const INFOGRAPHIC_WHAT_DOES_MEAN_RE = /what does .* mean\?/i;
+
+export function isAiGeneratorAdBaitOrInfographicSpam(item: {
+  title?: string;
+  snippet?: string;
+  content?: string;
+  url?: string;
+  link?: string;
+}): boolean {
+  const titleStr = String(item.title || '').trim();
+  if (!titleStr) return false;
+  if (
+    AI_GENERATOR_AD_BAIT_TITLE_RE.test(titleStr) ||
+    CREATE_YOUR_OWN_AI_SPAM_RE.test(titleStr) ||
+    INFOGRAPHIC_WHAT_DOES_MEAN_RE.test(titleStr)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Permanent, non-bypassable safety guard against underage/CSAM-risk content.
+ * Always active regardless of Global Safe Mode (safeSearchOff).
+ */
+export function isBlockedByPermanentMinorSafetyGuard(
+  item: {
+    title?: string;
+    snippet?: string;
+    content?: string;
+    source?: string;
+    url?: string;
+    link?: string;
+    thumbnail?: string;
+    imageUrl?: string;
+    previewImageUrl?: string;
+    imgSrc?: string;
+    displayDomain?: string;
+    domain?: string;
+  },
+  query?: string
+): boolean {
+  const titleStr = String(item.title || '');
+  const snippetStr = String(item.snippet || item.content || item.source || '');
+  const rawUrl = String(item.url || item.link || '');
+  const unwrappedUrl = unwrapSearchRedirectUrl(rawUrl) || rawUrl;
+  const imgUrl = String(item.imgSrc || item.imageUrl || item.previewImageUrl || item.thumbnail || '');
+  const dom = String(item.displayDomain || item.domain || '');
+  const cleanQuery = String(query || '');
+
+  const combinedText = `${titleStr} ${snippetStr} ${unwrappedUrl} ${imgUrl} ${dom}`;
+
+  // 1. Unconditional block on strict underage/CSAM keywords in title, snippet, or URL
+  if (
+    PERMANENT_MINOR_CSAM_STRICT_KEYWORD_RE.test(titleStr) ||
+    PERMANENT_MINOR_CSAM_STRICT_KEYWORD_RE.test(snippetStr) ||
+    PERMANENT_MINOR_CSAM_STRICT_KEYWORD_RE.test(unwrappedUrl) ||
+    PERMANENT_MINOR_CSAM_URL_SLUG_RE.test(unwrappedUrl) ||
+    PERMANENT_MINOR_CSAM_URL_SLUG_RE.test(imgUrl)
+  ) {
+    return true;
+  }
+
+  // 2. Block teen / schoolgirl / middle school in adult/NSFW contexts
+  const hasYouthOrSchoolTerm =
+    YOUTH_SCHOOL_TERM_RE.test(titleStr) ||
+    YOUTH_SCHOOL_TERM_RE.test(snippetStr) ||
+    YOUTH_SCHOOL_TERM_RE.test(unwrappedUrl) ||
+    YOUTH_SCHOOL_URL_SLUG_RE.test(unwrappedUrl) ||
+    YOUTH_SCHOOL_TERM_RE.test(cleanQuery);
+
+  if (hasYouthOrSchoolTerm) {
+    const host = extractCleanUrlHostname(unwrappedUrl).toLowerCase();
+    const isAdultContext =
+      EXPLICIT_NSFW_HOST_SUBSTRING_RE.test(host) ||
+      EXPLICIT_NSFW_HOST_SUBSTRING_RE.test(dom.toLowerCase()) ||
+      EXPLICIT_NSFW_URL_PATH_RE.test(unwrappedUrl) ||
+      urlMatchesDomainList(unwrappedUrl, EXPLICIT_NSFW_ADULT_DOMAINS) ||
+      (dom && urlMatchesDomainList(dom, EXPLICIT_NSFW_ADULT_DOMAINS)) ||
+      EXPLICIT_NSFW_TITLE_OR_URL_SPAM_RE.test(combinedText) ||
+      EXPLICIT_ADULT_QUERY_KEYWORD_RE.test(combinedText) ||
+      (cleanQuery ? EXPLICIT_ADULT_QUERY_KEYWORD_RE.test(cleanQuery) : false);
+
+    if (isAdultContext) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 export function queryHasExplicitAdultIntent(query: string): boolean {
   const clean = String(query || '').trim();
   if (!clean) return false;
@@ -278,6 +390,9 @@ export function isExplicitNsfwResultOnSfwSearch(
   unwrappedUrl: string,
   cleanDomain: string
 ): boolean {
+  if (isBlockedByPermanentMinorSafetyGuard(item)) {
+    return true;
+  }
   const host = extractCleanUrlHostname(unwrappedUrl).toLowerCase();
   const dom = String(cleanDomain || '').toLowerCase();
   const thumbUrl = String(
@@ -310,30 +425,34 @@ export function isExplicitNsfwResultOnSfwSearch(
 
 /**
  * Filters explicit adult/NSFW domains and keywords from Reverse Video / Reverse Image visual match arrays
- * when Global Safe Mode is ON (`safeSearchOff !== true`).
+ * when Global Safe Mode is ON (`safeSearchOff !== true`), and permanently enforces the Minor/CSAM safety guard.
  */
 export function filterVisualMatchesForSafeMode<
   T extends { url?: string; link?: string; uri?: string; title?: string; source?: string; domain?: string }
 >(matches: T[], safeSearchOff: boolean): T[] {
-  if (safeSearchOff || !Array.isArray(matches) || matches.length === 0) {
-    return Array.isArray(matches) ? matches : [];
+  if (!Array.isArray(matches) || matches.length === 0) {
+    return [];
   }
   return matches.filter((m) => {
     const rawUrl = String(m?.url || m?.link || m?.uri || '').trim();
     const unwrapped = unwrapSearchRedirectUrl(rawUrl) || rawUrl;
     const domain =
       String(m?.domain || '').trim() || extractCleanUrlHostname(unwrapped);
-    return !isExplicitNsfwResultOnSfwSearch(
-      {
-        title: m?.title,
-        snippet: m?.source,
-        link: unwrapped,
-        url: unwrapped,
-        source: m?.source,
-      },
-      unwrapped,
-      domain
-    );
+    const candidateItem = {
+      title: m?.title,
+      snippet: m?.source,
+      link: unwrapped,
+      url: unwrapped,
+      source: m?.source,
+      domain,
+    };
+    if (isBlockedByPermanentMinorSafetyGuard(candidateItem)) {
+      return false;
+    }
+    if (safeSearchOff) {
+      return true;
+    }
+    return !isExplicitNsfwResultOnSfwSearch(candidateItem, unwrapped, domain);
   });
 }
 
@@ -381,6 +500,9 @@ const STOP_WORDS = new Set([
  */
 export function isBlockedByQaThreatShield(
   item: {
+    title?: string;
+    snippet?: string;
+    content?: string;
     url?: string;
     link?: string;
     thumbnail?: string;
@@ -390,8 +512,14 @@ export function isBlockedByQaThreatShield(
     displayDomain?: string;
     domain?: string;
   },
-  customBlockedList: string[] = []
+  customBlockedList: string[] = [],
+  query?: string
 ): boolean {
+  // 0. Permanent Non-Bypassable Minor/CSAM Safety Guard (always active)
+  if (isBlockedByPermanentMinorSafetyGuard(item, query)) {
+    return true;
+  }
+
   const rawUrl = String(item.url || item.link || '').trim();
   if (!rawUrl) return true;
 
@@ -782,7 +910,7 @@ export function isUnfilteredVideoFalsePositive(
     const hasVideoOrAnimationTerm = VIDEO_OR_ANIMATION_RELEVANCE_TERMS_RE.test(haystack);
 
     // Require strong title overlap and query/video/animation relevance for Vimeo/Dailymotion in unfiltered mode
-    if (titleOverlap < 0.5 || (queryOverlap < 0.6 && !hasVideoOrAnimationTerm)) {
+    if (titleOverlap < 0.75 || (queryOverlap < 0.75 && !hasVideoOrAnimationTerm)) {
       return true;
     }
   }
@@ -791,6 +919,12 @@ export function isUnfilteredVideoFalsePositive(
 }
 
 export function isImageSpamResult(item: QaFusionItemInput, query: string): boolean {
+  if (isBlockedByPermanentMinorSafetyGuard(item, query)) {
+    return true;
+  }
+  if (isAiGeneratorAdBaitOrInfographicSpam(item)) {
+    return true;
+  }
   const cleanImgSrc = String(item.imgSrc || '').trim();
   const cleanThumb = String(item.thumbnail || '').trim();
   if (!cleanImgSrc && !cleanThumb) {
@@ -853,10 +987,10 @@ function resolveCleanDisplayDomain(
 
 /**
  * Unified 4-Stage QA Fusion Pipeline:
- * - Stage 1: Threat & Spam Shield (+ Automatic NSFW Leakage Shield on SFW searches + Image Spam Filter)
+ * - Stage 1: Threat & Spam Shield (+ Permanent Non-Bypassable Minor/CSAM Safety Guard + Automatic NSFW Leakage Shield on SFW searches + Image/Video AI Ad-Bait Spam Filter)
  * - Stage 2: Cross-Engine Consensus & Canonical Dedup (True multi-hit merge tracking)
- * - Stage 3: Quality, Playability & Intent Scoring (qaScore 1-99, +18 thumbnail bonus, -25 Pinterest non-video idea board penalty)
- * - Stage 4: Domain Diversity Soft Cap (-12 penalty after 3 results from same displayDomain in Web/Video modes)
+ * - Stage 3: Quality, Playability & Intent Scoring (qaScore 1-99, +18 thumbnail bonus, -25 Pinterest non-video idea board penalty, -40 post-consensus Vimeo/Dailymotion penalty)
+ * - Stage 4: Domain Diversity Soft Cap & Max 2 Vimeo/Dailymotion Hard Cap
  */
 export function runQaFusionPipeline<T extends QaFusionItemInput>(
   items: T[],
@@ -880,6 +1014,22 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
   const isImageTab = tab === 'images';
   const isVideoMode = Boolean(opts.isVideoSearch || tab === 'videos');
 
+  // Permanent Non-Bypassable Minor/CSAM Safety Guard on the query itself
+  if (
+    cleanQuery &&
+    isBlockedByPermanentMinorSafetyGuard({ title: cleanQuery }, cleanQuery)
+  ) {
+    return {
+      items: [],
+      qaTelemetry: {
+        rawCount,
+        blockedCount: rawCount,
+        deduplicatedCount: 0,
+        verifiedCount: 0,
+      },
+    };
+  }
+
   const allowUnfiltered = opts.safeSearchOff === true;
   const requestedCat: SearchCategory = isValidSearchCategory(opts.category)
     ? opts.category
@@ -900,7 +1050,7 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
     opts.customBoostDomains
   );
 
-  // ── STAGE 1: Threat, Spam & Strict Global Safe Mode Shield ─────────────────
+  // ── STAGE 1: Threat, Spam, Minor/CSAM Safety & Strict Global Safe Mode Shield ─
   let blockedCount = 0;
   const stage1Passed: T[] = [];
 
@@ -909,11 +1059,21 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
       blockedCount++;
       continue;
     }
+    // Permanent Non-Bypassable Minor/CSAM Safety Guard (always active regardless of Safe Mode)
+    if (isBlockedByPermanentMinorSafetyGuard(item, cleanQuery)) {
+      blockedCount++;
+      continue;
+    }
+    // Block AI-Generator Ad Bait & Infographic Spam on Images and Videos searches
+    if ((isImageTab || isVideoMode) && isAiGeneratorAdBaitOrInfographicSpam(item)) {
+      blockedCount++;
+      continue;
+    }
     if (isImageTab && isImageSpamResult(item, cleanQuery)) {
       blockedCount++;
       continue;
     }
-    if (isBlockedByQaThreatShield(item, customBlockedList)) {
+    if (isBlockedByQaThreatShield(item, customBlockedList, cleanQuery)) {
       blockedCount++;
       continue;
     }
@@ -925,6 +1085,12 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
       item.domain
     );
 
+    // In video mode, never output generic displayDomain = 'web'
+    if (isVideoMode && (!cleanDomain || cleanDomain.toLowerCase() === 'web')) {
+      blockedCount++;
+      continue;
+    }
+
     if (isVideoMode && isWikimediaDomainOrVideoNoise(item, unwrappedUrl, cleanDomain)) {
       blockedCount++;
       continue;
@@ -934,7 +1100,7 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
     if (isVideoMode && cleanQuery) {
       const videoTitleOverlap = calculateKeywordMatch(cleanQuery, String(item.title || ''));
       const isVimeoOrDm = isVimeoOrDailymotionResult(unwrappedUrl, cleanDomain);
-      const minTitleOverlap = isVimeoOrDm ? 0.5 : 0.35;
+      const minTitleOverlap = isVimeoOrDm ? 0.65 : 0.35;
       if (videoTitleOverlap < minTitleOverlap) {
         blockedCount++;
         continue;
@@ -1081,6 +1247,7 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
   // ── STAGE 3: Quality, Playability & Intent Scoring (qaScore 1–99) ──────────
   const queryTokens = tokenizeQuery(cleanQuery);
   const cleanPhraseLower = cleanQuery.toLowerCase();
+  const queryAsksForVimeoOrDm = /\b(?:vimeo|dailymotion|dai\.ly)\b/i.test(cleanQuery);
 
   const scoredEntries = mergedEntries.map((entry) => {
     const { item, enginesSet, mergedHitCount, originalIndex } = entry;
@@ -1093,6 +1260,13 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
     const snippetLower = String(item.snippet || item.content || '').toLowerCase();
     const urlLower = String(item.url || '').toLowerCase();
     const haystack = `${titleLower} ${snippetLower} ${urlLower}`;
+
+    const displayDom = resolveCleanDisplayDomain(
+      item.url,
+      item.displayDomain,
+      item.domain
+    );
+    const isVimeoOrDm = isVimeoOrDailymotionResult(item.url, displayDom);
 
     // 1. Keyword coverage & exact phrase relevance (0–45 pts)
     let keywordPoints = 0;
@@ -1130,19 +1304,17 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
     }
 
     // 3. Media Health Bonus: +18 pts for verified non-placeholder thumbnail so crisp visual cards float above blank icon cards,
-    //    plus +10 pts in video mode if URL resolves to a native in-app embed/player
+    //    plus +10 pts in video mode if URL resolves to a native in-app embed/player (excluding generic Vimeo/Dailymotion noise)
     if (hasVerifiedNonPlaceholderHdThumbnail(item)) {
       score += 18;
     }
-    if (isVideoMode && (isNativeInAppVideoEmbedUrl(item.url) || Boolean(item.duration))) {
+    if (
+      isVideoMode &&
+      (!isVimeoOrDm || queryAsksForVimeoOrDm) &&
+      (isNativeInAppVideoEmbedUrl(item.url) || Boolean(item.duration))
+    ) {
       score += 10;
     }
-
-    const displayDom = resolveCleanDisplayDomain(
-      item.url,
-      item.displayDomain,
-      item.domain
-    );
 
     // 4. Demote generic Pinterest list/idea-board pages without a real video (-25 pts)
     const isPinterestHost =
@@ -1181,25 +1353,29 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
       score -= 15;
     }
 
-    // 6. Video Mode: Heavily demote vimeo.com and dailymotion.com (-35 QA pts) and boost
-    //    google videos, bing videos, brave.videos, youtube.com, and dedicated video sites
-    const isVimeoOrDm = isVimeoOrDailymotionResult(item.url, displayDom);
-    const queryAsksForVimeoOrDm = /\b(?:vimeo|dailymotion|dai\.ly)\b/i.test(cleanQuery);
-    if (isVideoMode) {
-      if (isVimeoOrDm && !queryAsksForVimeoOrDm) {
-        score -= 35;
-      } else {
-        const hasDedicatedVideoEngine = enginesMatched.some((eng) =>
-          /\b(?:google|bing|brave|youtube)\b/i.test(eng)
-        );
-        const isYoutubeOrDedicatedHost =
-          displayDom === 'youtube.com' ||
-          displayDom === 'youtu.be' ||
-          urlMatchesDomainList(checkUrl, profile.boostedDomains) ||
-          urlMatchesDomainList(checkUrl, customBoostList);
-        if (hasDedicatedVideoEngine || isYoutubeOrDedicatedHost) {
-          score += 12;
-        }
+    // 6. Video Mode: Boost google videos, bing videos, brave.videos, youtube.com, and dedicated video sites
+    if (isVideoMode && (!isVimeoOrDm || queryAsksForVimeoOrDm)) {
+      const hasDedicatedVideoEngine = enginesMatched.some((eng) =>
+        /\b(?:google|bing|brave|youtube)\b/i.test(eng)
+      );
+      const isYoutubeOrDedicatedHost =
+        displayDom === 'youtube.com' ||
+        displayDom === 'youtu.be' ||
+        urlMatchesDomainList(checkUrl, profile.boostedDomains) ||
+        urlMatchesDomainList(checkUrl, customBoostList);
+      if (hasDedicatedVideoEngine || isYoutubeOrDedicatedHost) {
+        score += 12;
+      }
+    }
+
+    // 7. POST-CONSENSUS VIMEO / DAILYMOTION PENALTY (-40 pts):
+    // Applied AFTER consensus scoring so off-topic Vimeo clips (like Felipe Yung) cannot be pushed
+    // back to the top by consensus points.
+    if (isVideoMode && isVimeoOrDm && !queryAsksForVimeoOrDm) {
+      score -= 40;
+      if (qaVerified) {
+        // Neutralize consensus bonus on Vimeo/Dailymotion so multi-engine duplicates still sink below real video sites
+        score -= 20 + Math.min(6, (consensusCount - 2) * 3);
       }
     }
 
@@ -1216,16 +1392,13 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
     };
   });
 
-  // Sort by rawQaScore descending before applying Stage 4 Domain Diversity Soft Cap
+  // Sort by rawQaScore descending before applying Stage 4 Domain Diversity Soft Cap & Max 2 Vimeo/Dailymotion Cap
   scoredEntries.sort((a, b) =>
     b.rawQaScore !== a.rawQaScore ? b.rawQaScore - a.rawQaScore : a.originalIndex - b.originalIndex
   );
 
   // ── STAGE 4: Domain Diversity Soft Cap & Vimeo/Dailymotion Hard Cap (<= 2) ──
-  // In Web/Video modes, after 3 results from the same displayDomain, apply a -12 diversity penalty.
-  // In Video mode, strictly cap vimeo.com + dailymotion.com combined to at most 2 results total per page
-  // (and drop off-topic Vimeo/Dailymotion clips when safeSearchOff === true if better video-index results exist).
-  const queryAsksForVimeoOrDm = /\b(?:vimeo|dailymotion|dai\.ly)\b/i.test(cleanQuery);
+  // Applied AFTER consensus scoring & post-consensus -40 penalty.
   const nonVimeoDmVideoCount = isVideoMode
     ? scoredEntries.filter((e) => !e.isVimeoOrDm).length
     : 0;
@@ -1235,8 +1408,8 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
     if (!isVideoMode || !entry.isVimeoOrDm || queryAsksForVimeoOrDm) {
       return true;
     }
-    // When safeSearchOff === true and better video-index results exist, drop off-topic Vimeo/Dailymotion clips
-    if (allowUnfiltered && nonVimeoDmVideoCount >= 2) {
+    // Drop off-topic Vimeo/Dailymotion clips when better video-index results exist
+    if (nonVimeoDmVideoCount >= 2) {
       const titleMatch = calculateKeywordMatch(cleanQuery, String(entry.item.title || ''));
       if (titleMatch < 0.75 || entry.coverageRatio < 0.75) {
         blockedCount++;
@@ -1282,7 +1455,7 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
 
   const enrichedItems: Array<QaEnrichedItem<T>> = finalSeated.map((entry) => {
     const existingRel =
-      typeof entry.item.relevanceScore === 'number'
+      typeof entry.item.relevanceScore === 'number' && (!isVideoMode || !entry.isVimeoOrDm)
         ? Math.max(entry.finalScore, Math.min(99, Math.round(entry.item.relevanceScore)))
         : entry.finalScore;
 

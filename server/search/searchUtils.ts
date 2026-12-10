@@ -7,10 +7,15 @@
 export const UNTRUSTED_MEDIA_DOMAINS = new Set<string>([
   'perfektdamen.co',
   'static.perfektdamen.co',
+  'lustimg.com',
+  'avclabs.com',
+  'theinsaneapp.com',
+  'cyberdefinitions.com',
+  'herahaven.com',
 ]);
 
 export const SUSPICIOUS_AD_NETWORK_RE =
-  /\b(?:perfektdamen\.co|popads\.net|popcash\.net|propellerads|exoclick|juicyads|trafficjunky|clickadu|hilltopads|adsterra|adnxs\.com|taboola\.com|outbrain\.com|mgid\.com|revcontent\.com|doubleclick\.net|googlesyndication\.com|adservice\.google)\b/i;
+  /\b(?:perfektdamen\.co|lustimg\.com|avclabs\.com|theinsaneapp\.com|cyberdefinitions\.com|herahaven\.com|popads\.net|popcash\.net|propellerads|exoclick|juicyads|trafficjunky|clickadu|hilltopads|adsterra|adnxs\.com|taboola\.com|outbrain\.com|mgid\.com|revcontent\.com|doubleclick\.net|googlesyndication\.com|adservice\.google)\b/i;
 
 export function isUntrustedUrl(rawUrl?: string): boolean {
   if (!rawUrl) return false;
