@@ -248,6 +248,118 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   const [isCacheBusy, setIsCacheBusy] = useState<boolean>(false);
   const cacheFileInputRef = React.useRef<HTMLInputElement | null>(null);
 
+  // Executive Technical Dossier export state
+  const [isDossierLoading, setIsDossierLoading] = useState<boolean>(false);
+  const [dossierCopied, setDossierCopied] = useState<boolean>(false);
+  const [dossierMeta, setDossierMeta] = useState<{
+    lineCount: number;
+    charCount: number;
+    filename: string;
+    generatedAt: string;
+  } | null>(null);
+  const [dossierError, setDossierError] = useState<string | null>(null);
+
+  const fetchExecutiveDossier = React.useCallback(async () => {
+    const resp = await fetch('/api/codebase/dossier');
+    if (!resp.ok) {
+      throw new Error(`HTTP ${resp.status}`);
+    }
+    const data = (await resp.json()) as {
+      ok?: boolean;
+      generatedAt?: string;
+      filename?: string;
+      lineCount?: number;
+      charCount?: number;
+      markdown?: string;
+      error?: string;
+    };
+    if (!data?.ok || typeof data.markdown !== 'string') {
+      throw new Error(data?.error || 'Invalid dossier payload');
+    }
+    const dateStr = new Date().toISOString().slice(0, 10);
+    const resolvedFilename =
+      data.filename || `frametrace-executive-dossier-${dateStr}.md`;
+    const resolvedLines =
+      typeof data.lineCount === 'number'
+        ? data.lineCount
+        : data.markdown.split(/\r?\n/).length;
+    const resolvedChars =
+      typeof data.charCount === 'number' ? data.charCount : data.markdown.length;
+    const meta = {
+      lineCount: resolvedLines,
+      charCount: resolvedChars,
+      filename: resolvedFilename,
+      generatedAt: data.generatedAt || new Date().toISOString(),
+    };
+    setDossierMeta(meta);
+    return {
+      markdown: data.markdown,
+      ...meta,
+    };
+  }, []);
+
+  const handleCopyExecutiveDossier = async () => {
+    if (isDossierLoading) return;
+    setIsDossierLoading(true);
+    setDossierError(null);
+    try {
+      const payload = await fetchExecutiveDossier();
+      let copiedOk = false;
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(payload.markdown);
+          copiedOk = true;
+        } catch {
+          copiedOk = false;
+        }
+      }
+      if (!copiedOk && typeof document !== 'undefined') {
+        const ta = document.createElement('textarea');
+        ta.value = payload.markdown;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      setDossierCopied(true);
+      setTimeout(() => setDossierCopied(false), 2600);
+    } catch (err: unknown) {
+      setDossierError(
+        err instanceof Error ? err.message : 'Failed to copy Executive Technical Dossier'
+      );
+    } finally {
+      setIsDossierLoading(false);
+    }
+  };
+
+  const handleDownloadExecutiveDossier = async () => {
+    if (isDossierLoading) return;
+    setIsDossierLoading(true);
+    setDossierError(null);
+    try {
+      const payload = await fetchExecutiveDossier();
+      const blob = new Blob([payload.markdown], {
+        type: 'text/markdown;charset=utf-8',
+      });
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = payload.filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(objectUrl);
+    } catch (err: unknown) {
+      setDossierError(
+        err instanceof Error ? err.message : 'Failed to download Executive Technical Dossier'
+      );
+    } finally {
+      setIsDossierLoading(false);
+    }
+  };
+
   const refreshCacheStatus = React.useCallback(async () => {
     try {
       const resp = await fetch('/api/cache/status');
@@ -2296,6 +2408,78 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
         </div>
 
         <div className="pt-4 mt-6 border-t border-[#312F2B] space-y-3">
+          {/* Executive Technical Dossier Export Section */}
+          <div
+            data-testid="settings-executive-dossier-section"
+            className="p-3.5 rounded-md bg-[#13161A] border border-[#312F2B] space-y-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold text-[#ECEAE4] font-mono">
+                  Executive Technical Dossier
+                </span>
+                <span
+                  data-testid="settings-dossier-line-badge"
+                  className="px-1.5 py-0.5 rounded bg-[#0B0C0E] border border-[#D97757]/40 text-[10px] font-mono text-[#D4A853]"
+                >
+                  {dossierMeta
+                    ? `${dossierMeta.lineCount} lines`
+                    : `${systemCoreSummary.totalLines.toLocaleString()} codebase lines`}
+                </span>
+              </div>
+              <span className="text-[10px] font-mono text-emerald-400">Key-Safe Snapshot</span>
+            </div>
+
+            <p className="text-[11px] text-[#A6A29A] leading-relaxed">
+              Exports a live, key-safe architecture &amp; pipeline snapshot (module counts, Express routes, Electron IPC, search fan-out &amp; boolean env flags) for debugging or documentation.
+            </p>
+
+            <div className="grid grid-cols-2 gap-2 pt-0.5">
+              <button
+                type="button"
+                disabled={isDossierLoading}
+                onClick={() => void handleCopyExecutiveDossier()}
+                data-testid="settings-copy-dossier-btn"
+                className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded text-xs font-mono font-semibold border transition-colors cursor-pointer disabled:opacity-50 ${
+                  dossierCopied
+                    ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-300'
+                    : 'bg-[#0B0C0E] hover:bg-[#1A1917] border-[#D97757]/60 text-[#D97757] hover:text-[#E28769]'
+                }`}
+              >
+                {dossierCopied ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      Copied!{dossierMeta ? ` (${dossierMeta.lineCount} lines)` : ''}
+                    </span>
+                  </>
+                ) : (
+                  <span>Copy Dossier</span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                disabled={isDossierLoading}
+                onClick={() => void handleDownloadExecutiveDossier()}
+                data-testid="settings-download-dossier-btn"
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded bg-[#0B0C0E] hover:bg-[#1A1917] border border-[#D4A853]/45 text-xs font-mono font-semibold text-[#D4A853] hover:text-[#E5C97A] transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                <span>Download .md</span>
+              </button>
+            </div>
+
+            {dossierError && (
+              <div
+                data-testid="settings-dossier-error"
+                className="px-2.5 py-1.5 rounded bg-rose-950/35 border border-rose-500/40 text-[11px] font-mono text-rose-300"
+              >
+                {dossierError}
+              </div>
+            )}
+          </div>
+
           <p
             data-testid="settings-system-core-telemetry-footer"
             className="text-[11px] font-mono text-[#7E7A72] text-center select-none pointer-events-none"

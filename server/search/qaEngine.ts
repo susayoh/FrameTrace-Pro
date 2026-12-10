@@ -893,7 +893,8 @@ export function isUnfilteredVideoFalsePositive(
   item: QaFusionItemInput,
   query: string,
   resolvedUrl?: string,
-  resolvedDomain?: string
+  resolvedDomain?: string,
+  nonVimeoDmCount?: number
 ): boolean {
   const urlStr = String(resolvedUrl || item.url || item.link || '').trim().toLowerCase();
   const domainStr = String(resolvedDomain || item.displayDomain || item.domain || '').trim().toLowerCase();
@@ -901,9 +902,10 @@ export function isUnfilteredVideoFalsePositive(
   const snippetStr = String(item.snippet || item.content || '').trim();
   const haystack = `${titleStr} ${snippetStr}`;
   const cleanQuery = String(query || '').trim();
+  const hasAmpleNonVimeoDm = nonVimeoDmCount === undefined || nonVimeoDmCount >= 4;
 
-  // Automatically filter out vimeo.com when safeSearchOff === true
-  if (isVimeoResult(urlStr, domainStr)) {
+  // Automatically filter out vimeo.com when safeSearchOff === true and nonVimeoDmCount >= 4
+  if (hasAmpleNonVimeoDm && isVimeoResult(urlStr, domainStr)) {
     return true;
   }
 
@@ -926,11 +928,10 @@ export function isUnfilteredVideoFalsePositive(
     }
 
     const queryOverlap = calculateKeywordMatch(cleanQuery, haystack);
-    const titleOverlap = calculateKeywordMatch(cleanQuery, titleStr);
     const hasVideoOrAnimationTerm = VIDEO_OR_ANIMATION_RELEVANCE_TERMS_RE.test(haystack);
+    const requiredOverlap = hasAmpleNonVimeoDm ? 0.65 : 0.25;
 
-    // Require strong title overlap and query/video/animation relevance for Dailymotion in unfiltered mode
-    if (titleOverlap < 0.75 || (queryOverlap < 0.75 && !hasVideoOrAnimationTerm)) {
+    if (queryOverlap < requiredOverlap && (!hasVideoOrAnimationTerm || hasAmpleNonVimeoDm)) {
       return true;
     }
   }
@@ -1079,6 +1080,23 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
   let blockedCount = 0;
   const stage1Passed: T[] = [];
 
+  // Count non-Vimeo/Dailymotion video candidates before Stage 1 so we only apply
+  // shouldDropVimeo and the stricter 0.65 threshold when nonVimeoDmCount >= 4.
+  const preStage1NonVimeoDmCount = isVideoMode
+    ? items.filter((it) => {
+        if (!it || typeof it !== 'object') return false;
+        if (isBlockedByPermanentMinorSafetyGuard(it, cleanQuery)) return false;
+        if (isAiGeneratorAdBaitOrInfographicSpam(it)) return false;
+        if (isBlockedByQaThreatShield(it, customBlockedList, cleanQuery)) return false;
+        const rawU = String(it.url || it.link || '').trim();
+        const u = unwrapSearchRedirectUrl(rawU) || rawU;
+        const d = resolveCleanDisplayDomain(u, it.displayDomain, it.domain);
+        if (!d || d.toLowerCase() === 'web') return false;
+        if (isWikimediaDomainOrVideoNoise(it, u, d)) return false;
+        return !isVimeoOrDailymotionResult(u, d);
+      }).length
+    : 0;
+
   for (const item of items) {
     if (!item || typeof item !== 'object') {
       blockedCount++;
@@ -1121,10 +1139,11 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
       continue;
     }
 
-    // In video mode: when safeSearchOff === true OR category === 'anime',
+    // In video mode: when (safeSearchOff === true OR category === 'anime') AND nonVimeoDmCount >= 4,
     // automatically filter out vimeo.com results (Vimeo does not host anime/unfiltered streams)
     if (
       isVideoMode &&
+      preStage1NonVimeoDmCount >= 4 &&
       (allowUnfiltered || isAnimeCategory) &&
       isVimeoResult(unwrappedUrl, cleanDomain)
     ) {
@@ -1132,12 +1151,18 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
       continue;
     }
 
-    // Enforce strict keyword matching on video titles in video mode
+    // Match title + snippet (not title alone) so deeper pages (pageno >= 2) with shorter/descriptive titles aren't wiped out
     if (isVideoMode && cleanQuery) {
-      const videoTitleOverlap = calculateKeywordMatch(cleanQuery, String(item.title || ''));
+      const videoTextOverlap = calculateKeywordMatch(
+        cleanQuery,
+        `${item.title || ''} ${item.snippet || item.content || ''}`
+      );
       const isVimeoOrDm = isVimeoOrDailymotionResult(unwrappedUrl, cleanDomain);
-      const minTitleOverlap = isVimeoOrDm ? 0.65 : 0.35;
-      if (videoTitleOverlap < minTitleOverlap) {
+      const minOverlap = isVimeoOrDm && preStage1NonVimeoDmCount >= 4 ? 0.65 : 0.25;
+      if (
+        videoTextOverlap < minOverlap &&
+        (items.length > 12 || (isVimeoOrDm && preStage1NonVimeoDmCount >= 4))
+      ) {
         blockedCount++;
         continue;
       }
@@ -1146,7 +1171,13 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
     if (
       isVideoMode &&
       allowUnfiltered &&
-      isUnfilteredVideoFalsePositive(item, cleanQuery, unwrappedUrl, cleanDomain)
+      isUnfilteredVideoFalsePositive(
+        item,
+        cleanQuery,
+        unwrappedUrl,
+        cleanDomain,
+        preStage1NonVimeoDmCount
+      )
     ) {
       blockedCount++;
       continue;
@@ -1428,26 +1459,31 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
     b.rawQaScore !== a.rawQaScore ? b.rawQaScore - a.rawQaScore : a.originalIndex - b.originalIndex
   );
 
-  // ── STAGE 4: Domain Diversity Soft Cap & Vimeo/Dailymotion Hard Cap (<= 2) ──
-  // Applied AFTER consensus scoring & post-consensus -40 penalty.
+  // ── STAGE 4: Domain Diversity Soft Cap & Vimeo/Dailymotion Cap ──────────────
+  // Only apply the 2-card Vimeo/Dailymotion cap when nonVimeoDmVideoCount >= 4;
+  // when nonVimeoDmVideoCount < 4, allow up to 12 Vimeo/Dailymotion results so pages are not starved to 2 cards.
   const nonVimeoDmVideoCount = isVideoMode
     ? scoredEntries.filter((e) => !e.isVimeoOrDm).length
     : 0;
+  const maxVimeoDmPerPage = nonVimeoDmVideoCount >= 4 ? 2 : 12;
   let vimeoDmTotalCount = 0;
 
   const cappedEntries = scoredEntries.filter((entry) => {
     if (!isVideoMode || !entry.isVimeoOrDm || queryAsksForVimeoOrDm) {
       return true;
     }
-    // Drop off-topic Vimeo/Dailymotion clips when better video-index results exist
-    if (nonVimeoDmVideoCount >= 2) {
-      const titleMatch = calculateKeywordMatch(cleanQuery, String(entry.item.title || ''));
-      if (titleMatch < 0.75 || entry.coverageRatio < 0.75) {
+    // Drop off-topic Vimeo/Dailymotion clips when >= 4 non-Vimeo/Dailymotion video results exist
+    if (nonVimeoDmVideoCount >= 4) {
+      const textMatch = calculateKeywordMatch(
+        cleanQuery,
+        `${entry.item.title || ''} ${entry.item.snippet || entry.item.content || ''}`
+      );
+      if (textMatch < 0.65) {
         blockedCount++;
         return false;
       }
     }
-    if (vimeoDmTotalCount >= 2) {
+    if (vimeoDmTotalCount >= maxVimeoDmPerPage) {
       blockedCount++;
       return false;
     }

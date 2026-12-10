@@ -490,6 +490,222 @@ app.get('/api/codebase/telemetry', (_req: Request, res: Response) => {
 });
 
 /**
+ * GET /api/codebase/dossier
+ * Dynamically generates a key-safe Markdown Executive Technical Dossier snapshot
+ * containing app version/scripts, live file/line/module counts across src/, server/, electron/,
+ * registered Express API routes & Electron IPC capabilities, active search providers +
+ * boolean-only env configuration flags (NEVER secret values), cache telemetry, and Global Safe Mode defaults.
+ */
+app.get('/api/codebase/dossier', (req: Request, res: Response) => {
+  try {
+    const generatedAt = new Date().toISOString();
+    const dateSlug = generatedAt.slice(0, 10);
+    const filename = `frametrace-executive-dossier-${dateSlug}.md`;
+
+    // 1. Read package.json metadata (name, version, scripts)
+    let pkgName = 'frametrace-pro';
+    let pkgVersion = '1.0.0';
+    let pkgScripts: Record<string, string> = {};
+    const pkgPath = path.join(__dirname, 'package.json');
+    if (fs.existsSync(pkgPath)) {
+      try {
+        const rawPkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')) as {
+          name?: string;
+          version?: string;
+          scripts?: Record<string, string>;
+        };
+        if (rawPkg.name) pkgName = rawPkg.name;
+        if (rawPkg.version) pkgVersion = rawPkg.version;
+        if (rawPkg.scripts && typeof rawPkg.scripts === 'object') {
+          pkgScripts = rawPkg.scripts;
+        }
+      } catch {
+        // fallback defaults
+      }
+    }
+
+    // 2. Compute live file/line/module counts across root, src/, server/, electron/
+    const trackedExtensions = new Set(['.ts', '.tsx', '.js', '.cjs', '.mjs', '.css', '.json', '.html']);
+    const dirStats: Record<
+      'root' | 'src' | 'server' | 'electron',
+      { files: number; lines: number; bytes: number }
+    > = {
+      root: { files: 0, lines: 0, bytes: 0 },
+      src: { files: 0, lines: 0, bytes: 0 },
+      server: { files: 0, lines: 0, bytes: 0 },
+      electron: { files: 0, lines: 0, bytes: 0 },
+    };
+
+    const allowedRootFiles = [
+      'server.ts',
+      'index.html',
+      'package.json',
+      'vite.config.ts',
+      'tsconfig.json',
+      'metadata.json',
+    ];
+    for (const rf of allowedRootFiles) {
+      const fp = path.join(__dirname, rf);
+      if (fs.existsSync(fp) && fs.statSync(fp).isFile()) {
+        const content = fs.readFileSync(fp, 'utf-8');
+        dirStats.root.files += 1;
+        dirStats.root.lines += content.split(/\r?\n/).length;
+        dirStats.root.bytes += Buffer.byteLength(content, 'utf-8');
+      }
+    }
+
+    const walkBucketDir = (dirPath: string, bucket: 'src' | 'server' | 'electron') => {
+      if (!fs.existsSync(dirPath)) return;
+      const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+      for (const entry of entries) {
+        const fullPath = path.join(dirPath, entry.name);
+        if (entry.isDirectory()) {
+          walkBucketDir(fullPath, bucket);
+        } else if (entry.isFile() && trackedExtensions.has(path.extname(entry.name))) {
+          const content = fs.readFileSync(fullPath, 'utf-8');
+          dirStats[bucket].files += 1;
+          dirStats[bucket].lines += content.split(/\r?\n/).length;
+          dirStats[bucket].bytes += Buffer.byteLength(content, 'utf-8');
+        }
+      }
+    };
+
+    walkBucketDir(path.join(__dirname, 'src'), 'src');
+    walkBucketDir(path.join(__dirname, 'server'), 'server');
+    walkBucketDir(path.join(__dirname, 'electron'), 'electron');
+
+    const totalFiles =
+      dirStats.root.files + dirStats.src.files + dirStats.server.files + dirStats.electron.files;
+    const totalLines =
+      dirStats.root.lines + dirStats.src.lines + dirStats.server.lines + dirStats.electron.lines;
+    const totalBytes =
+      dirStats.root.bytes + dirStats.src.bytes + dirStats.server.bytes + dirStats.electron.bytes;
+
+    // 3. Key-safe boolean configuration flags (NEVER output raw secret key values)
+    const isEnvKeyConfigured = (envName: string, placeholder: string): boolean => {
+      const val = String(process.env[envName] || '').trim();
+      return Boolean(val && val !== placeholder);
+    };
+    const searxngPrefs = getRuntimeSearxngPreferences();
+    const serpPrefs = getRuntimeSerpPreferences();
+    const envFlags = {
+      SEARXNG_URL: Boolean(normalizeSearxngBaseUrl(process.env.SEARXNG_URL)),
+      ACTIVE_SEARXNG_INSTANCE: Boolean(resolveActiveSearxngUrl(req)),
+      YOUTUBE_API_KEY: isEnvKeyConfigured('YOUTUBE_API_KEY', 'MY_YOUTUBE_API_KEY'),
+      GEMINI_API_KEY: isEnvKeyConfigured('GEMINI_API_KEY', 'MY_GEMINI_API_KEY'),
+      SERPER_API_KEY: isEnvKeyConfigured('SERPER_API_KEY', 'MY_SERPER_API_KEY'),
+      SERPAPI_KEY: isEnvKeyConfigured('SERPAPI_KEY', 'MY_SERPAPI_KEY'),
+      IMGBB_API_KEY: isEnvKeyConfigured('IMGBB_API_KEY', 'MY_IMGBB_API_KEY'),
+    };
+
+    // 4. Cache telemetry
+    const cacheStatus = globalCacheManager.getStatus();
+
+    const scriptLines = Object.entries(pkgScripts)
+      .map(([k, v]) => `- \`npm run ${k}\`: \`${v}\``)
+      .join('\n');
+
+    const markdown = [
+      `# FrameTrace Pro — Executive Technical Dossier`,
+      ``,
+      `- **Generated At**: \`${generatedAt}\``,
+      `- **Application**: \`${pkgName}\` (v\`${pkgVersion}\`)`,
+      `- **Runtime Stack**: React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + D3.js v7 + Express 4 + Electron 41`,
+      `- **Key-Safety Guarantee**: Zero raw credentials or secret values included (boolean \`configured\` flags only).`,
+      ``,
+      `---`,
+      ``,
+      `## 1. Live Workspace & Module Telemetry`,
+      ``,
+      `| Directory / Scope | Tracked Modules / Files | Total Lines | Size (KB) |`,
+      `| :--- | ---: | ---: | ---: |`,
+      `| \`src/\` (Frontend UI, Audio, Forensics) | ${dirStats.src.files} | ${dirStats.src.lines.toLocaleString()} | ${(dirStats.src.bytes / 1024).toFixed(1)} KB |`,
+      `| \`server/\` (Search, QA Fusion, Cache, Audio) | ${dirStats.server.files} | ${dirStats.server.lines.toLocaleString()} | ${(dirStats.server.bytes / 1024).toFixed(1)} KB |`,
+      `| \`electron/\` (Desktop Shell, Preload, IPC) | ${dirStats.electron.files} | ${dirStats.electron.lines.toLocaleString()} | ${(dirStats.electron.bytes / 1024).toFixed(1)} KB |`,
+      `| \`root\` (\`server.ts\`, configs, entry) | ${dirStats.root.files} | ${dirStats.root.lines.toLocaleString()} | ${(dirStats.root.bytes / 1024).toFixed(1)} KB |`,
+      `| **Total Tracked Codebase** | **${totalFiles}** | **${totalLines.toLocaleString()}** | **${(totalBytes / 1024).toFixed(1)} KB** |`,
+      ``,
+      `### Build & Verification Scripts (\`package.json\`)`,
+      scriptLines || '- Standard Vite + Express + Electron build scripts',
+      ``,
+      `---`,
+      ``,
+      `## 2. Registered Express API Routes & Electron IPC Capabilities`,
+      ``,
+      `### Express Backend Routes (\`server.ts\`)`,
+      `- \`POST /api/quick-search\` — Multi-engine FrameTrace Search (\`all\`, \`images\`, \`videos\`, \`news\`) with 4-stage QA Fusion Pipeline`,
+      `- \`POST /api/search-by-description\` — Multi-engine Description Search + QA Fusion + optional Gemini reranking`,
+      `- \`POST /api/trace\` — Fast-First, Deep-on-Demand Hybrid Reverse Video/Image SSE trace pipeline`,
+      `- \`POST /api/reverse-image-search\` & \`POST /api/ephemeral-image\` — Reverse image lookup & auto-expiring visual index host`,
+      `- \`GET /api/preview-resolve\` — SSRF-guarded stream/embed resolver for video preview playback`,
+      `- \`GET /api/reader\` — Mozilla Readability + DOMPurify clean article reader extractor`,
+      `- \`GET /api/cache/status\`, \`GET /api/cache/export\`, \`POST /api/cache/import\`, \`DELETE /api/cache/legacy\` — Build-versioned 500-entry LRU cache manager`,
+      `- \`GET /api/config/status\`, \`GET & POST /api/config/searxng\`, \`POST /api/searxng/test\` — Runtime search provider & SearXNG diagnostics`,
+      `- \`GET /api/codebase/telemetry\` & \`GET /api/codebase/dossier\` — Live on-disk source introspection & Executive Technical Dossier generator`,
+      `- \`GET /api/audio/*\` — 258-song audio streaming, retry-version, and multi-factor LRC lyrics routes`,
+      ``,
+      `### Electron Desktop Capabilities (\`electron/main.cjs\` + \`electron/preload.cjs\`)`,
+      `- Embedded Express backend bound to \`http://127.0.0.1:34567\` in packaged desktop builds`,
+      `- \`window.frametraceDesktop.isElectron\` & \`capabilities.webview\` (\`webviewTag: true\` for in-app Live Website \`<webview>\` playback)`,
+      `- \`trashFiles\` IPC (\`frametrace:trash-files\`) — Moves local files to OS Recycle Bin / Trash via \`shell.trashItem\``,
+      `- \`checkPathsExist\` IPC (\`frametrace:check-paths-exist\`) & \`showItemInFolder\` IPC (\`frametrace:show-item-in-folder\`)`,
+      ``,
+      `---`,
+      ``,
+      `## 3. Search Architecture, Active Providers & Environment Configuration Flags`,
+      ``,
+      `### FrameTrace Search & QA Fusion Pipeline (\`server/search/*\`)`,
+      `- **Web (\`tab: 'all'\`)**: Parallel fan-out across SearXNG (\`categories=general\`), Direct DuckDuckGo HTML scraper, and Direct Reddit JSON search.`,
+      `- **Images (\`tab: 'images'\`)**: Direct DuckDuckGo \`i.js\` image search (\`vqd\` token flow) + parallel SearXNG \`categories=images\` enrichment + query-angle rotation.`,
+      `- **Videos (\`tab: 'videos'\`)**: Parallel fan-out across SearXNG (\`categories=videos\`), Direct DuckDuckGo \`v.js\` videos (with \`nextCursor\` / \`&s=\` pagination), YouTube Data API v3 (with 5-min \`nextPageToken\` pagination cache), and Reddit video posts.`,
+      `- **4-Stage QA Fusion (\`qaEngine.ts\`)**:`,
+      `  1. Permanent Non-Bypassable Minor/CSAM Safety Guard (\`isBlockedByPermanentMinorSafetyGuard\`) + Threat/Malware Shield + AI-Generator Ad-Bait Filter + Global Safe Mode NSFW Shield.`,
+      `  2. Canonical URL & normalized title-slug cross-engine deduplication (\`consensusCount\`, \`qaVerified\`).`,
+      `  3. Quality, playability & intent scoring (\`qaScore\` 1–99, HD thumbnail bonus, native video embed bonus, post-consensus Vimeo/Dailymotion demotion).`,
+      `  4. Domain diversity soft cap & adaptive Vimeo/Dailymotion cap (max 2 when \`nonVimeoDmCount >= 4\`; up to 12 when \`nonVimeoDmCount < 4\` to prevent 2-card page starvation).`,
+      ``,
+      `### Environment & Provider Configuration Flags (Key-Safe Booleans Only)`,
+      `- \`SEARXNG_URL\` (Server Env): \`configured: ${envFlags.SEARXNG_URL}\``,
+      `- \`ACTIVE_SEARXNG_INSTANCE\` (Resolved Runtime): \`configured: ${envFlags.ACTIVE_SEARXNG_INSTANCE}\``,
+      `- \`YOUTUBE_API_KEY\` (YouTube Data API v3): \`configured: ${envFlags.YOUTUBE_API_KEY}\``,
+      `- \`GEMINI_API_KEY\` (Gemini Multimodal / Rerank): \`configured: ${envFlags.GEMINI_API_KEY}\``,
+      `- \`SERPER_API_KEY\` (Serper.dev): \`configured: ${envFlags.SERPER_API_KEY}\``,
+      `- \`SERPAPI_KEY\` (SerpApi): \`configured: ${envFlags.SERPAPI_KEY}\``,
+      `- \`IMGBB_API_KEY\` (Ephemeral Image Host): \`configured: ${envFlags.IMGBB_API_KEY}\``,
+      `- \`descriptionProvider\` (Active Routing Mode): \`${searxngPrefs.descriptionProvider}\``,
+      `- \`enableYandex\` (Secondary Visual Index): \`${Boolean(serpPrefs.enableYandex)}\``,
+      ``,
+      `---`,
+      ``,
+      `## 4. Cache Telemetry & Global Safe Mode Defaults`,
+      ``,
+      `- **Build Version**: \`v${cacheStatus.currentBuildVersion}\``,
+      `- **LRU Capacity**: \`${cacheStatus.totalEntries} / ${cacheStatus.maxEntries}\` entries (\`${((cacheStatus.memoryUsageBytesEstimate || 0) / 1024).toFixed(1)} KB\` estimated memory)`,
+      `- **Entry Provenance**: \`${cacheStatus.activeEntriesCount}\` active entries, \`${cacheStatus.legacyEntriesCount}\` legacy-build entries`,
+      `- **Global Safe Mode**: Default \`ON\` (\`localStorage['frametrace_global_safe_mode_v1']\`), cross-component sync via \`frametrace-safe-mode-changed\`, password guard required to turn OFF.`,
+      `- **Permanent Minor/CSAM Safety Guard**: Non-bypassable and always active across all tabs regardless of Global Safe Mode.`,
+      ``,
+    ].join('\n');
+
+    const lineCount = markdown.split(/\r?\n/).length;
+    const charCount = markdown.length;
+
+    res.json({
+      ok: true,
+      generatedAt,
+      filename,
+      lineCount,
+      charCount,
+      markdown,
+    });
+  } catch (err: unknown) {
+    const message =
+      err instanceof Error ? err.message : 'Failed to generate Executive Technical Dossier';
+    res.status(500).json({ ok: false, error: message });
+  }
+});
+
+/**
  * GET /api/preview-resolve
  * On-demand server stream/embed resolver for unknown video pages.
  * Accepts ?url=... (validates http/https, blocks private/localhost IPs for SSRF,

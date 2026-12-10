@@ -9,9 +9,12 @@
 import {
   extractCleanUrlHostname,
   extractRegistrableDomain,
+  isUntrustedMediaOrMalwareResult,
   unwrapSearchRedirectUrl,
   upgradeMediaThumbnailResolution,
 } from './searchUtils';
+
+const PROVIDER_TIMEOUT_MS = 5000;
 
 export interface FreeProviderSearchItem {
   title: string;
@@ -336,12 +339,290 @@ export async function fetchDirectRedditSearch(
   }
 }
 
-// 10-minute in-memory cache Map (query::safeSearchOff) so repeat searches or tab switches spend 0 YouTube quota
+/**
+ * 2b. Direct DuckDuckGo Videos Search (`v.js` JSON endpoint, 0 keys, 0 credits)
+ * Extracts `vqd` token using the same flow as fetchDuckDuckGoImages, then queries
+ * https://duckduckgo.com/v.js?l=us-en&o=json&q=...&vqd=...&f=,,,,,&p=${safeSearchOff ? '-1' : '1'}
+ * plus &s=... / nextCursor when pageno > 1 so Pages 2-4 return new results instead of repeating Page 1.
+ */
+export async function fetchDuckDuckGoVideos(
+  query: string,
+  safeSearchOff: boolean,
+  options?: {
+    pageno?: number;
+    nextCursor?: string;
+    fetchImpl?: typeof fetch;
+    timeoutMs?: number;
+  }
+): Promise<{ items: FreeProviderSearchItem[]; nextCursor?: string }> {
+  const cleanQuery = String(query || '').trim();
+  if (!cleanQuery) return { items: [] };
+
+  const fetchImpl = options?.fetchImpl ?? fetch;
+  const timeoutMs =
+    typeof options?.timeoutMs === 'number' && options.timeoutMs > 0
+      ? options.timeoutMs
+      : PROVIDER_TIMEOUT_MS;
+  const pageno =
+    typeof options?.pageno === 'number' && options.pageno >= 1
+      ? Math.floor(options.pageno)
+      : 1;
+  const rawNextCursor =
+    typeof options?.nextCursor === 'string' && options.nextCursor.trim()
+      ? options.nextCursor.trim()
+      : undefined;
+
+  try {
+    let vqd = '';
+    // If nextCursor already embeds a vqd parameter, extract it first as a fast path
+    if (rawNextCursor) {
+      const cursorVqdMatch = rawNextCursor.match(/(?:^|[?&])vqd=([0-9-]+)/i);
+      if (cursorVqdMatch?.[1]) {
+        vqd = cursorVqdMatch[1];
+      }
+    }
+
+    if (!vqd) {
+      const tokenEndpoint = `https://duckduckgo.com/?q=${encodeURIComponent(cleanQuery)}&iax=videos&ia=videos`;
+      const tokenResp = await fetchImpl(tokenEndpoint, {
+        method: 'GET',
+        headers: {
+          'User-Agent': BROWSER_USER_AGENT,
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+
+      if (tokenResp.ok) {
+        const html = await tokenResp.text();
+        const vqdMatch =
+          html.match(/vqd=['"]([0-9-]+)['"]/i) ||
+          html.match(/vqd=([0-9-]+)\b/i) ||
+          html.match(/"vqd"\s*:\s*"([0-9-]+)"/i);
+        if (vqdMatch?.[1]) {
+          vqd = vqdMatch[1];
+        }
+      }
+    }
+
+    if (!vqd) {
+      const fallbackResp = await fetchImpl(
+        `https://html.duckduckgo.com/html/?q=${encodeURIComponent(cleanQuery)}`,
+        {
+          method: 'GET',
+          headers: {
+            'User-Agent': BROWSER_USER_AGENT,
+            Accept: 'text/html',
+          },
+          signal: AbortSignal.timeout(timeoutMs),
+        }
+      );
+      if (fallbackResp.ok) {
+        const html2 = await fallbackResp.text();
+        const m2 =
+          html2.match(/name="vqd"\s+value="([0-9-]+)"/i) ||
+          html2.match(/vqd=['"]?([0-9-]+)['"]?/i);
+        if (m2?.[1]) {
+          vqd = m2[1];
+        }
+      }
+    }
+
+    if (!vqd) return { items: [] };
+
+    const pParam = safeSearchOff ? '-1' : '1';
+    let offsetParam = '';
+    if (pageno > 1) {
+      if (rawNextCursor) {
+        const sMatch = rawNextCursor.match(/(?:^|[?&])s=([^&]+)/i);
+        if (sMatch?.[1]) {
+          offsetParam = `&s=${encodeURIComponent(decodeURIComponent(sMatch[1]))}`;
+        } else if (/^\d+$/.test(rawNextCursor)) {
+          offsetParam = `&s=${rawNextCursor}`;
+        } else {
+          offsetParam = `&s=${(pageno - 1) * 30}`;
+        }
+      } else {
+        offsetParam = `&s=${(pageno - 1) * 30}`;
+      }
+    }
+
+    const vjsEndpoint =
+      `https://duckduckgo.com/v.js` +
+      `?l=us-en&o=json&q=${encodeURIComponent(cleanQuery)}` +
+      `&vqd=${encodeURIComponent(vqd)}&f=,,,,,&p=${pParam}${offsetParam}`;
+
+    const videoResp = await fetchImpl(vjsEndpoint, {
+      method: 'GET',
+      headers: {
+        'User-Agent': BROWSER_USER_AGENT,
+        Accept: 'application/json, text/javascript, */*; q=0.01',
+        'Accept-Language': 'en-US,en;q=0.9',
+        Referer: 'https://duckduckgo.com/',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    if (!videoResp.ok) return { items: [] };
+    const rawText = await videoResp.text();
+    let payload: {
+      next?: string;
+      results?: Array<{
+        content?: string;
+        url?: string;
+        embed_url?: string;
+        title?: string;
+        description?: string;
+        duration?: string;
+        published?: string;
+        uploader?: string;
+        publisher?: string;
+        image?: string;
+        thumbnail?: string;
+        images?: {
+          large?: string;
+          medium?: string;
+          small?: string;
+          motion?: string;
+        };
+      }>;
+    };
+    try {
+      payload = JSON.parse(rawText);
+    } catch {
+      return { items: [] };
+    }
+
+    const rawResults = Array.isArray(payload?.results) ? payload.results : [];
+    const items: FreeProviderSearchItem[] = [];
+    const seenUrls = new Set<string>();
+
+    for (const r of rawResults) {
+      const rawUrl = String(r.content || r.url || r.embed_url || '').trim();
+      const pageUrl = unwrapSearchRedirectUrl(rawUrl) || rawUrl;
+      if (!pageUrl || !/^https?:\/\//i.test(pageUrl)) continue;
+
+      const dedupKey = pageUrl.toLowerCase();
+      if (seenUrls.has(dedupKey)) continue;
+
+      const rawThumb =
+        r.images?.large ||
+        r.images?.medium ||
+        r.images?.small ||
+        r.images?.motion ||
+        r.image ||
+        r.thumbnail;
+      const cleanRawThumb =
+        typeof rawThumb === 'string' && rawThumb.trim() ? rawThumb.trim() : undefined;
+      const upgradedThumb =
+        upgradeMediaThumbnailResolution(cleanRawThumb, {
+          preferPinterest736: true,
+        }) ||
+        cleanRawThumb ||
+        deriveYouTubeThumbFromUrl(pageUrl);
+
+      if (isUntrustedMediaOrMalwareResult(pageUrl, cleanRawThumb, upgradedThumb)) {
+        continue;
+      }
+
+      const displayDomain =
+        extractRegistrableDomain(pageUrl) ||
+        extractCleanUrlHostname(pageUrl).replace(/^(?:www\d*|m|mobile)\./i, '');
+      if (!displayDomain || displayDomain.toLowerCase() === 'web') {
+        continue;
+      }
+
+      seenUrls.add(dedupKey);
+
+      const title = stripHtmlTags(String(r.title || '')).trim() || displayDomain;
+      const description = stripHtmlTags(String(r.description || '')).trim();
+      const uploader = stripHtmlTags(String(r.uploader || r.publisher || '')).trim() || undefined;
+      const duration =
+        typeof r.duration === 'string' && r.duration.trim() ? r.duration.trim() : undefined;
+      const publishedDate =
+        typeof r.published === 'string' && r.published.trim()
+          ? r.published.trim().split('T')[0]
+          : undefined;
+      const snippet =
+        [uploader, description].filter(Boolean).join(' — ') ||
+        description ||
+        `Video on ${displayDomain}`;
+
+      items.push({
+        title,
+        url: pageUrl,
+        snippet,
+        thumbnail: upgradedThumb,
+        duration,
+        publishedDate,
+        channelOrAuthor: uploader,
+        isVideo: true,
+        engine: 'duckduckgo_videos',
+        engines: ['duckduckgo_videos'],
+        enginesMatched: ['duckduckgo_videos'],
+        displayDomain,
+      });
+    }
+
+    const nextCursor =
+      typeof payload?.next === 'string' && payload.next.trim()
+        ? payload.next.trim()
+        : undefined;
+
+    return { items, nextCursor };
+  } catch {
+    return { items: [] };
+  }
+}
+
+// 10-minute in-memory cache Map (query::safeSearchOff::pageno) so repeat searches or tab switches spend 0 YouTube quota
 const YOUTUBE_CACHE_TTL_MS = 10 * 60 * 1000;
 const youtubeSearchCache = new Map<
   string,
   { expiresAt: number; items: FreeProviderSearchItem[] }
 >();
+
+// 5-minute, max-200-entry in-memory nextPageToken cache keyed by `${cleanQuery.toLowerCase()}|${safeSearchOff}|${pageno}`
+const YOUTUBE_PAGE_TOKEN_TTL_MS = 5 * 60 * 1000;
+const YOUTUBE_PAGE_TOKEN_MAX_ENTRIES = 200;
+const youtubePageTokenCache = new Map<
+  string,
+  { expiresAt: number; pageToken: string }
+>();
+
+function setYouTubePageTokenCacheEntry(key: string, pageToken: string, now: number): void {
+  if (!pageToken) return;
+  if (youtubePageTokenCache.has(key)) {
+    youtubePageTokenCache.delete(key);
+  }
+  // Evict expired entries first, then oldest if at max capacity
+  for (const [k, v] of youtubePageTokenCache.entries()) {
+    if (v.expiresAt <= now) {
+      youtubePageTokenCache.delete(k);
+    }
+  }
+  while (youtubePageTokenCache.size >= YOUTUBE_PAGE_TOKEN_MAX_ENTRIES) {
+    const oldestKey = youtubePageTokenCache.keys().next().value;
+    if (!oldestKey) break;
+    youtubePageTokenCache.delete(oldestKey);
+  }
+  youtubePageTokenCache.set(key, {
+    expiresAt: now + YOUTUBE_PAGE_TOKEN_TTL_MS,
+    pageToken,
+  });
+}
+
+function getYouTubePageTokenCacheEntry(key: string, now: number): string | undefined {
+  const entry = youtubePageTokenCache.get(key);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= now) {
+    youtubePageTokenCache.delete(key);
+    return undefined;
+  }
+  return entry.pageToken;
+}
 
 /**
  * Formats an ISO 8601 YouTube duration (e.g. "PT1H4M9S", "PT3M42S", "PT45S") into MM:SS or HH:MM:SS.
@@ -371,20 +652,50 @@ function formatCompactViewCount(rawCount?: string | number): string | undefined 
   return `${num} views`;
 }
 
+export interface YouTubeSearchOptions {
+  pageno?: number;
+  apiKey?: string;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}
+
 /**
  * 3. YouTube Data API v3 Video Search (10k free units/day)
  * Reads apiKey || process.env.YOUTUBE_API_KEY. If missing, immediately returns [].
- * Includes a 10-minute in-memory cache Map (query::safeSearchOff).
- * Calls /youtube/v3/search then batch-fetches /youtube/v3/videos for exact duration and view count.
+ * Includes a 10-minute in-memory result cache Map and a 5-minute (max 200 entries)
+ * nextPageToken cache keyed by `${cleanQuery.toLowerCase()}|${safeSearchOff}|${pageno}`
+ * so pageno = 2, 3, 4 pass `&pageToken=...` instead of repeating Page 1 results.
  */
 export async function fetchYouTubeDataApiVideos(
   query: string,
   safeSearchOff: boolean,
-  apiKey?: string,
-  fetchImpl: typeof fetch = fetch
+  apiKeyOrOptions?: string | YouTubeSearchOptions,
+  legacyFetchImpl: typeof fetch = fetch
 ): Promise<FreeProviderSearchItem[]> {
+  const optsObj: YouTubeSearchOptions =
+    typeof apiKeyOrOptions === 'string'
+      ? { apiKey: apiKeyOrOptions, fetchImpl: legacyFetchImpl }
+      : apiKeyOrOptions && typeof apiKeyOrOptions === 'object'
+        ? {
+            ...apiKeyOrOptions,
+            fetchImpl: apiKeyOrOptions.fetchImpl ?? legacyFetchImpl,
+          }
+        : { fetchImpl: legacyFetchImpl };
+
+  const fetchImpl = optsObj.fetchImpl ?? fetch;
+  const timeoutMs =
+    typeof optsObj.timeoutMs === 'number' && optsObj.timeoutMs > 0
+      ? optsObj.timeoutMs
+      : PROVIDER_TIMEOUT_MS;
+  const pageno =
+    typeof optsObj.pageno === 'number' && optsObj.pageno >= 1
+      ? Math.floor(optsObj.pageno)
+      : 1;
+
   const resolvedKey = String(
-    apiKey || (typeof process !== 'undefined' ? process.env.YOUTUBE_API_KEY : '') || ''
+    optsObj.apiKey ||
+      (typeof process !== 'undefined' ? process.env.YOUTUBE_API_KEY : '') ||
+      ''
   ).trim();
   if (!resolvedKey || resolvedKey === 'MY_YOUTUBE_API_KEY') {
     return [];
@@ -393,11 +704,19 @@ export async function fetchYouTubeDataApiVideos(
   const cleanQuery = String(query || '').trim();
   if (!cleanQuery) return [];
 
-  const cacheKey = `${cleanQuery.toLowerCase()}::${Boolean(safeSearchOff)}`;
+  const cacheKey = `${cleanQuery.toLowerCase()}::${Boolean(safeSearchOff)}::${pageno}`;
   const now = Date.now();
   const cached = youtubeSearchCache.get(cacheKey);
   if (cached && cached.expiresAt > now) {
     return cached.items.map((item) => ({ ...item }));
+  }
+
+  const tokenLookupKey = `${cleanQuery.toLowerCase()}|${Boolean(safeSearchOff)}|${pageno}`;
+  const pageTokenForThisPage =
+    pageno > 1 ? getYouTubePageTokenCacheEntry(tokenLookupKey, now) : undefined;
+  // If pageno > 1 and no nextPageToken was cached for this page, return [] instead of repeating Page 1 results
+  if (pageno > 1 && !pageTokenForThisPage) {
+    return [];
   }
 
   const safeSearchParam = safeSearchOff ? 'none' : 'moderate';
@@ -408,17 +727,19 @@ export async function fetchYouTubeDataApiVideos(
     `&maxResults=15` +
     `&safeSearch=${safeSearchParam}` +
     `&q=${encodeURIComponent(cleanQuery)}` +
+    (pageTokenForThisPage ? `&pageToken=${encodeURIComponent(pageTokenForThisPage)}` : '') +
     `&key=${encodeURIComponent(resolvedKey)}`;
 
   try {
     const searchResp = await fetchImpl(searchUrl, {
       method: 'GET',
       headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
 
     if (!searchResp.ok) return [];
     const searchJson = (await searchResp.json()) as {
+      nextPageToken?: string;
       items?: Array<{
         id?: { videoId?: string };
         snippet?: {
@@ -435,6 +756,11 @@ export async function fetchYouTubeDataApiVideos(
         };
       }>;
     };
+
+    if (typeof searchJson?.nextPageToken === 'string' && searchJson.nextPageToken.trim()) {
+      const nextTokenKey = `${cleanQuery.toLowerCase()}|${Boolean(safeSearchOff)}|${pageno + 1}`;
+      setYouTubePageTokenCacheEntry(nextTokenKey, searchJson.nextPageToken.trim(), now);
+    }
 
     const rawItems = Array.isArray(searchJson?.items) ? searchJson.items : [];
     const videoIds: string[] = [];
@@ -465,7 +791,7 @@ export async function fetchYouTubeDataApiVideos(
       const detailsResp = await fetchImpl(detailsUrl, {
         method: 'GET',
         headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
 
       if (detailsResp.ok) {

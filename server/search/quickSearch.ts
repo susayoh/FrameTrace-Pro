@@ -49,6 +49,7 @@ import {
 import {
   fetchDirectDuckDuckGoWeb,
   fetchDirectRedditSearch,
+  fetchDuckDuckGoVideos,
   fetchYouTubeDataApiVideos,
   FreeProviderSearchItem,
 } from './freeProviders';
@@ -824,24 +825,45 @@ async function querySearxngCategory(opts: {
     (item) => !isBlockedByPermanentMinorSafetyGuard(item, matchQuery)
   );
   if (tab === 'videos') {
-    const shouldDropVimeo =
-      safeSearch === 0 ||
-      safeSearchOff ||
-      String(searchCategory || '').toLowerCase() === 'anime';
-    filtered = filtered.filter((item) => {
+    const preFilterCandidates = filtered.filter((item) => {
       if (!item.displayDomain || item.displayDomain.toLowerCase() === 'web') return false;
       if (isAiGeneratorAdBaitOrInfographicSpam(item)) return false;
       if (isWikimediaAudioOrTextNoise(item)) return false;
       if (isWikimediaDomainOrVideoNoise(item, item.url, item.displayDomain)) return false;
+      return true;
+    });
+    const nonVimeoDmCount = preFilterCandidates.filter(
+      (item) => !isVimeoOrDailymotionResult(item.url, item.displayDomain)
+    ).length;
+    const shouldDropVimeo =
+      nonVimeoDmCount >= 4 &&
+      (safeSearch === 0 ||
+        safeSearchOff ||
+        String(searchCategory || '').toLowerCase() === 'anime');
+
+    filtered = preFilterCandidates.filter((item) => {
       if (shouldDropVimeo && isVimeoResult(item.url, item.displayDomain)) return false;
       const isVimeoOrDm = isVimeoOrDailymotionResult(item.url, item.displayDomain);
-      const titleMatch = calculateKeywordMatch(matchQuery, item.title);
-      if (titleMatch < (isVimeoOrDm ? 0.65 : 0.35)) {
+      const textMatch = calculateKeywordMatch(
+        matchQuery,
+        `${item.title} ${item.snippet || ''}`
+      );
+      const minThreshold = isVimeoOrDm && nonVimeoDmCount >= 4 ? 0.65 : 0.25;
+      if (
+        textMatch < minThreshold &&
+        (preFilterCandidates.length > 12 || (isVimeoOrDm && nonVimeoDmCount >= 4))
+      ) {
         return false;
       }
       if (
         safeSearch === 0 &&
-        isUnfilteredVideoFalsePositive(item, matchQuery, item.url, item.displayDomain)
+        isUnfilteredVideoFalsePositive(
+          item,
+          matchQuery,
+          item.url,
+          item.displayDomain,
+          nonVimeoDmCount
+        )
       ) {
         return false;
       }
@@ -1123,6 +1145,7 @@ export async function runQuickSearch(
 
     let combinedResults: QuickSearchResultItem[] = [];
     let unresponsiveEngines: string[] = [];
+    let videoNextCursor: string | undefined;
     const isUnfiltered = effectiveSafeSearchOff && effectiveCategory === 'unfiltered';
 
     if (tab === 'all') {
@@ -1149,26 +1172,48 @@ export async function runQuickSearch(
         combinedResults.push(...redditSettled.value.map(mapFreeItemToQuickResult));
       }
     } else if (tab === 'videos') {
-      const [searxSettled, ytSettled] = await Promise.allSettled([
-        querySearxngCategory({
-          query,
-          tab: 'videos',
-          pageno,
-          safeSearchOff: effectiveSafeSearchOff,
-          searxngUrl: opts.searxngUrl,
-          searchCategory: effectiveCategory,
-        }),
-        isUnfiltered
-          ? Promise.resolve([] as FreeProviderSearchItem[])
-          : fetchYouTubeDataApiVideos(query, effectiveSafeSearchOff),
-      ]);
+      const [searxSettled, ddgVideosSettled, ytSettled, redditSettled] =
+        await Promise.allSettled([
+          querySearxngCategory({
+            query,
+            tab: 'videos',
+            pageno,
+            safeSearchOff: effectiveSafeSearchOff,
+            searxngUrl: opts.searxngUrl,
+            searchCategory: effectiveCategory,
+          }),
+          fetchDuckDuckGoVideos(query, effectiveSafeSearchOff, {
+            pageno,
+            nextCursor: opts.nextCursor,
+          }),
+          isUnfiltered
+            ? Promise.resolve([] as FreeProviderSearchItem[])
+            : fetchYouTubeDataApiVideos(query, effectiveSafeSearchOff, { pageno }),
+          pageno === 1
+            ? fetchDirectRedditSearch(query, effectiveSafeSearchOff)
+            : Promise.resolve([] as FreeProviderSearchItem[]),
+        ]);
 
       if (searxSettled.status === 'fulfilled') {
         combinedResults.push(...searxSettled.value.results);
         unresponsiveEngines = searxSettled.value.unresponsiveEngines;
       }
+      if (ddgVideosSettled.status === 'fulfilled') {
+        if (ddgVideosSettled.value.items.length > 0) {
+          combinedResults.push(...ddgVideosSettled.value.items.map(mapFreeItemToQuickResult));
+        }
+        if (ddgVideosSettled.value.nextCursor) {
+          videoNextCursor = ddgVideosSettled.value.nextCursor;
+        }
+      }
       if (ytSettled.status === 'fulfilled' && ytSettled.value.length > 0) {
         combinedResults.push(...ytSettled.value.map(mapFreeItemToQuickResult));
+      }
+      if (redditSettled.status === 'fulfilled' && redditSettled.value.length > 0) {
+        const videoRedditItems = redditSettled.value.filter((item) => item.isVideo);
+        if (videoRedditItems.length > 0) {
+          combinedResults.push(...videoRedditItems.map(mapFreeItemToQuickResult));
+        }
       }
     } else {
       try {
@@ -1220,19 +1265,20 @@ export async function runQuickSearch(
     let finalResults = qaOutcome.items;
 
     if (tab === 'videos' && finalResults.length > 0) {
-      // Strictly cap vimeo.com + dailymotion.com to at most 2 results total per page,
-      // automatically drop vimeo.com when safeSearchOff === true OR category === 'anime',
-      // drop generic displayDomain = 'web', and block AI-generator ad bait / infographic spam
-      const shouldDropVimeo =
-        effectiveSafeSearchOff ||
-        requestedCategory === 'anime' ||
-        effectiveCategory === 'anime' ||
-        intent.resolvedCategory === 'anime' ||
-        String(opts.category || '').toLowerCase() === 'anime';
-      const queryAsksForVimeoOrDm = /\b(?:vimeo|dailymotion|dai\.ly)\b/i.test(query);
+      // Only apply the 2-card Vimeo/Dailymotion cap and shouldDropVimeo when nonVimeoDmCount >= 4;
+      // when nonVimeoDmCount < 4, allow up to 12 Vimeo/Dailymotion results so pages are not starved to 2 cards.
       const nonVimeoDmCount = finalResults.filter(
         (r) => !isVimeoOrDailymotionResult(r.url, r.displayDomain)
       ).length;
+      const shouldDropVimeo =
+        nonVimeoDmCount >= 4 &&
+        (effectiveSafeSearchOff ||
+          requestedCategory === 'anime' ||
+          effectiveCategory === 'anime' ||
+          intent.resolvedCategory === 'anime' ||
+          String(opts.category || '').toLowerCase() === 'anime');
+      const queryAsksForVimeoOrDm = /\b(?:vimeo|dailymotion|dai\.ly)\b/i.test(query);
+      const maxVimeoDmPerPage = nonVimeoDmCount >= 4 ? 2 : 12;
       let vimeoDmPageCount = 0;
 
       const cappedVideoResults = finalResults.filter((item) => {
@@ -1255,13 +1301,18 @@ export async function runQuickSearch(
         if (!isVimeoOrDm || queryAsksForVimeoOrDm) {
           return true;
         }
-        if (nonVimeoDmCount >= 2) {
-          const titleOverlap = calculateKeywordMatch(query, item.title);
-          if (titleOverlap < 0.75) {
-            return false;
-          }
+        const textOverlap = calculateKeywordMatch(
+          query,
+          `${item.title} ${item.snippet || ''}`
+        );
+        const minOverlap = nonVimeoDmCount >= 4 ? 0.65 : 0.25;
+        if (
+          textOverlap < minOverlap &&
+          (combinedResults.length > 12 || nonVimeoDmCount >= 4)
+        ) {
+          return false;
         }
-        if (vimeoDmPageCount >= 2) {
+        if (vimeoDmPageCount >= maxVimeoDmPerPage) {
           return false;
         }
         vimeoDmPageCount++;
@@ -1290,6 +1341,7 @@ export async function runQuickSearch(
       tab,
       pageno,
       unresponsiveEngines,
+      ...(videoNextCursor ? { nextCursor: videoNextCursor } : {}),
       qaTelemetry: qaOutcome.qaTelemetry,
     };
   } catch (err: unknown) {

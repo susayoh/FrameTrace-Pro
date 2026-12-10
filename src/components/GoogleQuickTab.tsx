@@ -1272,7 +1272,7 @@ function VideoResultCard({
             }`}
             onLoad={(e) => {
               const el = e.currentTarget;
-              if (el.naturalWidth > 0 && el.naturalWidth < 180) {
+              if (el.naturalWidth > 0 && el.naturalWidth < 60) {
                 setThumbFailed(true);
                 onThumbInvalid?.(result.url);
               }
@@ -1604,7 +1604,7 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
       setEndOfResultsReached(false);
       setFailedVideoThumbUrls(new Set());
       try {
-        const queryKey = `${trimmed.toLowerCase()}::${tab}::${effectiveCategory}`;
+        const queryKey = `${trimmed.toLowerCase()}::${tab}::${effectiveCategory}::${effectiveSafeSearch}`;
         if (page === 1 || seenQueryKeyRef.current !== queryKey) {
           seenMediaKeysRef.current = new Map();
           seenQueryKeyRef.current = queryKey;
@@ -1625,6 +1625,7 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
             pageno: page,
             safeSearchOff: effectiveSafeSearch,
             searxngUrl: resolvedSearxng,
+            nextCursor: page > 1 ? nextCursorRef.current : undefined,
             category: effectiveCategory,
             customBlockedDomains,
           }),
@@ -1670,7 +1671,7 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
 
         if (effectivePage > 1 && finalResults.length === 0) {
           setEndOfResultsReached(true);
-          setPageno(effectivePage);
+          setPageno(Math.max(1, effectivePage - 1));
           setHasSearched(true);
         } else {
           setResults(finalResults);
@@ -1840,6 +1841,7 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
 
   const handleCategoryChange = (nextCategory: QuickCategory) => {
     setCategory(nextCategory);
+    nextCursorRef.current = undefined;
     if (hasSearched && currentQuery) {
       setPageno(1);
       doSearch(currentQuery, activeTab, 1, {
@@ -1851,12 +1853,14 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!inputValue.trim()) return;
+    nextCursorRef.current = undefined;
     setPageno(1);
     doSearch(inputValue, activeTab, 1);
   };
 
   const handleTabChange = (tab: QuickTab) => {
     setActiveTab(tab);
+    nextCursorRef.current = undefined;
     if (hasSearched && currentQuery) {
       setPageno(1);
       doSearch(currentQuery, tab, 1);
@@ -1864,16 +1868,15 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
   };
 
   const handlePrevPage = () => {
-    if (pageno <= 1) return;
+    if (pageno <= 1 || loading) return;
     const next = pageno - 1;
-    setPageno((p) => Math.max(1, p - 1));
     doSearch(currentQuery, activeTab, next);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleNextPage = () => {
+    if (loading || endOfResultsReached) return;
     const next = pageno + 1;
-    setPageno((p) => p + 1);
     doSearch(currentQuery, activeTab, next);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
