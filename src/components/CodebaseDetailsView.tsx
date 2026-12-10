@@ -969,7 +969,7 @@ export const CodebaseDetailsView: React.FC<CodebaseDetailsViewProps> = ({ isOpen
     >
       <div className="w-full max-w-7xl bg-[#0B0C0E] border border-[#232630] rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[94vh]">
         {/* 1. Hero Header */}
-        <div className="px-5 py-4 bg-gradient-to-r from-[#12141B] via-[#151821] to-[#12141B] border-b border-[#232630] flex flex-col lg:flex-row lg:items-center justify-between gap-4 shrink-0">
+        <div className="px-3.5 sm:px-5 py-3 sm:py-4 bg-gradient-to-r from-[#12141B] via-[#151821] to-[#12141B] border-b border-[#232630] flex flex-col lg:flex-row lg:items-center justify-between gap-3 sm:gap-4 shrink-0">
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-3">
               <div className="w-8 h-8 rounded-lg bg-[#D4A853]/15 border border-[#D4A853]/40 flex items-center justify-center text-[#D4A853]">
@@ -1056,7 +1056,7 @@ export const CodebaseDetailsView: React.FC<CodebaseDetailsViewProps> = ({ isOpen
         </div>
 
         {/* Scrollable Body */}
-        <div className="p-5 overflow-y-auto space-y-6 flex-1">
+        <div className="p-3.5 sm:p-5 overflow-y-auto space-y-4 sm:space-y-6 flex-1">
           {/* Collapsible 7-Section Executive Markdown Dossier Terminal Drawer */}
           {showDossierPreview && (
             <div

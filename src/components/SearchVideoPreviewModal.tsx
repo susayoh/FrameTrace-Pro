@@ -24,6 +24,7 @@ export interface VideoPreviewTarget {
   embedUrl?: string;
   streamUrl?: string;
   platformLabel?: string;
+  providerLabel?: string;
 }
 
 const DIRECT_VIDEO_EXTENSIONS = ['.mp4', '.webm', '.mov', '.m4v'];
@@ -125,7 +126,12 @@ export function resolveVideoPreviewTarget(url: string): VideoPreviewTarget {
     if (host === 'tiktok.com' || host.endsWith('.tiktok.com')) {
       const m = path.match(/\/video\/(\d+)/i);
       if (m?.[1]) {
-        return { kind: 'iframe', embedUrl: `https://www.tiktok.com/embed/v2/${m[1]}`, platformLabel: 'TikTok' };
+        return {
+          kind: 'iframe',
+          embedUrl: `https://www.tiktok.com/embed/v2/${m[1]}`,
+          platformLabel: 'TikTok',
+          providerLabel: 'TikTok Embed Player',
+        };
       }
     }
 
@@ -284,6 +290,10 @@ export const SearchVideoPreviewModal: React.FC<SearchVideoPreviewModalProps> = (
 
   const displayDomain = item.domain || extractDomain(item.url);
   const videoSrc = effectiveTarget.streamUrl || effectiveTarget.embedUrl;
+  const isTikTokEmbed =
+    effectiveTarget.providerLabel === 'TikTok Embed Player' ||
+    effectiveTarget.platformLabel === 'TikTok' ||
+    Boolean(effectiveTarget.embedUrl && effectiveTarget.embedUrl.includes('tiktok.com/embed'));
 
   return (
     <div
@@ -336,18 +346,38 @@ export const SearchVideoPreviewModal: React.FC<SearchVideoPreviewModalProps> = (
           </div>
         </div>
 
-        {/* 16:9 Player / Fallback Area */}
-        <div className="relative w-full aspect-video max-h-[68vh] bg-black overflow-hidden shrink-0">
+        {/* Player / Fallback Area */}
+        <div
+          className={`relative w-full ${
+            isTikTokEmbed
+              ? 'flex items-center justify-center py-2 max-h-[72vh]'
+              : 'aspect-video max-h-[68vh]'
+          } bg-black overflow-hidden shrink-0`}
+        >
           {!showBlockedFallback && effectiveTarget.kind === 'iframe' && effectiveTarget.embedUrl ? (
-            <iframe
-              key={effectiveTarget.embedUrl}
-              src={effectiveTarget.embedUrl}
-              title={item.title}
-              className="absolute inset-0 w-full h-full border-0"
-              referrerPolicy="strict-origin-when-cross-origin"
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
-              allowFullScreen
-            />
+            isTikTokEmbed ? (
+              <div className="w-full max-w-[360px] mx-auto aspect-[9/16] max-h-[68vh] bg-black rounded-lg overflow-hidden">
+                <iframe
+                  key={effectiveTarget.embedUrl}
+                  src={effectiveTarget.embedUrl}
+                  title={item.title}
+                  className="w-full h-full border-0 bg-black"
+                  referrerPolicy="strict-origin-when-cross-origin"
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+                  allowFullScreen
+                />
+              </div>
+            ) : (
+              <iframe
+                key={effectiveTarget.embedUrl}
+                src={effectiveTarget.embedUrl}
+                title={item.title}
+                className="absolute inset-0 w-full h-full border-0 bg-black"
+                referrerPolicy="strict-origin-when-cross-origin"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+                allowFullScreen
+              />
+            )
           ) : !showBlockedFallback && effectiveTarget.kind === 'video' && videoSrc ? (
             <video
               key={videoSrc}

@@ -4196,7 +4196,7 @@ export default function App() {
           ref={mainWorkspaceRef}
           tabIndex={-1}
           data-testid="main-workspace"
-          className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden px-3 sm:px-8 py-5 sm:py-7 space-y-6 max-w-[1220px] mx-auto w-full focus:outline-none"
+          className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden px-3 sm:px-6 lg:px-8 py-3.5 sm:py-7 space-y-4 sm:space-y-6 max-w-[1220px] mx-auto w-full focus:outline-none"
         >
           {/* Read-Only Shared Forensic Trace Banner when viewing a shared URL */}
           {isReadOnlySharedView && (
@@ -4726,7 +4726,7 @@ export default function App() {
               studioWorkstationMode === 'filetools' ||
               studioWorkstationMode === 'codebase'
                 ? 'hidden'
-                : 'space-y-6'
+                : 'space-y-4 sm:space-y-6'
             }
           >
           {/* Explicit Example Video Demo Banner so users immediately know the preloaded trailer is an example */}
@@ -5788,7 +5788,7 @@ export default function App() {
               {frames.some((f) => Array.isArray(f.zoomSnapshots) && f.zoomSnapshots.length > 0) && (
                 <div
                   data-testid="source-monitor-zoom-snapshots-strip"
-                  className="px-5 py-2.5 bg-[#141311] border-t border-sky-500/35 space-y-2"
+                  className="px-3.5 sm:px-5 py-2.5 bg-[#141311] border-t border-sky-500/35 space-y-2"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
                     <span className="inline-flex items-center gap-1.5 text-sky-300 font-semibold">
@@ -5870,7 +5870,7 @@ export default function App() {
               {hasLoadedVideo && (
               <div
                 data-testid="source-monitor-scrubber-section"
-                className="px-5 py-3.5 border-t border-[#312F2B] flex flex-col gap-2.5 bg-[#1A1917]"
+                className="px-3.5 sm:px-5 py-3 sm:py-3.5 border-t border-[#312F2B] flex flex-col gap-2.5 bg-[#1A1917]"
               >
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex-1 min-w-[200px] flex items-center gap-3">
@@ -6553,7 +6553,7 @@ export default function App() {
               {/* Step 1: Search Mode Switcher (Standard vs DeepSearch) */}
               <div
                 data-testid="search-mode-panel"
-                className="p-5 space-y-3 bg-[#1A1917]/60"
+                className="p-3.5 sm:p-5 space-y-3 bg-[#1A1917]/60"
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -6628,7 +6628,7 @@ export default function App() {
               </div>
 
               {/* Step 2: Auto-Extract Keyframe Count */}
-              <div className="p-5 space-y-3">
+              <div className="p-3.5 sm:p-5 space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <span className="px-1.5 py-0.5 rounded bg-[#D97757]/15 border border-[#D97757]/40 text-[10px] font-mono font-bold text-[#D97757]">
@@ -6678,7 +6678,7 @@ export default function App() {
               </div>
 
               {/* Step 3: Search Options (or Full Engine A/B Controls when DevTools is unlocked) */}
-              <div className="p-5 flex-1 space-y-3">
+              <div className="p-3.5 sm:p-5 flex-1 space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <span className="px-1.5 py-0.5 rounded bg-[#D97757]/15 border border-[#D97757]/40 text-[10px] font-mono font-bold text-[#D97757]">
@@ -6791,7 +6791,7 @@ export default function App() {
               </div>
 
               {/* Primary Execute Search Button, Segmented Mode Selector (⚡ Auto | 🚀 Fast | 🔬 Deep) & Live Progress Bar */}
-              <div className="p-5 bg-[#1A1917] space-y-3">
+              <div className="p-3.5 sm:p-5 bg-[#1A1917] space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-mono text-[#A6A29A]">
                     Hybrid Pipeline Mode:
@@ -7090,7 +7090,7 @@ export default function App() {
       {/* Persistent Studio Footer with '?' Keyboard Shortcuts Help Icon */}
       <footer
         data-testid="studio-footer"
-        className="px-4 sm:px-6 py-2.5 bg-[#141311] border-t border-[#2A2824] flex flex-wrap items-center justify-between gap-3 text-xs text-[#A6A29A] shrink-0"
+        className="px-3 sm:px-6 py-2 sm:py-2.5 bg-[#141311] border-t border-[#2A2824] flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 text-xs text-[#A6A29A] shrink-0"
       >
         <div className="flex flex-wrap items-center gap-2.5">
           <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[#ECEAE4]">
@@ -7245,7 +7245,7 @@ export default function App() {
           className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
         >
           <div className="w-full max-w-md rounded-lg bg-[#22211E] border border-[#D4A853]/60 shadow-2xl overflow-hidden">
-            <div className="px-5 py-4 bg-[#1A1917] border-b border-[#312F2B] flex items-center justify-between gap-3">
+            <div className="px-4 sm:px-5 py-3 sm:py-4 bg-[#1A1917] border-b border-[#312F2B] flex items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <Lock className="w-4 h-4 text-[#D4A853]" />
                 <h2
@@ -7306,7 +7306,7 @@ export default function App() {
                   setDevToolsPasswordError('Invalid passcode');
                 }
               }}
-              className="p-5 space-y-4"
+              className="p-4 sm:p-5 space-y-4"
             >
               <p className="text-xs text-[#A6A29A] leading-relaxed">
                 Enter your access passcode to unlock studio diagnostics or hidden audio workspace features.

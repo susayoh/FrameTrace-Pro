@@ -372,7 +372,7 @@ export const D3SimilarityTrendChart: React.FC<D3SimilarityTrendChartProps> = ({
   return (
     <section
       data-testid="results-ai-similarity-trend-chart"
-      className="bg-[#22211E] border border-[#312F2B] rounded-lg p-5 space-y-4"
+      className="bg-[#22211E] border border-[#312F2B] rounded-lg p-3.5 sm:p-5 space-y-3.5 sm:space-y-4"
     >
       {/* Header & Controls */}
       <div className="flex flex-wrap items-start justify-between gap-3">

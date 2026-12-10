@@ -952,7 +952,7 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
       {filterMode === 'flagged_anomalies' && (
         <div
           data-testid="filmstrip-anomaly-gallery-active-banner"
-          className="px-5 py-2.5 bg-rose-950/35 border-b border-rose-500/40 flex flex-wrap items-center justify-between gap-2 text-xs font-mono"
+          className="px-3.5 sm:px-5 py-2.5 bg-rose-950/35 border-b border-rose-500/40 flex flex-wrap items-center justify-between gap-2 text-xs font-mono"
         >
           <div className="flex flex-wrap items-center gap-2">
             <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
@@ -979,7 +979,7 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
       {isAutoLabelOpen && frames.length > 0 && (
         <div
           data-testid="auto-label-suggestions-panel"
-          className="px-5 py-4 bg-[#1A1917] border-b border-[#D97757]/50 space-y-3.5"
+          className="px-3.5 sm:px-5 py-3 sm:py-4 bg-[#1A1917] border-b border-[#D97757]/50 space-y-3.5"
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
@@ -1091,7 +1091,7 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
       {isBulkRenameOpen && frames.length > 0 && (
         <div
           data-testid="bulk-rename-panel"
-          className="px-5 py-4 bg-[#1A1917] border-b border-[#D97757]/50 space-y-4"
+          className="px-3.5 sm:px-5 py-3 sm:py-4 bg-[#1A1917] border-b border-[#D97757]/50 space-y-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
@@ -1249,7 +1249,7 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
       {isBatchCropOpen && frames.length > 0 && (
         <div
           data-testid="batch-crop-panel"
-          className="px-5 py-4 bg-[#1A1917] border-b border-[#D97757]/50 space-y-4"
+          className="px-3.5 sm:px-5 py-3 sm:py-4 bg-[#1A1917] border-b border-[#D97757]/50 space-y-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
@@ -1983,7 +1983,7 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
       {frames.length === 0 ? (
         <div
           data-testid="filmstrip-empty-state"
-          className="p-8 text-center space-y-2 bg-[#1A1917]/50"
+          className="p-5 sm:p-8 text-center space-y-2 bg-[#1A1917]/50"
         >
           <p className="text-sm font-medium text-[#ECEAE4]">No Keyframes in Filmstrip</p>
           <p className="text-xs font-mono text-[#A6A29A]">
@@ -1994,7 +1994,7 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
       ) : visibleFrames.length === 0 ? (
         <div
           data-testid="filmstrip-filtered-empty-state"
-          className="p-8 text-center space-y-3 bg-[#1A1917]/50"
+          className="p-5 sm:p-8 text-center space-y-3 bg-[#1A1917]/50"
         >
           <p className="text-sm font-medium text-[#ECEAE4]">
             {filterMode === 'labeled'

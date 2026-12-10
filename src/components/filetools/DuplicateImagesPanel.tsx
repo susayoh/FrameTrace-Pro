@@ -641,7 +641,7 @@ export const DuplicateImagesPanel: React.FC<DuplicateImagesPanelProps> = ({
 
       {/* Empty or No-Duplicates State */}
       {items.length === 0 && groups.length === 0 && !isAnalyzing && (
-        <div className="p-8 rounded-xl bg-[#0B0C0E] border border-[#22242C] text-center space-y-2">
+        <div className="p-4 sm:p-8 rounded-xl bg-[#0B0C0E] border border-[#22242C] text-center space-y-2">
           <Copy className="w-7 h-7 text-[#D4A853] mx-auto opacity-80" />
           <p className="text-sm font-medium text-[#ECEAE4]">
             Drop images or an entire photo folder above to scan for exact &amp; visual duplicates
@@ -654,7 +654,7 @@ export const DuplicateImagesPanel: React.FC<DuplicateImagesPanelProps> = ({
       )}
 
       {items.length > 0 && groups.length === 0 && !isAnalyzing && (
-        <div className="p-6 rounded-xl bg-[#0B0C0E] border border-emerald-500/35 text-center space-y-1.5">
+        <div className="p-4 sm:p-6 rounded-xl bg-[#0B0C0E] border border-emerald-500/35 text-center space-y-1.5">
           <ShieldCheck className="w-6 h-6 text-emerald-400 mx-auto" />
           <p className="text-sm font-semibold text-emerald-300">
             0 Duplicate Clusters Found at {similarityThreshold}% Threshold

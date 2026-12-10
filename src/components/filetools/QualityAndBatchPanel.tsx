@@ -321,7 +321,7 @@ export const QualityAndBatchPanel: React.FC<QualityAndBatchPanelProps> = ({
         </div>
 
         {items.length === 0 && !isAnalyzing && (
-          <div className="p-8 rounded-xl bg-[#0B0C0E] border border-[#22242C] text-center space-y-2">
+          <div className="p-4 sm:p-8 rounded-xl bg-[#0B0C0E] border border-[#22242C] text-center space-y-2">
             <Gauge className="w-7 h-7 text-[#D4A853] mx-auto opacity-80" />
             <p className="text-sm font-medium text-[#ECEAE4]">
               Drop photos or burst folders above to rank every image from Sharpest to Blurriest
@@ -614,7 +614,7 @@ export const QualityAndBatchPanel: React.FC<QualityAndBatchPanelProps> = ({
       </div>
 
       {items.length === 0 && !isAnalyzing && (
-        <div className="p-8 rounded-xl bg-[#0B0C0E] border border-[#22242C] text-center space-y-2">
+        <div className="p-4 sm:p-8 rounded-xl bg-[#0B0C0E] border border-[#22242C] text-center space-y-2">
           <Sparkles className="w-7 h-7 text-[#D4A853] mx-auto opacity-80" />
           <p className="text-sm font-medium text-[#ECEAE4]">
             Drop images above to batch convert formats (WebP / JPEG / PNG) and scrub all hidden EXIF

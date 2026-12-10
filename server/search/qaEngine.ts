@@ -18,13 +18,17 @@ import {
   detectSearchIntentHeuristics,
   getSearchProfile,
   isDirectVideoPageUrl,
+  isExplicitAdultVideoQuery,
   isValidSearchCategory,
   normalizeDomainList,
   ResolvedSearchCategory,
   resolveCustomBoostDomainsForCategory,
+  SEARCH_PROFILES,
   SearchCategory,
   urlMatchesDomainList,
 } from './intentRouter';
+
+export { isExplicitAdultVideoQuery };
 
 export interface QaFusionItemInput {
   title?: string;
@@ -889,6 +893,114 @@ export function isWikimediaDomainOrVideoNoise(
  * results with off-topic gamer usernames and music promos), as well as obvious mainstream band/news/rant
  * false positives and off-topic Dailymotion clips.
  */
+/**
+ * Extracts clean alphanumeric tokens from a URL's path slug (ignoring query strings and fragments)
+ * so keyword overlap checks inspect ONLY `item.title` and the URL path slug (never `item.snippet`).
+ */
+export function extractUrlPathSlugText(urlStr?: string): string {
+  const raw = String(urlStr || '').trim();
+  if (!raw) return '';
+  try {
+    const parsed = new URL(raw.startsWith('http') ? raw : `https://${raw}`);
+    return decodeURIComponent(parsed.pathname)
+      .replace(/\.(?:html?|php|aspx?|jsp)$/i, ' ')
+      .replace(/[^a-zA-Z0-9]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  } catch {
+    return raw
+      .replace(/^https?:\/\/[^/]+/i, '')
+      .split(/[?#]/)[0]
+      .replace(/[^a-zA-Z0-9]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+}
+
+/**
+ * Checks whether a result belongs to an SFW social / short-form video host
+ * (`youtube.com`, `youtu.be`, `tiktok.com`, `dailymotion.com`, `instagram.com`, `facebook.com`)
+ * where strict title overlap (`>= 0.5`) is required unless the query explicitly names the platform.
+ */
+export function isStrictTitleOverlapSfwSocialHost(
+  urlStr?: string,
+  domainStr?: string
+): boolean {
+  const combined = `${String(urlStr || '')} ${String(domainStr || '')}`.toLowerCase();
+  return /(?:^|[\s./])(?:youtube\.com|youtu\.be|tiktok\.com|dailymotion\.com|dai\.ly|instagram\.com|facebook\.com|fb\.watch)(?:$|[\s/:?#])/i.test(
+    combined
+  );
+}
+
+/**
+ * Checks whether a result belongs to a mainstream SFW-only video/social platform
+ * (`tiktok.com`, `youtube.com`, `youtu.be`, `bilibili.com`, `dailymotion.com`, `vimeo.com`, `instagram.com`, `facebook.com`).
+ */
+export function isMainstreamSfwSocialVideoPlatform(
+  urlStr?: string,
+  domainStr?: string
+): boolean {
+  const combined = `${String(urlStr || '')} ${String(domainStr || '')}`.toLowerCase();
+  return /(?:^|[\s./])(?:youtube\.com|youtu\.be|tiktok\.com|bilibili\.com|dailymotion\.com|dai\.ly|vimeo\.com|instagram\.com|facebook\.com|fb\.watch)(?:$|[\s/:?#])/i.test(
+    combined
+  );
+}
+
+/**
+ * Checks whether the search query explicitly names the target SFW platform.
+ */
+export function queryExplicitlyNamesPlatform(
+  query: string,
+  urlStr?: string,
+  domainStr?: string
+): boolean {
+  const q = String(query || '').toLowerCase();
+  const combined = `${String(urlStr || '')} ${String(domainStr || '')}`.toLowerCase();
+  if (/(?:youtube\.com|youtu\.be)/.test(combined) && /\b(?:youtube|youtu\.be)\b/.test(q)) {
+    return true;
+  }
+  if (/tiktok\.com/.test(combined) && /\b(?:tiktok|tik\s+tok)\b/.test(q)) {
+    return true;
+  }
+  if (/(?:dailymotion\.com|dai\.ly)/.test(combined) && /\b(?:dailymotion|dai\.ly)\b/.test(q)) {
+    return true;
+  }
+  if (/instagram\.com/.test(combined) && /\b(?:instagram|ig\s+reel)\b/.test(q)) {
+    return true;
+  }
+  if (/(?:facebook\.com|fb\.watch)/.test(combined) && /\b(?:facebook|fb)\b/.test(q)) {
+    return true;
+  }
+  if (/bilibili\.com/.test(combined) && /\bbilibili\b/.test(q)) {
+    return true;
+  }
+  if (/vimeo\.com/.test(combined) && /\bvimeo\b/.test(q)) {
+    return true;
+  }
+  return false;
+}
+
+const DEDICATED_ADULT_OR_ANIMATED_VIDEO_HOST_RE =
+  /(?:^|\.)(?:hanime\.tv|hdhentai\.tv|saradahentai\.com|hentaiporn\.tube|hentaihaven\.xxx|muchohentai\.com|rule34video\.com|pornhub\.com|xvideos\.com|xhamster\.com|eporner\.com|spankbang\.com|redgifs\.com|xnxx\.com|redtube\.com|youporn\.com|tube8\.com|beeg\.com|tnaflix\.com|motherless\.com|hqporner\.com|sxyprn\.com|daftsex\.com|javhd\.com|r18\.com|brazzers\.com|vixen\.com|blacked\.com|tushy\.com|adulttime\.com|manyvids\.com)$/i;
+
+export function isDedicatedAdultOrAnimatedVideoHost(
+  urlStr?: string,
+  domainStr?: string
+): boolean {
+  const checkUrl = String(urlStr || domainStr || '').trim();
+  const dom = String(domainStr || '').trim().toLowerCase();
+  if (dom && DEDICATED_ADULT_OR_ANIMATED_VIDEO_HOST_RE.test(dom)) {
+    return true;
+  }
+  if (urlMatchesDomainList(checkUrl, SEARCH_PROFILES.unfiltered.boostedDomains)) {
+    return true;
+  }
+  if (dom && /(?:hentai|hanime|rule34|r34|pornhub|xvideos|xhamster|spankbang|eporner|redgifs|xnxx)/i.test(dom)) {
+    return true;
+  }
+  return false;
+}
+
 export function isUnfilteredVideoFalsePositive(
   item: QaFusionItemInput,
   query: string,
@@ -901,6 +1013,7 @@ export function isUnfilteredVideoFalsePositive(
   const titleStr = String(item.title || '').trim();
   const snippetStr = String(item.snippet || item.content || '').trim();
   const haystack = `${titleStr} ${snippetStr}`;
+  const titleAndPathSlug = `${titleStr} ${extractUrlPathSlugText(urlStr)}`;
   const cleanQuery = String(query || '').trim();
   const hasAmpleNonVimeoDm = nonVimeoDmCount === undefined || nonVimeoDmCount >= 4;
 
@@ -927,8 +1040,8 @@ export function isUnfilteredVideoFalsePositive(
       return true;
     }
 
-    const queryOverlap = calculateKeywordMatch(cleanQuery, haystack);
-    const hasVideoOrAnimationTerm = VIDEO_OR_ANIMATION_RELEVANCE_TERMS_RE.test(haystack);
+    const queryOverlap = calculateKeywordMatch(cleanQuery, titleAndPathSlug);
+    const hasVideoOrAnimationTerm = VIDEO_OR_ANIMATION_RELEVANCE_TERMS_RE.test(titleAndPathSlug);
     const requiredOverlap = hasAmpleNonVimeoDm ? 0.65 : 0.25;
 
     if (queryOverlap < requiredOverlap && (!hasVideoOrAnimationTerm || hasAmpleNonVimeoDm)) {
@@ -1052,22 +1165,30 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
   }
 
   const allowUnfiltered = opts.safeSearchOff === true;
+  const isExplicitAdultQuery = isExplicitAdultVideoQuery(cleanQuery);
   const requestedCat: SearchCategory = isValidSearchCategory(opts.category)
     ? opts.category
     : 'auto';
   const rawResolvedCategory: ResolvedSearchCategory =
-    requestedCat === 'auto'
-      ? detectSearchIntentHeuristics(cleanQuery, 'auto').resolvedCategory
-      : requestedCat;
+    allowUnfiltered && (requestedCat === 'unfiltered' || isExplicitAdultQuery)
+      ? 'unfiltered'
+      : requestedCat === 'auto'
+        ? detectSearchIntentHeuristics(cleanQuery, 'auto').resolvedCategory
+        : requestedCat;
   const resolvedCategory: ResolvedSearchCategory =
     !allowUnfiltered && rawResolvedCategory === 'unfiltered'
       ? 'general'
       : rawResolvedCategory;
+  const isUnfilteredAdultVideoSearch =
+    isVideoMode &&
+    allowUnfiltered &&
+    (resolvedCategory === 'unfiltered' || isExplicitAdultQuery);
   const isAnimeCategory =
-    requestedCat === 'anime' ||
-    rawResolvedCategory === 'anime' ||
-    resolvedCategory === 'anime' ||
-    String(opts.category || '').toLowerCase() === 'anime';
+    !isUnfilteredAdultVideoSearch &&
+    (requestedCat === 'anime' ||
+      rawResolvedCategory === 'anime' ||
+      resolvedCategory === 'anime' ||
+      String(opts.category || '').toLowerCase() === 'anime');
   const profile = getSearchProfile(resolvedCategory);
 
   const customBlockedList = normalizeDomainList(opts.customBlockedDomains);
@@ -1151,16 +1272,39 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
       continue;
     }
 
-    // Match title + snippet (not title alone) so deeper pages (pageno >= 2) with shorter/descriptive titles aren't wiped out
+    // Video keyword overlap: check ONLY item.title and URL path slug (NEVER item.snippet —
+    // snippets contain TikTok background music names and YouTube boilerplate channel bios).
     if (isVideoMode && cleanQuery) {
-      const videoTextOverlap = calculateKeywordMatch(
+      const titleOnlyOverlap = calculateKeywordMatch(
         cleanQuery,
-        `${item.title || ''} ${item.snippet || item.content || ''}`
+        String(item.title || '')
+      );
+      const isStrictSfwHost = isStrictTitleOverlapSfwSocialHost(
+        unwrappedUrl,
+        cleanDomain
+      );
+      // For SFW social/short-form hosts (youtube.com, youtu.be, tiktok.com, dailymotion.com,
+      // instagram.com, facebook.com), require strict title overlap (>= 0.5) unless the user
+      // explicitly included that platform name in the query.
+      if (
+        isStrictSfwHost &&
+        !queryExplicitlyNamesPlatform(cleanQuery, unwrappedUrl, cleanDomain) &&
+        (items.length >= 4 || !('relevanceScore' in item))
+      ) {
+        if (titleOnlyOverlap < 0.5) {
+          blockedCount++;
+          continue;
+        }
+      }
+
+      const titleAndPathSlugOverlap = calculateKeywordMatch(
+        cleanQuery,
+        `${item.title || ''} ${extractUrlPathSlugText(unwrappedUrl)}`
       );
       const isVimeoOrDm = isVimeoOrDailymotionResult(unwrappedUrl, cleanDomain);
       const minOverlap = isVimeoOrDm && preStage1NonVimeoDmCount >= 4 ? 0.65 : 0.25;
       if (
-        videoTextOverlap < minOverlap &&
+        titleAndPathSlugOverlap < minOverlap &&
         (items.length > 12 || (isVimeoOrDm && preStage1NonVimeoDmCount >= 4))
       ) {
         blockedCount++;
@@ -1416,7 +1560,12 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
     }
 
     // 6. Video Mode: Boost google videos, bing videos, brave.videos, youtube.com, and dedicated video sites
-    if (isVideoMode && (!isVimeoOrDm || queryAsksForVimeoOrDm)) {
+    const isSfwSocialInUnfilteredMode =
+      isUnfilteredAdultVideoSearch &&
+      isMainstreamSfwSocialVideoPlatform(item.url, displayDom) &&
+      !queryExplicitlyNamesPlatform(cleanQuery, item.url, displayDom);
+
+    if (isVideoMode && (!isVimeoOrDm || queryAsksForVimeoOrDm) && !isSfwSocialInUnfilteredMode) {
       const hasDedicatedVideoEngine = enginesMatched.some((eng) =>
         /\b(?:google|bing|brave|youtube)\b/i.test(eng)
       );
@@ -1430,10 +1579,37 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
       }
     }
 
+    // 6b. Unfiltered / Explicit Adult Video Ranking:
+    // - Apply +35 relevance boost to dedicated video / adult-video / animated-video hosts and exact URL-domain keyword matches
+    // - Apply -55 score penalty to mainstream SFW-only platforms (tiktok.com, youtube.com, youtu.be, bilibili.com, dailymotion.com, vimeo.com)
+    if (isUnfilteredAdultVideoSearch) {
+      const domainRootLabel = displayDom.split('.')[0] || '';
+      const hasExactDomainKeywordMatch =
+        domainRootLabel.length >= 3 &&
+        queryTokens.some(
+          (tok) =>
+            tok.length >= 3 &&
+            (domainRootLabel.includes(tok) || tok.includes(domainRootLabel))
+        );
+      if (
+        isDedicatedAdultOrAnimatedVideoHost(item.url, displayDom) ||
+        hasExactDomainKeywordMatch
+      ) {
+        score += 35;
+      }
+
+      if (isSfwSocialInUnfilteredMode) {
+        score -= 55;
+        if (qaVerified) {
+          score -= 20 + Math.min(6, (consensusCount - 2) * 3);
+        }
+      }
+    }
+
     // 7. POST-CONSENSUS VIMEO / DAILYMOTION PENALTY (-40 pts):
     // Applied AFTER consensus scoring so off-topic Vimeo clips (like Felipe Yung) cannot be pushed
     // back to the top by consensus points.
-    if (isVideoMode && isVimeoOrDm && !queryAsksForVimeoOrDm) {
+    if (isVideoMode && isVimeoOrDm && !queryAsksForVimeoOrDm && !isSfwSocialInUnfilteredMode) {
       score -= 40;
       if (qaVerified) {
         // Neutralize consensus bonus on Vimeo/Dailymotion so multi-engine duplicates still sink below real video sites
@@ -1450,6 +1626,7 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
       coverageRatio,
       displayDom,
       isVimeoOrDm,
+      isSfwSocialInUnfilteredMode,
       originalIndex,
     };
   });
@@ -1459,16 +1636,37 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
     b.rawQaScore !== a.rawQaScore ? b.rawQaScore - a.rawQaScore : a.originalIndex - b.originalIndex
   );
 
-  // ── STAGE 4: Domain Diversity Soft Cap & Vimeo/Dailymotion Cap ──────────────
+  // ── STAGE 4: Domain Diversity Soft Cap, Unfiltered SFW-Social Filter & Vimeo/Dailymotion Cap ──
   // Only apply the 2-card Vimeo/Dailymotion cap when nonVimeoDmVideoCount >= 4;
   // when nonVimeoDmVideoCount < 4, allow up to 12 Vimeo/Dailymotion results so pages are not starved to 2 cards.
   const nonVimeoDmVideoCount = isVideoMode
     ? scoredEntries.filter((e) => !e.isVimeoOrDm).length
     : 0;
+  const nonSfwSocialVideoCount = isUnfilteredAdultVideoSearch
+    ? scoredEntries.filter((e) => !e.isSfwSocialInUnfilteredMode && !e.isVimeoOrDm).length
+    : 0;
   const maxVimeoDmPerPage = nonVimeoDmVideoCount >= 4 ? 2 : 12;
   let vimeoDmTotalCount = 0;
+  let sfwSocialUnfilteredCount = 0;
 
   const cappedEntries = scoredEntries.filter((entry) => {
+    // When in Unfiltered / Explicit Adult Video mode and >= 4 non-SFW-social video results exist:
+    // drop tiktok.com, youtube.com, youtu.be, bilibili.com, vimeo.com, instagram.com, facebook.com
+    // (and cap any remaining SFW-social results to max 2 at the very bottom).
+    if (isUnfilteredAdultVideoSearch && entry.isSfwSocialInUnfilteredMode) {
+      if (nonSfwSocialVideoCount >= 4) {
+        const isYoutubeOrTiktokOrBilibili =
+          /(?:^|\.)(?:youtube\.com|youtu\.be|tiktok\.com|bilibili\.com|vimeo\.com|instagram\.com|facebook\.com)$/i.test(
+            entry.displayDom
+          );
+        if (isYoutubeOrTiktokOrBilibili || sfwSocialUnfilteredCount >= 2) {
+          blockedCount++;
+          return false;
+        }
+        sfwSocialUnfilteredCount++;
+      }
+    }
+
     if (!isVideoMode || !entry.isVimeoOrDm || queryAsksForVimeoOrDm) {
       return true;
     }
@@ -1476,7 +1674,7 @@ export function runQaFusionPipeline<T extends QaFusionItemInput>(
     if (nonVimeoDmVideoCount >= 4) {
       const textMatch = calculateKeywordMatch(
         cleanQuery,
-        `${entry.item.title || ''} ${entry.item.snippet || entry.item.content || ''}`
+        `${entry.item.title || ''} ${extractUrlPathSlugText(entry.item.url)}`
       );
       if (textMatch < 0.65) {
         blockedCount++;

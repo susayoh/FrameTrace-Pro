@@ -98,13 +98,13 @@ export const CropModal: React.FC<CropModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-xs p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-xs p-2.5 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="crop-modal-title"
     >
       <div className="w-full max-w-3xl bg-[#22211E] border border-[#312F2B] rounded-lg overflow-hidden shadow-2xl">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-[#312F2B]">
+        <div className="flex items-center justify-between px-3.5 sm:px-6 py-3 sm:py-4 border-b border-[#312F2B]">
           <div className="flex items-center gap-3">
             <Crop className="w-4 h-4 text-[#D97757]" />
             <div>
@@ -129,7 +129,7 @@ export const CropModal: React.FC<CropModalProps> = ({
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 px-6 py-2.5 bg-[#1A1917] border-b border-[#312F2B]">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 sm:px-6 py-2 sm:py-2.5 bg-[#1A1917] border-b border-[#312F2B]">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-xs font-mono text-[#A6A29A] mr-1">PRESETS:</span>
             <button
@@ -159,7 +159,7 @@ export const CropModal: React.FC<CropModalProps> = ({
           </span>
         </div>
 
-        <div className="p-6 flex items-center justify-center bg-[#141311]">
+        <div className="p-3.5 sm:p-6 flex items-center justify-center bg-[#141311]">
           <div
             ref={containerRef}
             onPointerDown={handlePointerDown}
@@ -204,7 +204,7 @@ export const CropModal: React.FC<CropModalProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center justify-between px-6 py-4 bg-[#22211E] border-t border-[#312F2B]">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 sm:px-6 py-3 sm:py-4 bg-[#22211E] border-t border-[#312F2B]">
           <button
             type="button"
             onClick={() => {

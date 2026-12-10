@@ -258,7 +258,7 @@ export const D3TimelineChart: React.FC<D3TimelineChartProps> = ({
   return (
     <div
       data-testid="d3-timeline-distribution-chart"
-      className="px-6 py-4 border-b border-[#312F2B] bg-[#1A1917]/60"
+      className="px-3.5 sm:px-6 py-3 sm:py-4 border-b border-[#312F2B] bg-[#1A1917]/60"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
         <div className="flex items-center gap-2 text-xs font-mono text-[#A6A29A]">

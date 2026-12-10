@@ -338,7 +338,7 @@ export const FrameAnnotationModal: React.FC<FrameAnnotationModalProps> = ({
     >
       <div className="w-full max-w-5xl bg-[#1A1917] border border-[#312F2B] rounded-lg shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
         {/* Modal Header */}
-        <div className="px-5 py-3.5 bg-[#22211E] border-b border-[#312F2B] flex flex-wrap items-center justify-between gap-3">
+        <div className="px-3.5 sm:px-5 py-3 sm:py-3.5 bg-[#22211E] border-b border-[#312F2B] flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <Crosshair className="w-4 h-4 text-[#D97757] shrink-0" />
             <div>
@@ -374,7 +374,7 @@ export const FrameAnnotationModal: React.FC<FrameAnnotationModalProps> = ({
         </div>
 
         {/* Drawing Toolbar: Tool Mode (Bounding Box / Highlight Region), Color Swatches, Default Label Input & Presets */}
-        <div className="px-5 py-3 bg-[#141311] border-b border-[#312F2B] flex flex-wrap items-center justify-between gap-3">
+        <div className="px-3.5 sm:px-5 py-2.5 sm:py-3 bg-[#141311] border-b border-[#312F2B] flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             {/* Tool Mode Switcher */}
             <div className="inline-flex items-center p-0.5 rounded-md bg-[#1A1917] border border-[#312F2B]">
@@ -607,7 +607,7 @@ export const FrameAnnotationModal: React.FC<FrameAnnotationModalProps> = ({
         </div>
 
         {/* Modal Footer */}
-        <div className="px-5 py-3 bg-[#22211E] border-t border-[#312F2B] flex flex-wrap items-center justify-between gap-3">
+        <div className="px-3.5 sm:px-5 py-2.5 sm:py-3 bg-[#22211E] border-t border-[#312F2B] flex flex-wrap items-center justify-between gap-3">
           <span className="text-xs font-mono text-[#A6A29A]">
             Keyframe TC {frame.formattedTime} · {annotations.length} visual region
             {annotations.length === 1 ? '' : 's'} ready for session metadata

@@ -77,7 +77,7 @@ export const GeminiQuotaStatusCard: React.FC<GeminiQuotaStatusCardProps> = ({
       className="bg-[#22211E] border border-[#312F2B] rounded-lg overflow-hidden"
     >
       {/* Header Bar */}
-      <div className="px-5 py-3.5 bg-[#1A1917] border-b border-[#312F2B] flex flex-wrap items-center justify-between gap-3">
+      <div className="px-3.5 sm:px-5 py-3 sm:py-3.5 bg-[#1A1917] border-b border-[#312F2B] flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
           <Activity className="w-4 h-4 text-[#D97757] shrink-0" />
           <h3 className="text-sm font-serif-editorial font-semibold text-[#ECEAE4] tracking-tight">
@@ -143,8 +143,8 @@ export const GeminiQuotaStatusCard: React.FC<GeminiQuotaStatusCardProps> = ({
       {/* Main 2-Column Quota Telemetry Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[#312F2B]">
         {/* Column 1 (7 cols): Rate Limit Remaining Indicator & Daily Usage Visual Progress Bar */}
-        <div className="lg:col-span-7 p-5 space-y-5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+        <div className="lg:col-span-7 p-3.5 sm:p-5 space-y-4 sm:space-y-5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-5">
             {/* Metric 1: Rate Limit Remaining Indicator (RPM Window) */}
             <div className="space-y-2">
               <div className="flex items-baseline justify-between gap-2">
@@ -320,7 +320,7 @@ export const GeminiQuotaStatusCard: React.FC<GeminiQuotaStatusCardProps> = ({
         {/* Column 2 (5 cols): Pending Search Task Queue System */}
         <div
           data-testid="search-task-queue-panel"
-          className="lg:col-span-5 p-5 flex flex-col justify-between space-y-3 bg-[#1A1917]/45"
+          className="lg:col-span-5 p-3.5 sm:p-5 flex flex-col justify-between space-y-3 bg-[#1A1917]/45"
         >
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">

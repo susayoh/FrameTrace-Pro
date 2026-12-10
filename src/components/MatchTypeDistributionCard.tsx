@@ -44,7 +44,7 @@ export const MatchTypeDistributionCard: React.FC<MatchTypeDistributionCardProps>
     <section
       data-testid="match-type-distribution-card"
       aria-label="Visual Match Type Distribution Donut Chart"
-      className="bg-[#22211E] border border-[#312F2B] rounded-lg p-5 space-y-4"
+      className="bg-[#22211E] border border-[#312F2B] rounded-lg p-3.5 sm:p-5 space-y-3.5 sm:space-y-4"
     >
       {/* Top Header */}
       <div className="flex flex-wrap items-start justify-between gap-3">

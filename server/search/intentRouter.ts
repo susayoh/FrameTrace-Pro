@@ -196,6 +196,14 @@ export const SEARCH_PROFILES: Record<ResolvedSearchCategory, SearchProfile> = {
     searchBothCategories: true,
     querySuffixHint: undefined,
     boostedDomains: [
+      'hanime.tv',
+      'hdhentai.tv',
+      'saradahentai.com',
+      'hentaiporn.tube',
+      'hentaihaven.xxx',
+      'muchohentai.com',
+      'rule34video.com',
+      'redgifs.com',
       'pornhub.com',
       'xvideos.com',
       'xhamster.com',
@@ -300,10 +308,26 @@ export function getSearchProfile(category?: SearchCategory | string | null): Sea
   return SEARCH_PROFILES.general;
 }
 
+const EXPLICIT_ADULT_VIDEO_QUERY_RE =
+  /(?:\b(?:hentai|hanime|hdhentai|saradahentai|hentaiporn|hentaihaven|muchohentai|ecchi|rule34|rule\s*34|r34|nsfw|porn|porno|pornstar|xxx|uncensored|doujin|doujinshi|jav|av\s+idol|eroge|ahegao|lewd|erotic|nude|nudity|sex\s+scene|sex\s+video|adult\s+video|adult\s+anime|pornhub|xvideos|xhamster|spankbang|eporner|redgifs|xnxx|redtube|youporn|onlyfans|fansly|brazzers|chaturbate)\b|(?:^|\s)18\+(?=\s|$))/i;
+
+/**
+ * Shared helper matching explicit adult/NSFW video queries (hentai, hanime, ecchi,
+ * rule34, nsfw, porn, xxx, uncensored, doujin, jav, 18+, etc.).
+ */
+export function isExplicitAdultVideoQuery(query: string): boolean {
+  const clean = String(query || '').trim();
+  if (!clean) return false;
+  if (EXPLICIT_ADULT_VIDEO_QUERY_RE.test(clean)) {
+    return true;
+  }
+  return UNFILTERED_HEURISTIC_PATTERNS.some((re) => re.test(clean));
+}
+
 const UNFILTERED_HEURISTIC_PATTERNS: RegExp[] = [
   /\b(18\+|nsfw|xxx|porn|porno|pornstar|porn\s+star|porn\s+actress|porn\s+video|porn\s+scene|porn\s+clip|adult\s+actress|adult\s+actor|adult\s+performer|adult\s+star|adult\s+model|adult\s+film|adult\s+video|adult\s+movie|adult\s+scene|adult\s+clip|adult\s+site|adult\s+creator|adult\s+entertainer)\b/i,
   /\b(av\s+actress|av\s+idol|jav\s+actress|jav\s+idol|jav\s+model|jav\s+code|jav|gravure\s+idol|cam\s*girl|cam\s*model|onlyfans|fansly|manyvids|chaturbate|stripchat|brazzers|vixen|blacked|tushy|deeper|slayed|milfy|team\s*skeet|reality\s*kings|bang\s*bros|mofos|naughty\s*america|digital\s*playground|twistys|metart|playboy|penthouse|hustler|evil\s*angel|dorcel|girlsway|adult\s*time|kink\.com)\b/i,
-  /\b(pornhub|xvideos|xhamster|spankbang|eporner|xnxx|redtube|youporn|tube8|beeg|tnaflix|motherless|hqporner|sxyprn|iafd|freeones|boobpedia|babepedia|indexxx|thenude|data18|hentai|rule34|uncensored|erotic|nude\s+scene|sex\s+scene|leaked\s+onlyfans)\b/i,
+  /\b(pornhub|xvideos|xhamster|spankbang|eporner|xnxx|redtube|youporn|tube8|beeg|tnaflix|motherless|hqporner|sxyprn|iafd|freeones|boobpedia|babepedia|indexxx|thenude|data18|hentai|hanime|hdhentai|saradahentai|hentaiporn|ecchi|doujin|doujinshi|rule34|redgifs|uncensored|erotic|nude\s+scene|sex\s+scene|leaked\s+onlyfans)\b/i,
   /\b(riley\s+reid|mia\s+khalifa|lana\s+rhoades|abella\s+danger|angela\s+white|eva\s+elfie|belle\s+delphine|adriana\s+chechik|sasha\s+grey|jenna\s+jameson|lisa\s+ann|mia\s+malkova|emily\s+willis|gabbie\s+carter|autumn\s+falls|violet\s+myers|elsa\s+jean|valentina\s+nappi|brandi\s+love|cory\s+chase|kendra\s+lust|alexis\s+texas|dani\s+daniels|gianna\s+michaels|asa\s+akira|hitomi\s+tanaka|yua\s+mikami|eimi\s+fukada|rae\s+lil\s+black|sweetie\s+fox|lena\s+paul|melody\s+marks|kira\s+noir|maitland\s+ward|savanna\s+sixx|skylar\s+vox|blake\s+blossom|jia\s+lissa|leah\s+gotti|dillion\s+harper|remy\s+lacroix|tori\s+black|nicole\s+aniston|kelsi\s+monroe|mandy\s+muse|johnny\s+sins)\b/i,
   /\b(ssis|ipx|stars|midv|fsdss|abp|abw|sone|jur|jul|roe|pred|mide|miad|ebod|pppd|snis|adn|rbd|ssni|ipz|apns|mird|wanZ|meyd)-\d{3,4}\b/i,
 ];
@@ -611,6 +635,30 @@ export async function detectSearchIntent(
     safeSearchOff?: boolean;
   } = {}
 ): Promise<DetectedIntentResult> {
+  // When safeSearchOff === true and (requestedCategory === 'unfiltered' OR isExplicitAdultVideoQuery(query)),
+  // resolve to 'unfiltered' BEFORE 'anime' so explicit adult queries aren't misrouted as mainstream SFW 'anime'.
+  if (
+    options.safeSearchOff === true &&
+    (options.requestedCategory === 'unfiltered' || isExplicitAdultVideoQuery(query))
+  ) {
+    const unfilteredHits = findMatchedTerms(String(query || ''), UNFILTERED_HEURISTIC_PATTERNS);
+    const profile = SEARCH_PROFILES.unfiltered;
+    const reason =
+      options.requestedCategory === 'unfiltered'
+        ? `Selected category profile: ${profile.label}`
+        : `Matched explicit adult/18+/NSFW keywords (${unfilteredHits.slice(0, 3).join(', ') || '18+'})`;
+    return {
+      category: 'unfiltered',
+      resolvedCategory: 'unfiltered',
+      reason,
+      intentReason: reason,
+      profile,
+      confidence: 'high',
+      source: options.requestedCategory === 'unfiltered' ? 'explicit' : 'heuristic',
+      matchedKeywords: unfilteredHits,
+    };
+  }
+
   let heuristicResult = detectSearchIntentHeuristics(
     query,
     options.requestedCategory || 'auto',

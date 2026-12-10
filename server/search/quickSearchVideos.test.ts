@@ -5,6 +5,10 @@ import {
   fetchYouTubeDataApiVideos,
 } from './freeProviders';
 import {
+  detectSearchIntent,
+  isExplicitAdultVideoQuery,
+} from './intentRouter';
+import {
   isBlockedByPermanentMinorSafetyGuard,
   runQaFusionPipeline,
 } from './qaEngine';
@@ -143,9 +147,8 @@ test('fetchYouTubeDataApiVideos caches nextPageToken per query|safeSearchOff|pag
   );
 });
 
-test('runQaFusionPipeline fixes Vimeo/Dailymotion 2-card starvation when nonVimeoDmCount < 4 and matches title + snippet', () => {
-  // Only 1 non-Vimeo/DM result + 5 Dailymotion results where keywords appear across title + snippet
-  const sparsePool = [
+test('runQaFusionPipeline checks ONLY title and URL path slug (never snippet) and enforces strict title overlap (>= 0.5) on SFW social hosts', () => {
+  const pool = [
     {
       title: 'Samurai Champloo Opening Creditless',
       url: 'https://www.youtube.com/watch?v=4OuRajFzMYI',
@@ -154,26 +157,46 @@ test('runQaFusionPipeline fixes Vimeo/Dailymotion 2-card starvation when nonVime
       displayDomain: 'youtube.com',
       engine: 'youtube',
     },
+    // Dailymotion items with >= 0.5 title overlap when nonVimeoDmCount < 4 (all 5 survive up to 12 cap)
     ...Array.from({ length: 5 }, (_, idx) => ({
-      title: `Episode ${idx + 1} Full HD Stream`,
+      title: `Samurai Champloo Episode ${idx + 1} Full HD Stream`,
       url: `https://www.dailymotion.com/video/x8samurai${idx + 1}`,
-      snippet: `Samurai Champloo classic anime episode ${idx + 1} soundtrack`,
+      snippet: `Classic anime episode ${idx + 1} soundtrack`,
       thumbnail: `https://www.dailymotion.com/thumbnail/video/x8samurai${idx + 1}`,
       displayDomain: 'dailymotion.com',
       engine: 'dailymotion',
     })),
+    // TikTok spam that ONLY matches in snippet via background music credit (must be rejected!)
+    {
+      title: 'GRWM morning routine coffee vlog #fyp #viral',
+      url: 'https://www.tiktok.com/@creator/video/73918273918273',
+      snippet: 'original sound - samurai champloo episode lofi beat',
+      thumbnail: 'https://p16-sign.tiktokcdn.com/thumb.jpg',
+      displayDomain: 'tiktok.com',
+      engine: 'searxng',
+    },
+    // YouTube spam that ONLY matches in channel bio snippet (must be rejected!)
+    {
+      title: 'Top 10 Fortnite Skins Ranked 2025',
+      url: 'https://www.youtube.com/watch?v=spam999111',
+      snippet: 'Channel bio: I love samurai champloo episode reactions and gaming clips!',
+      thumbnail: 'https://i.ytimg.com/vi/spam999111/hqdefault.jpg',
+      displayDomain: 'youtube.com',
+      engine: 'youtube',
+    },
   ];
 
-  const outcome = runQaFusionPipeline(sparsePool, {
+  const outcome = runQaFusionPipeline(pool, {
     query: 'samurai champloo episode',
     tab: 'videos',
     isVideoSearch: true,
     safeSearchOff: false,
   });
 
-  // Because nonVimeoDmCount is 1 (< 4), all 5 Dailymotion items should survive (up to 12 cap)
-  // AND snippet matching ensures "Episode N Full HD Stream" with snippet "Samurai Champloo..." is not wiped out!
+  // The 1 valid YouTube + 5 valid Dailymotion survive (6 total); the TikTok audio-credit & YouTube channel-bio spam are dropped
   assert.equal(outcome.items.length, 6);
+  assert.ok(!outcome.items.some((i) => i.url.includes('tiktok.com')));
+  assert.ok(!outcome.items.some((i) => i.url.includes('spam999111')));
 
   // Verify permanent minor safety guard remains 100% active
   assert.equal(
@@ -183,4 +206,97 @@ test('runQaFusionPipeline fixes Vimeo/Dailymotion 2-card starvation when nonVime
     ),
     true
   );
+});
+
+test('isExplicitAdultVideoQuery routes unfiltered before anime when safeSearchOff === true and drops/demotes TikTok & YouTube noise', async () => {
+  assert.equal(isExplicitAdultVideoQuery('hentai anime uncensored'), true);
+  assert.equal(isExplicitAdultVideoQuery('hanime episode 1'), true);
+  assert.equal(isExplicitAdultVideoQuery('frieren beyond journeys end trailer'), false);
+
+  const intentWhenSafeOff = await detectSearchIntent('hentai anime episode 1', {
+    requestedCategory: 'auto',
+    safeSearchOff: true,
+    useGeminiFallback: false,
+  });
+  assert.equal(
+    intentWhenSafeOff.resolvedCategory,
+    'unfiltered',
+    'Explicit adult query with safeSearchOff=true must resolve to unfiltered BEFORE anime'
+  );
+
+  const intentWhenSafeOn = await detectSearchIntent('hentai anime episode 1', {
+    requestedCategory: 'auto',
+    safeSearchOff: false,
+    useGeminiFallback: false,
+  });
+  assert.notEqual(
+    intentWhenSafeOn.resolvedCategory,
+    'unfiltered',
+    'When Global Safe Mode is ON (safeSearchOff=false), must never resolve to unfiltered'
+  );
+
+  // When >= 4 dedicated adult/animated video results exist, TikTok and YouTube must be dropped
+  const unfilteredVideoPool = [
+    {
+      title: 'Hentai Episode 1 Uncensored HD',
+      url: 'https://hanime.tv/videos/hentai/episode-1',
+      snippet: 'Watch full animated video',
+      thumbnail: 'https://hanime.tv/thumb1.jpg',
+      displayDomain: 'hanime.tv',
+      engine: 'searxng',
+    },
+    {
+      title: 'Hentai Episode 2 Subbed',
+      url: 'https://hdhentai.tv/watch/hentai-episode-2',
+      snippet: 'HD stream',
+      thumbnail: 'https://hdhentai.tv/thumb2.jpg',
+      displayDomain: 'hdhentai.tv',
+      engine: 'searxng',
+    },
+    {
+      title: 'Hentai Episode 3 Full',
+      url: 'https://saradahentai.com/video/hentai-episode-3',
+      snippet: 'Stream online',
+      thumbnail: 'https://saradahentai.com/thumb3.jpg',
+      displayDomain: 'saradahentai.com',
+      engine: 'searxng',
+    },
+    {
+      title: 'Hentai Episode 4 Archive',
+      url: 'https://www.pornhub.com/view_video.php?viewkey=ph66554433',
+      snippet: 'Full video',
+      thumbnail: 'https://phncdn.com/thumb4.jpg',
+      displayDomain: 'pornhub.com',
+      engine: 'duckduckgo_videos',
+    },
+    {
+      title: 'Hentai Episode Reaction Meme',
+      url: 'https://www.tiktok.com/@memer/video/1122334455',
+      snippet: 'Funny reaction',
+      thumbnail: 'https://tiktokcdn.com/thumb5.jpg',
+      displayDomain: 'tiktok.com',
+      engine: 'searxng',
+    },
+    {
+      title: 'Hentai Episode Review & Commentary',
+      url: 'https://www.youtube.com/watch?v=ytnoise123',
+      snippet: 'Commentary',
+      thumbnail: 'https://i.ytimg.com/vi/ytnoise123/hqdefault.jpg',
+      displayDomain: 'youtube.com',
+      engine: 'youtube',
+    },
+  ];
+
+  const fused = runQaFusionPipeline(unfilteredVideoPool, {
+    query: 'hentai episode',
+    category: 'unfiltered',
+    tab: 'videos',
+    isVideoSearch: true,
+    safeSearchOff: true,
+  });
+
+  assert.equal(fused.items.length, 4, 'TikTok and YouTube must be dropped when >= 4 non-SFW-social video results exist');
+  assert.ok(!fused.items.some((item) => item.displayDomain === 'tiktok.com'));
+  assert.ok(!fused.items.some((item) => item.displayDomain === 'youtube.com'));
+  assert.equal(fused.items[0].displayDomain, 'hanime.tv');
 });

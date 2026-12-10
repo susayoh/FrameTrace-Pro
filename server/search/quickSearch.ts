@@ -19,6 +19,7 @@ import {
   CustomBoostDomainsMap,
   detectSearchIntent,
   getSearchProfile,
+  isExplicitAdultVideoQuery,
   isValidSearchCategory,
   normalizeDomainList,
   SearchCategory,
@@ -27,6 +28,7 @@ import {
 } from './intentRouter';
 import {
   calculateKeywordMatch,
+  extractUrlPathSlugText,
   fetchZeroKeyDuckDuckGoFallback,
   filterVisualMatchesForSafeMode,
   isAiGeneratorAdBaitOrInfographicSpam,
@@ -36,11 +38,14 @@ import {
   isExplicitNsfwResultOnSfwSearch,
   isGifImageUrl,
   isImageSpamResult,
+  isMainstreamSfwSocialVideoPlatform,
+  isStrictTitleOverlapSfwSocialHost,
   isUnfilteredVideoFalsePositive,
   isVimeoOrDailymotionResult,
   isVimeoResult,
   isWikimediaDomainOrVideoNoise,
   QaTelemetrySummary,
+  queryExplicitlyNamesPlatform,
   runQaFusionPipeline,
 } from './qaEngine';
 import {
@@ -844,9 +849,27 @@ async function querySearxngCategory(opts: {
     filtered = preFilterCandidates.filter((item) => {
       if (shouldDropVimeo && isVimeoResult(item.url, item.displayDomain)) return false;
       const isVimeoOrDm = isVimeoOrDailymotionResult(item.url, item.displayDomain);
+      const isSfwSocialHost = isStrictTitleOverlapSfwSocialHost(item.url, item.displayDomain);
+      const explicitPlatform = queryExplicitlyNamesPlatform(
+        matchQuery,
+        item.url,
+        item.displayDomain
+      );
+
+      // For SFW social/short-form hosts (youtube.com, youtu.be, tiktok.com, dailymotion.com, instagram.com, facebook.com),
+      // require strict title overlap (>= 0.5) unless the user explicitly included that platform name in the query.
+      if (isSfwSocialHost && !explicitPlatform) {
+        const titleOnlyMatch = calculateKeywordMatch(matchQuery, item.title);
+        if (titleOnlyMatch < 0.5) {
+          return false;
+        }
+      }
+
+      // Check ONLY item.title and URL path slug (NEVER item.snippet — snippets contain TikTok background music names
+      // and YouTube boilerplate channel bios that cause massive false positives).
       const textMatch = calculateKeywordMatch(
         matchQuery,
-        `${item.title} ${item.snippet || ''}`
+        `${item.title} ${extractUrlPathSlugText(item.url)}`
       );
       const minThreshold = isVimeoOrDm && nonVimeoDmCount >= 4 ? 0.65 : 0.25;
       if (
@@ -960,6 +983,7 @@ export async function runQuickSearch(
 
     // Strictly enforce Global Safe Mode: only allow unfiltered results when safeSearchOff === true
     const effectiveSafeSearchOff = opts.safeSearchOff === true;
+    const isExplicitAdultQuery = isExplicitAdultVideoQuery(query);
     const requestedCategory: SearchCategory = isValidSearchCategory(opts.category)
       ? !effectiveSafeSearchOff && opts.category === 'unfiltered'
         ? 'auto'
@@ -973,6 +997,11 @@ export async function runQuickSearch(
     const effectiveCategory =
       !effectiveSafeSearchOff && intent.resolvedCategory === 'unfiltered'
         ? 'general'
+        : effectiveSafeSearchOff &&
+          (requestedCategory === 'unfiltered' ||
+            intent.resolvedCategory === 'unfiltered' ||
+            isExplicitAdultQuery)
+        ? 'unfiltered'
         : intent.resolvedCategory;
     const profile = getSearchProfile(effectiveCategory);
     const blockedDomains = normalizeDomainList(opts.customBlockedDomains);
@@ -1146,7 +1175,10 @@ export async function runQuickSearch(
     let combinedResults: QuickSearchResultItem[] = [];
     let unresponsiveEngines: string[] = [];
     let videoNextCursor: string | undefined;
-    const isUnfiltered = effectiveSafeSearchOff && effectiveCategory === 'unfiltered';
+    const isUnfiltered =
+      effectiveSafeSearchOff &&
+      (effectiveCategory === 'unfiltered' || isExplicitAdultQuery);
+    const queryExplicitlyNamesYouTube = /\b(?:youtube|youtu\.be)\b/i.test(query);
 
     if (tab === 'all') {
       const [searxSettled, ddgSettled, redditSettled] = await Promise.allSettled([
@@ -1186,7 +1218,7 @@ export async function runQuickSearch(
             pageno,
             nextCursor: opts.nextCursor,
           }),
-          isUnfiltered
+          isUnfiltered && !queryExplicitlyNamesYouTube
             ? Promise.resolve([] as FreeProviderSearchItem[])
             : fetchYouTubeDataApiVideos(query, effectiveSafeSearchOff, { pageno }),
           pageno === 1
@@ -1270,6 +1302,9 @@ export async function runQuickSearch(
       const nonVimeoDmCount = finalResults.filter(
         (r) => !isVimeoOrDailymotionResult(r.url, r.displayDomain)
       ).length;
+      const nonSfwSocialCount = finalResults.filter(
+        (r) => !isMainstreamSfwSocialVideoPlatform(r.url, r.displayDomain)
+      ).length;
       const shouldDropVimeo =
         nonVimeoDmCount >= 4 &&
         (effectiveSafeSearchOff ||
@@ -1297,13 +1332,54 @@ export async function runQuickSearch(
         if (shouldDropVimeo && isVimeoResult(item.url, item.displayDomain)) {
           return false;
         }
+        const explicitPlatform = queryExplicitlyNamesPlatform(
+          query,
+          item.url,
+          item.displayDomain
+        );
+        if (
+          isStrictTitleOverlapSfwSocialHost(item.url, item.displayDomain) &&
+          !explicitPlatform
+        ) {
+          if (calculateKeywordMatch(query, item.title) < 0.5) {
+            return false;
+          }
+        }
+        if (
+          isUnfiltered &&
+          nonSfwSocialCount >= 4 &&
+          isMainstreamSfwSocialVideoPlatform(item.url, item.displayDomain) &&
+          !explicitPlatform
+        ) {
+          const host = extractCleanUrlHostname(item.url || item.displayDomain || '');
+          const reg = extractRegistrableDomain(item.url || item.displayDomain || '');
+          if (
+            host === 'tiktok.com' ||
+            host.endsWith('.tiktok.com') ||
+            reg === 'tiktok.com' ||
+            host === 'youtube.com' ||
+            host.endsWith('.youtube.com') ||
+            host === 'youtu.be' ||
+            reg === 'youtube.com' ||
+            reg === 'youtu.be' ||
+            host === 'bilibili.com' ||
+            host.endsWith('.bilibili.com') ||
+            reg === 'bilibili.com' ||
+            host === 'vimeo.com' ||
+            host.endsWith('.vimeo.com') ||
+            reg === 'vimeo.com'
+          ) {
+            return false;
+          }
+        }
         const isVimeoOrDm = isVimeoOrDailymotionResult(item.url, item.displayDomain);
         if (!isVimeoOrDm || queryAsksForVimeoOrDm) {
           return true;
         }
+        // Check ONLY item.title and URL path slug (NEVER item.snippet)
         const textOverlap = calculateKeywordMatch(
           query,
-          `${item.title} ${item.snippet || ''}`
+          `${item.title} ${extractUrlPathSlugText(item.url)}`
         );
         const minOverlap = nonVimeoDmCount >= 4 ? 0.65 : 0.25;
         if (

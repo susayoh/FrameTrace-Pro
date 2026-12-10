@@ -880,8 +880,8 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       aria-modal="true"
       aria-labelledby="settings-drawer-title"
     >
-      <div className="w-full max-w-lg bg-[#22211E] border-l border-[#312F2B] h-full flex flex-col justify-between p-6 shadow-2xl overflow-y-auto">
-        <div className="space-y-5">
+      <div className="w-full max-w-lg bg-[#22211E] border-l border-[#312F2B] h-full flex flex-col justify-between p-4 sm:p-6 shadow-2xl overflow-y-auto">
+        <div className="space-y-4 sm:space-y-5">
           {/* Header */}
           <div className="flex items-center justify-between pb-3.5 border-b border-[#312F2B]">
             <div className="flex items-center gap-2.5">
@@ -964,7 +964,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
           </div>
 
           {(activeTab === 'general' || activeTab === 'cache') && (
-            <div className="space-y-6">
+            <div className="space-y-4 sm:space-y-6">
               {activeTab === 'general' && (
                 <>
               {/* Clean FrameTrace Engine Status Summary */}

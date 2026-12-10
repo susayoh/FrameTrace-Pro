@@ -1425,7 +1425,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
 
       {!loadedImage ? (
         /* Clean, Spacious Empty Dropzone Only (Cropping Canvas, Image Info Card & Forensic Dossier Hidden) */
-        <div className="p-5 sm:p-8 space-y-4">
+        <div className="p-3.5 sm:p-8 space-y-3.5 sm:space-y-4">
           <div
             ref={dropZoneRef}
             data-testid="standalone-image-drop-zone"
@@ -1450,7 +1450,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
               const file = e.dataTransfer.files?.[0];
               if (file) handleImageFileSelected(file);
             }}
-            className={`relative rounded-xl border-2 border-dashed p-8 sm:p-12 flex flex-col items-center justify-center text-center gap-4 transition-colors select-none ${
+            className={`relative rounded-xl border-2 border-dashed p-5 sm:p-12 flex flex-col items-center justify-center text-center gap-4 transition-colors select-none ${
               isDraggingImage
                 ? 'border-[#D97757] bg-[#D97757]/10'
                 : 'border-[#383530] bg-[#0B0C0E] hover:border-[#D97757]/65'
@@ -1986,7 +1986,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
 
         {/* Right 5 Columns: Image Summary & 1-Click Search */}
         <div className="lg:col-span-5 flex flex-col justify-between divide-y divide-[#312F2B]">
-          <div className="p-5 space-y-3 bg-[#1A1917]/60">
+          <div className="p-3.5 sm:p-5 space-y-3 bg-[#1A1917]/60">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-[#ECEAE4]">
                 Loaded Image Summary
@@ -2019,7 +2019,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
           </div>
 
           {/* What Image Search Finds & External Lookup (or DevTools Engine Checkboxes when unlocked) */}
-          <div className="p-5 flex-1 space-y-3">
+          <div className="p-3.5 sm:p-5 flex-1 space-y-3">
             <span className="text-xs font-semibold text-[#ECEAE4] block">
               {showDevToolsMode ? 'Reverse Image Search Engines (DevTools)' : 'What This Search Finds'}
             </span>
@@ -2121,7 +2121,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
           </div>
 
           {/* Run Standalone Reverse Image Search Button */}
-          <div className="p-5 bg-[#1A1917] space-y-2.5">
+          <div className="p-3.5 sm:p-5 bg-[#1A1917] space-y-2.5">
             <button
               type="button"
               data-testid="run-standalone-image-search-btn"
@@ -2280,7 +2280,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
           className="divide-y divide-[#312F2B]"
         >
           {/* Attribution Header & Executive Summary */}
-          <div className="p-5 sm:p-6 bg-[#1A1917]/40 space-y-3.5">
+          <div className="p-3.5 sm:p-6 bg-[#1A1917]/40 space-y-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-[#A6A29A]">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[#D97757] font-semibold">
@@ -2491,7 +2491,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
             imageGeminiReport.subjectProfiles.length > 0 && (
               <div
                 data-testid="subject-visual-aesthetic-profile-section"
-                className="p-5 sm:p-6 bg-[#171614] space-y-4"
+                className="p-3.5 sm:p-6 bg-[#171614] space-y-3.5 sm:space-y-4"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -2737,7 +2737,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
           {/* 3-Column Evidence Breakdown: OCR Text, Visual Entities, Grounded Web Sources & Verified Visual/Web Matches */}
           <div className="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-[#312F2B]">
             {/* Col 1: OCR & Visual Clues */}
-            <div className="p-5 space-y-3">
+            <div className="p-3.5 sm:p-5 space-y-3">
               <h4 className="text-xs font-mono font-medium text-[#A6A29A]">
                 DETECTED WATERMARKS, OCR &amp; VISUAL CLUES
               </h4>
@@ -2776,7 +2776,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
             </div>
 
             {/* Col 2: Grounded Web Sources & Search Queries */}
-            <div className="p-5 space-y-3">
+            <div className="p-3.5 sm:p-5 space-y-3">
               <h4 className="text-xs font-mono font-medium text-[#A6A29A]">
                 VERIFIED WEB ORIGINS &amp; SLUG QUERIES
               </h4>
@@ -2837,7 +2837,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
             </div>
 
             {/* Col 3: Ranked Real Verified Visual & Web Matches for Still Image */}
-            <div className="p-5 space-y-3">
+            <div className="p-3.5 sm:p-5 space-y-3">
               {(() => {
                 const verifiedMatches = imageLensMatches.filter(
                   (m) =>
@@ -3021,7 +3021,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
             return (
               <div
                 data-testid="standalone-image-web-intelligence"
-                className="p-5 bg-[#1A1917]/35 space-y-4"
+                className="p-3.5 sm:p-5 bg-[#1A1917]/35 space-y-3.5 sm:space-y-4"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">

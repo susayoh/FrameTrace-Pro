@@ -200,7 +200,7 @@ export const D3ScrubberHeatmap: React.FC<D3ScrubberHeatmapProps> = ({
   return (
     <div
       data-testid="d3-scrubber-heatmap"
-      className="px-5 py-2.5 border-t border-[#2A2824] bg-[#161513] space-y-1.5"
+      className="px-3.5 sm:px-5 py-2 sm:py-2.5 border-t border-[#2A2824] bg-[#161513] space-y-1.5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
         <div className="flex flex-wrap items-center gap-2">

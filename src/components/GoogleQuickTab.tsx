@@ -49,7 +49,8 @@ type QuickCategory =
   | 'movies_tv'
   | 'gaming'
   | 'music'
-  | 'social';
+  | 'social'
+  | 'unfiltered';
 
 const CATEGORY_PILLS: { id: QuickCategory; label: string }[] = [
   { id: 'auto', label: 'Auto' },
@@ -1596,8 +1597,10 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
     ) => {
       const trimmed = query.trim();
       if (!trimmed) return;
-      const effectiveCategory = overrides?.category ?? category;
+      const rawCategory = overrides?.category ?? category;
       const effectiveSafeSearch = !globalSafeMode;
+      const effectiveCategory: QuickCategory =
+        globalSafeMode && rawCategory === 'unfiltered' ? 'auto' : rawCategory;
 
       setLoading(true);
       setError(null);
@@ -1700,8 +1703,13 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
 
   const prevGlobalSafeModeRef = useRef<boolean>(globalSafeMode);
   useEffect(() => {
+    if (globalSafeMode && category === 'unfiltered') {
+      setCategory('auto');
+    }
     if (prevGlobalSafeModeRef.current === globalSafeMode) return;
     prevGlobalSafeModeRef.current = globalSafeMode;
+    const nextCat: QuickCategory =
+      globalSafeMode && category === 'unfiltered' ? 'auto' : category;
     const activeQ = (currentQuery || inputValue).trim();
     if (!hasSearched || !activeQ) return;
     seenMediaKeysRef.current = new Map();
@@ -1711,8 +1719,8 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
     bufferedImagesRef.current = [];
     setPageno(1);
     setEndOfResultsReached(false);
-    void doSearch(activeQ, activeTab, 1);
-  }, [globalSafeMode, hasSearched, currentQuery, inputValue, activeTab, doSearch]);
+    void doSearch(activeQ, activeTab, 1, { category: nextCat });
+  }, [globalSafeMode, category, hasSearched, currentQuery, inputValue, activeTab, doSearch]);
 
   const handleLoadMoreImages = async () => {
     if (loading || loadingMore || endOfResultsReached || !currentQuery) return;
@@ -2264,20 +2272,28 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
 
   // ─── Render ───────────────────────────────────────────────────────────────
 
+  const visibleCategoryPills: { id: QuickCategory; label: string }[] = !globalSafeMode
+    ? [...CATEGORY_PILLS, { id: 'unfiltered', label: 'Unfiltered' }]
+    : CATEGORY_PILLS;
+
   const renderCategoryPills = (centered = false) => (
     <div
       className={`flex flex-wrap items-center gap-1.5 ${centered ? 'justify-center mt-3 max-w-xl w-full' : ''}`}
     >
-      {CATEGORY_PILLS.map((pill) => {
+      {visibleCategoryPills.map((pill) => {
         const isActive = category === pill.id;
+        const isUnfilteredPill = pill.id === 'unfiltered';
         return (
           <button
             key={pill.id}
             type="button"
+            data-testid={`quick-category-${pill.id}`}
             onClick={() => handleCategoryChange(pill.id)}
             className={`px-2.5 py-1 text-[11px] font-mono rounded-full border transition-colors ${
               isActive
-                ? 'bg-[#D4A853]/20 text-[#D4A853] border-[#D4A853]/60 font-semibold'
+                ? isUnfilteredPill
+                  ? 'bg-rose-500/20 text-rose-200 border-rose-400/60 font-semibold'
+                  : 'bg-[#D4A853]/20 text-[#D4A853] border-[#D4A853]/60 font-semibold'
                 : 'bg-[#1A1917] text-[#A6A29A] hover:text-[#ECEAE4] border-[#2C2A26] hover:border-[#3A3733]'
             }`}
           >

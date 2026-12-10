@@ -1022,12 +1022,12 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
   }, [streamingTelemetry, hybridSearchMode, geminiReport, lensMatches, localCacheMatch]);
 
   return (
-    <div id="results-dashboard" className="space-y-6">
+    <div id="results-dashboard" className="space-y-4 sm:space-y-6">
       {/* Tier 0 — Local Instant Fingerprint Index Match Banner (Hidden by default unless in AI Check & DevTools or DevTools toggled ON) */}
       {(activeResultsSubTab === 'devtools' || Boolean(showDevToolsMode)) && localCacheMatch?.hit && localCacheMatch.entry && (
         <div
           data-testid="tier0-local-cache-hit-banner"
-          className="px-5 py-3.5 rounded-lg bg-[#1A231E] border border-emerald-500/60 flex flex-wrap items-center justify-between gap-3 shadow-md"
+          className="px-3.5 sm:px-5 py-3 sm:py-3.5 rounded-lg bg-[#1A231E] border border-emerald-500/60 flex flex-wrap items-center justify-between gap-3 shadow-md"
         >
           <div className="flex items-start sm:items-center gap-3 min-w-0 max-w-full">
             <span className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 shrink-0">
@@ -1510,7 +1510,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
       )}
 
       {/* Results Dashboard Header: Sleek 3-Tab Switcher & Export Actions Bar */}
-      <div className="bg-[#22211E] border border-[#312F2B] rounded-lg px-5 py-4 space-y-3">
+      <div className="bg-[#22211E] border border-[#312F2B] rounded-lg px-3.5 sm:px-5 py-3 sm:py-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-2">
             <h2 className="text-base sm:text-lg font-serif-editorial font-semibold text-[#ECEAE4] tracking-tight">
@@ -1837,7 +1837,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
         aria-label="Raw Visual Matches from Google Lens and Yandex Ranked by Frame Hit Count"
         className="bg-[#22211E] border border-[#D97757]/60 rounded-lg overflow-hidden shadow-md"
       >
-        <div className="px-6 py-4 bg-[#141311] border-b border-[#312F2B] flex flex-wrap items-center justify-between gap-4">
+        <div className="px-3.5 sm:px-6 py-3 sm:py-4 bg-[#141311] border-b border-[#312F2B] flex flex-wrap items-center justify-between gap-3 sm:gap-4">
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="px-2 py-0.5 rounded bg-[#D97757]/20 border border-[#D97757]/60 text-[10px] font-mono font-bold text-[#D97757]">
@@ -1871,7 +1871,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
           </div>
         </div>
 
-        <div className="p-6">
+        <div className="p-3.5 sm:p-6">
           {rawVisualMatchesRanked.length > 0 ? (
             <div
               data-testid="raw-visual-matches-grid"
@@ -2053,7 +2053,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
           {isDeepSearchActive && (
             <div
               data-testid="deepsearch-report-banner"
-              className="px-6 py-3 bg-[#141311] border-b border-[#312F2B] flex flex-wrap items-center justify-between gap-3"
+              className="px-3.5 sm:px-6 py-2.5 sm:py-3 bg-[#141311] border-b border-[#312F2B] flex flex-wrap items-center justify-between gap-3"
             >
               <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
                 <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#D97757]/15 border border-[#D97757]/40 text-[#D97757] font-semibold">
@@ -2091,7 +2091,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
           )}
 
           {/* Report Header */}
-          <div className="px-6 py-5 border-b border-[#312F2B] flex flex-wrap items-start justify-between gap-4">
+          <div className="px-3.5 sm:px-6 py-3.5 sm:py-5 border-b border-[#312F2B] flex flex-wrap items-start justify-between gap-3 sm:gap-4">
             <div className="space-y-1.5">
               <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-[#A6A29A]">
                 <span className="text-[#D97757] font-medium">
@@ -2178,7 +2178,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
           {/* Executive Summary with Expand/Collapse Toggle & Detailed Findings */}
           <div
             data-testid="executive-summary-section"
-            className="px-6 py-5 border-b border-[#312F2B] bg-[#1A1917]/50 space-y-3.5"
+            className="px-3.5 sm:px-6 py-3.5 sm:py-5 border-b border-[#312F2B] bg-[#1A1917]/50 space-y-3.5"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -2291,7 +2291,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
             (geminiReport.matchVariants && geminiReport.matchVariants.length > 0)) && (
             <div
               data-testid="deepsearch-variants-section"
-              className="px-6 py-4 border-b border-[#312F2B] bg-[#1A1917]/25 space-y-3"
+              className="px-3.5 sm:px-6 py-3 sm:py-4 border-b border-[#312F2B] bg-[#1A1917]/25 space-y-3"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -2367,7 +2367,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
           {/* 3-Column Hairline Forensic Evidence Grid (No Boxes Inside Boxes) */}
           <div className="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-[#312F2B] border-b border-[#312F2B]">
             {/* Column 1: Visible Text, Captions & Logos */}
-            <div className="p-5 space-y-2.5">
+            <div className="p-3.5 sm:p-5 space-y-2.5">
               <h3 className="text-xs font-mono font-medium text-[#A6A29A]">
                 VISIBLE TEXT &amp; WATERMARKS
               </h3>
@@ -2387,7 +2387,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
             </div>
 
             {/* Column 2: Spoken Quotes, Dialogue & Audio Lyrics */}
-            <div className="p-5 space-y-2.5">
+            <div className="p-3.5 sm:p-5 space-y-2.5">
               <h3 className="text-xs font-mono font-medium text-[#A6A29A]">
                 DIALOGUE QUOTES &amp; LYRICS
               </h3>
@@ -2407,7 +2407,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
             </div>
 
             {/* Column 3: Key Visual Clues */}
-            <div className="p-5 space-y-2.5">
+            <div className="p-3.5 sm:p-5 space-y-2.5">
               <h3 className="text-xs font-mono font-medium text-[#A6A29A]">
                 VISUAL ENTITIES &amp; SETTING
               </h3>
@@ -2438,7 +2438,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
           {clickableClueChips.length > 0 && (
             <div
               data-testid="clickable-clue-chips-bar"
-              className="px-6 py-4 border-b border-[#312F2B] bg-[#141311]/90 space-y-3"
+              className="px-3.5 sm:px-6 py-3 sm:py-4 border-b border-[#312F2B] bg-[#141311]/90 space-y-3"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -2538,7 +2538,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
           {/* Expanded Web Intelligence, Credits, Press Mentions & Cross-Platform Footprint */}
           <div
             data-testid="expanded-web-intelligence-section"
-            className="border-b border-[#312F2B] bg-[#1A1917]/40 p-5 space-y-4"
+            className="border-b border-[#312F2B] bg-[#1A1917]/40 p-3.5 sm:p-5 space-y-3.5 sm:space-y-4"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -2767,7 +2767,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
 
           {/* Automated Domain Clustering of Grounded Web Sources & Verification Queries */}
           <div className="border-t border-[#312F2B]">
-            <div className="p-5 space-y-4">
+            <div className="p-3.5 sm:p-5 space-y-3.5 sm:space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h3 className="text-xs font-mono font-semibold text-[#ECEAE4] uppercase">
@@ -2920,7 +2920,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
           {/* Bookmarked Video Timestamps in Forensic Report */}
           <div
             data-testid="forensic-report-bookmarks"
-            className="px-6 py-4 border-t border-[#312F2B] bg-[#1A1917]/40 space-y-3"
+            className="px-3.5 sm:px-6 py-3 sm:py-4 border-t border-[#312F2B] bg-[#1A1917]/40 space-y-3"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -2983,7 +2983,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
 
       {/* Tab 2 (🔍 Clues & Charts): Visual Match Type Distribution Donut Chart & D3 Timeline Match Distribution */}
       {activeResultsSubTab === 'clues' && (
-        <div data-testid="clues-and-charts-visualizations" className="space-y-6">
+        <div data-testid="clues-and-charts-visualizations" className="space-y-4 sm:space-y-6">
           <MatchTypeDistributionCard
             lensMatches={platformFilteredMatches}
             activeMatchType={activeMatchType}
@@ -3007,13 +3007,13 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
 
       {/* Tab 1 (✨ Overview & Matches): Single Deduplicated "Matched Sources" Grid Combining Raw Visual Matches & Grounded Web Sources */}
       {activeResultsSubTab === 'overview' && (
-      <div id="visual-matches-panel" className="space-y-6">
+      <div id="visual-matches-panel" className="space-y-4 sm:space-y-6">
         <section
           aria-label="Matched Web and Video Sources"
           data-testid="unified-matched-sources-section"
           className="bg-[#22211E] border border-[#312F2B] rounded-lg overflow-hidden"
         >
-          <div className="px-6 py-4 border-b border-[#312F2B] flex flex-col gap-3">
+          <div className="px-3.5 sm:px-6 py-3 sm:py-4 border-b border-[#312F2B] flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
                 <h2 className="text-base font-serif-editorial font-semibold text-[#ECEAE4] tracking-tight">
@@ -3088,7 +3088,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
           {lensError && unifiedDeduplicatedMatches.length === 0 && (
             <div
               role="alert"
-              className="mx-6 mt-5 p-4 rounded-md bg-[#D97757]/10 border border-[#D97757]/40 flex flex-wrap items-center justify-between gap-4"
+              className="mx-3.5 sm:mx-6 mt-3.5 sm:mt-5 p-3 sm:p-4 rounded-md bg-[#D97757]/10 border border-[#D97757]/40 flex flex-wrap items-center justify-between gap-4"
             >
               <div className="flex items-start gap-3">
                 <AlertTriangle className="w-4 h-4 text-[#D97757] shrink-0 mt-0.5" />
@@ -3105,7 +3105,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
           )}
 
           {/* Match Rows / Grid */}
-          <div className="p-6">
+          <div className="p-3.5 sm:p-6">
             {filteredMatches.length > 0 ? (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {filteredMatches.map((match, idx) => {
@@ -3380,7 +3380,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
           data-testid="engine-comparison-conflict-panel"
           className="bg-[#22211E] border border-[#D4A853]/50 rounded-lg overflow-hidden"
         >
-          <div className="px-6 py-4 bg-[#1A1917] border-b border-[#312F2B] flex flex-wrap items-center justify-between gap-4">
+          <div className="px-3.5 sm:px-6 py-3 sm:py-4 bg-[#1A1917] border-b border-[#312F2B] flex flex-wrap items-center justify-between gap-3 sm:gap-4">
             <div className="flex items-center gap-2.5">
               <GitCompare className="w-4 h-4 text-[#D97757] shrink-0" />
               <div>
@@ -3439,7 +3439,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
 
           <div
             data-testid="engine-conflict-detection-highlight"
-            className={`px-6 py-3.5 border-b flex flex-wrap items-center justify-between gap-3 ${
+            className={`px-3.5 sm:px-6 py-3 sm:py-3.5 border-b flex flex-wrap items-center justify-between gap-3 ${
               engineComparison.hasConflict
                 ? 'bg-amber-950/35 border-amber-500/40'
                 : 'bg-emerald-950/25 border-emerald-500/35'
@@ -3480,7 +3480,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
           <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-[#312F2B]">
             <div
               data-testid="engine-comparison-gemini-col"
-              className="p-5 space-y-3.5 bg-[#1A1917]/50"
+              className="p-3.5 sm:p-5 space-y-3.5 bg-[#1A1917]/50"
             >
               <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[#2A2824]">
                 <div className="flex items-center gap-2">
@@ -3555,7 +3555,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
 
             <div
               data-testid="engine-comparison-lens-col"
-              className="p-5 space-y-3.5 bg-[#1A1917]/50"
+              className="p-3.5 sm:p-5 space-y-3.5 bg-[#1A1917]/50"
             >
               <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[#2A2824]">
                 <div className="flex items-center gap-2">
@@ -3630,7 +3630,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
 
       {/* Tab 3 (🛡️ AI Check & DevTools): Simple AI Detection Tool & Gemini API Quota Status */}
       {activeResultsSubTab === 'devtools' && (
-      <div id="forensic-anomaly-section" className="space-y-6 pt-2 border-t border-[#2A2824]">
+      <div id="forensic-anomaly-section" className="space-y-4 sm:space-y-6 pt-2 border-t border-[#2A2824]">
         {/* Unified Simple AI Detection Tool Card */}
         <section
           id="anomaly-gallery"
@@ -3639,7 +3639,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
           className="bg-[#22211E] border border-[#312F2B] rounded-lg overflow-hidden divide-y divide-[#312F2B]"
         >
           {/* Part 1: Clear AI Detection Verdict Header & 1-Click Toggle */}
-          <div className="p-5 bg-[#1A1917]/60 flex flex-wrap items-start justify-between gap-4">
+          <div className="p-3.5 sm:p-5 bg-[#1A1917]/60 flex flex-wrap items-start justify-between gap-3 sm:gap-4">
             <div className="flex items-start gap-3 min-w-0">
               <div
                 className={`p-2.5 rounded-md border shrink-0 ${
@@ -3745,7 +3745,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
           {/* Part 2: Simple 3-Stat Overview + Sensitivity Slider */}
           <div
             data-testid="results-dashboard-confidence-threshold-panel"
-            className="p-5 bg-[#1A1917]/30 grid grid-cols-1 lg:grid-cols-12 gap-4 items-center"
+            className="p-3.5 sm:p-5 bg-[#1A1917]/30 grid grid-cols-1 lg:grid-cols-12 gap-3.5 sm:gap-4 items-center"
           >
             {/* 3 Plain-English Summary Metrics */}
             <div className="lg:col-span-7 grid grid-cols-3 gap-3">
@@ -3816,7 +3816,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
           </div>
 
           {/* Part 3: Simple Frame-by-Frame AI Check Results */}
-          <div data-testid="results-anomaly-gallery-view" className="p-5 space-y-4">
+          <div data-testid="results-anomaly-gallery-view" className="p-3.5 sm:p-5 space-y-3.5 sm:space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <h4 className="text-xs font-mono uppercase tracking-wider text-[#ECEAE4] font-semibold">

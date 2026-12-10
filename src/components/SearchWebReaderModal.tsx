@@ -406,7 +406,7 @@ export const SearchWebReaderModal: React.FC<SearchWebReaderModalProps> = ({
             </div>
           </div>
         ) : (
-          <div className="flex-1 overflow-y-auto px-5 sm:px-8 py-6">
+          <div className="flex-1 overflow-y-auto px-3.5 sm:px-8 py-4 sm:py-6">
             {loading && (
               <div className="flex flex-col items-center justify-center py-20 gap-3 text-[#A6A29A]">
                 <Loader2 className="w-6 h-6 animate-spin text-[#D4A853]" />
