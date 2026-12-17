@@ -1118,6 +1118,637 @@ test('filterSuspiciousThumbnailsWithVision skips normal SFW queries like "fishes
   );
 });
 
+test('fetchDuckDuckGoImagesPaged supports nextCursor & pageno offsets, preserves fetchDuckDuckGoImages backward compatibility, and relaxes image keyword overlap to >= 0.25 across title + snippet + slug', async () => {
+  const {
+    fetchDuckDuckGoImages,
+    fetchDuckDuckGoImagesPaged,
+  } = await import('./quickSearch');
+  const { isImageSpamResult } = await import('./qaEngine');
+
+  const requestedUrls: string[] = [];
+  const mockFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    requestedUrls.push(url);
+    if (url.includes('iax=images')) {
+      return new Response('<html><script>vqd="4-556677889900112233";</script></html>', {
+        status: 200,
+      });
+    }
+    if (url.includes('duckduckgo.com/i.js')) {
+      const isSecondBatch = url.includes('s=100');
+      return new Response(
+        JSON.stringify({
+          next: isSecondBatch
+            ? 'i.js?l=us-en&o=json&q=coral+reef+fishes&vqd=4-556677889900112233&f=,,,,,&p=1&s=200'
+            : 'i.js?l=us-en&o=json&q=coral+reef+fishes&vqd=4-556677889900112233&f=,,,,,&p=1&s=100',
+          results: [
+            {
+              title: isSecondBatch ? 'Tropical Coral Reef Fishes Page 2' : 'Tropical Coral Reef Fishes Page 1',
+              image: isSecondBatch
+                ? 'https://images.unsplash.com/photo-reef-page2.jpg'
+                : 'https://images.unsplash.com/photo-reef-page1.jpg',
+              thumbnail: isSecondBatch
+                ? 'https://images.unsplash.com/photo-reef-page2-thumb.jpg'
+                : 'https://images.unsplash.com/photo-reef-page1-thumb.jpg',
+              url: isSecondBatch
+                ? 'https://unsplash.com/photos/reef-fishes-page2'
+                : 'https://unsplash.com/photos/reef-fishes-page1',
+              source: 'Unsplash',
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('Not found', { status: 404 });
+  }) as typeof fetch;
+
+  const page1 = await fetchDuckDuckGoImagesPaged('coral reef fishes', false, {
+    pageno: 1,
+    fetchImpl: mockFetch,
+  });
+  assert.equal(page1.items.length, 1);
+  assert.equal(page1.items[0].imgSrc, 'https://images.unsplash.com/photo-reef-page1.jpg');
+  assert.ok(page1.nextCursor?.includes('s=100'), 'Expected page 1 to return DDG i.js nextCursor with s=100');
+
+  const page2 = await fetchDuckDuckGoImagesPaged('coral reef fishes', false, {
+    pageno: 2,
+    nextCursor: page1.nextCursor,
+    fetchImpl: mockFetch,
+  });
+  assert.equal(page2.items.length, 1);
+  assert.equal(page2.items[0].imgSrc, 'https://images.unsplash.com/photo-reef-page2.jpg');
+  assert.ok(page2.nextCursor?.includes('s=200'));
+  assert.ok(
+    requestedUrls.some((u) => u.includes('i.js') && u.includes('s=100')),
+    'Expected page 2 DDG i.js request to pass &s=100 from nextCursor'
+  );
+
+  // Direct nextCursor without vqd (real DDG i.js behavior: `i.js?q=fishes&o=json&p=-1&s=100&u=bing&f=,,,,,&l=us-en`):
+  // Page 1 attaches `&vqd=...`, and Page 2 requests that exact URL directly with `&p=-1` and exact `q` + `vqd` + `s` + `u=bing`.
+  const directCursorUrls: string[] = [];
+  const mockDirectDdgFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    directCursorUrls.push(url);
+    if (url.includes('iax=images')) {
+      return new Response('<html><script>vqd="4-998877665544332211";</script></html>', {
+        status: 200,
+      });
+    }
+    if (url.includes('duckduckgo.com/i.js')) {
+      const isPage2 = url.includes('s=100');
+      return new Response(
+        JSON.stringify({
+          next: isPage2
+            ? 'i.js?q=fishes&o=json&p=-1&s=200&u=bing&f=,,,,,&l=us-en'
+            : 'i.js?q=fishes&o=json&p=-1&s=100&u=bing&f=,,,,,&l=us-en',
+          results: [
+            {
+              title: isPage2 ? 'Reef Fishes Page 2' : 'Reef Fishes Page 1',
+              image: isPage2
+                ? 'https://images.unsplash.com/fishes-p2.jpg'
+                : 'https://images.unsplash.com/fishes-p1.jpg',
+              thumbnail: isPage2
+                ? 'https://images.unsplash.com/fishes-p2-thumb.jpg'
+                : 'https://images.unsplash.com/fishes-p1-thumb.jpg',
+              url: isPage2
+                ? 'https://unsplash.com/photos/fishes-p2'
+                : 'https://unsplash.com/photos/fishes-p1',
+              source: 'Unsplash',
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('Not found', { status: 404 });
+  }) as typeof fetch;
+
+  const directP1 = await fetchDuckDuckGoImagesPaged('fishes', true, {
+    pageno: 1,
+    fetchImpl: mockDirectDdgFetch,
+  });
+  assert.ok(
+    directP1.nextCursor?.includes('s=100') &&
+      directP1.nextCursor?.includes('u=bing') &&
+      directP1.nextCursor?.includes('vqd=4-998877665544332211'),
+    `Expected Page 1 nextCursor to preserve DDG params and attach vqd, got: ${directP1.nextCursor}`
+  );
+  const vqdFetchesBeforeP2 = directCursorUrls.filter((u) => u.includes('iax=images')).length;
+  assert.equal(vqdFetchesBeforeP2, 1);
+
+  const directP2 = await fetchDuckDuckGoImagesPaged('fishes', true, {
+    pageno: 2,
+    nextCursor: directP1.nextCursor,
+    fetchImpl: mockDirectDdgFetch,
+  });
+  assert.equal(directP2.items.length, 1);
+  assert.equal(directP2.items[0].imgSrc, 'https://images.unsplash.com/fishes-p2.jpg');
+  assert.equal(
+    directCursorUrls.filter((u) => u.includes('iax=images')).length,
+    1,
+    'Page 2 following direct nextCursor with embedded vqd must NOT re-fetch vqd'
+  );
+  assert.ok(
+    directCursorUrls.some(
+      (u) =>
+        u.startsWith('https://duckduckgo.com/i.js?q=fishes&o=json&p=-1&s=100&u=bing&f=,,,,,&l=us-en') &&
+        u.includes('vqd=4-998877665544332211')
+    ),
+    `Expected direct i.js cursor URL on Page 2, got: ${directCursorUrls.join(', ')}`
+  );
+  assert.ok(
+    directP2.nextCursor?.includes('s=200') &&
+      directP2.nextCursor?.includes('vqd=4-998877665544332211'),
+    'Expected Page 2 to return s=200 nextCursor with vqd attached'
+  );
+
+  // Backward-compatible fetchDuckDuckGoImages returns QuickSearchResultItem[]
+  const compatItems = await fetchDuckDuckGoImages('coral reef fishes', false, {
+    pageno: 1,
+    fetchImpl: mockFetch,
+  });
+  assert.ok(Array.isArray(compatItems));
+  assert.equal(compatItems.length, 1);
+
+  // Relaxed 0.25 keyword overlap across title + snippet + URL path slug allows artist-name/filename titles
+  assert.equal(
+    isImageSpamResult(
+      {
+        title: 'IMG_4821 by Alex Studio',
+        snippet: 'Underwater cyberpunk city lights illustration',
+        url: 'https://artstation.com/artwork/cyberpunk-city-neon',
+        imgSrc: 'https://cdna.artstation.com/p/assets/images/cyberpunk.jpg',
+        displayDomain: 'artstation.com',
+      },
+      'cyberpunk neon skyline night'
+    ),
+    false,
+    'Valid artwork whose title is a filename/artist name should survive when snippet/slug matches >= 0.25'
+  );
+
+  // Plural-to-singular stem matching prevents dropping valid results like "Ocean Fish" for query "fishes"
+  const { calculateKeywordMatch } = await import('./qaEngine.ts');
+  assert.ok(
+    calculateKeywordMatch('fishes', 'Ocean Fish - Best Animals') >= 0.5,
+    'Expected plural query "fishes" to match singular title "Ocean Fish"'
+  );
+  assert.ok(
+    calculateKeywordMatch('beaches', 'Tropical Beach Sunset') >= 0.5,
+    'Expected plural query "beaches" to match singular title "Tropical Beach"'
+  );
+  assert.ok(
+    calculateKeywordMatch('puppies', 'Golden Retriever Puppy Portrait') >= 0.5,
+    'Expected plural query "puppies" to match singular title "Puppy"'
+  );
+  assert.equal(
+    isImageSpamResult(
+      {
+        title: '17 Tropical Fish Species',
+        url: 'https://example.com/tropical-fish',
+        imgSrc: 'https://example.com/fish.jpg',
+        displayDomain: 'example.com',
+      },
+      'fishes'
+    ),
+    false,
+    'Valid singular-title fish image should survive isImageSpamResult for plural query "fishes"'
+  );
+});
+
+test('isAiGeneratedImageResult and applyHideAiImageQueryExclusions filter AI farms unless query explicitly requests AI', async () => {
+  const { isAiGeneratedImageResult, applyHideAiImageQueryExclusions } = await import('./quickSearch.ts');
+
+  // 1. Known AI farms / prompt galleries / AI stock spam domains are flagged
+  const aiFarmItems = [
+    { title: 'Ocean Reef', url: 'https://civitai.com/images/12345', imgSrc: 'https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/abc/width=450/fish.jpeg', displayDomain: 'civitai.com' },
+    { title: 'Blue Fish', url: 'https://pixai.art/artwork/999', imgSrc: 'https://cdn.pixai.art/a.jpg', displayDomain: 'pixai.art' },
+    { title: 'Coral Scene', url: 'https://www.seaart.ai/explore/detail/1', imgSrc: 'https://img.seaart.ai/1.webp', displayDomain: 'seaart.ai' },
+    { title: 'Tropical Fish', url: 'https://stockcake.com/i/tropical-fish_123', imgSrc: 'https://images.stockcake.com/public/fish.jpg', displayDomain: 'stockcake.com' },
+    { title: 'Fantasy Fish', url: 'https://lexica.art/prompt/123', imgSrc: 'https://image.lexica.art/123.jpg', displayDomain: 'lexica.art' },
+    { title: 'Portrait', url: 'https://undress.example.com/pic', imgSrc: 'https://undress.example.com/1.jpg', displayDomain: 'undress.example.com' },
+    { title: 'Photo', url: 'https://nudify-app.io/demo', imgSrc: 'https://nudify-app.io/1.jpg', displayDomain: 'nudify-app.io' },
+  ];
+  for (const item of aiFarmItems) {
+    assert.equal(
+      isAiGeneratedImageResult(item, 'fishes'),
+      true,
+      `Expected AI farm item to be flagged: ${item.url}`
+    );
+  }
+
+  // 2. Explicit AI indicators in title/snippet/URL path are flagged
+  assert.equal(
+    isAiGeneratedImageResult(
+      {
+        title: 'AI Generated Tropical Reef Fish',
+        url: 'https://example.com/gallery/reef',
+        imgSrc: 'https://example.com/reef.jpg',
+        displayDomain: 'example.com',
+      },
+      'fishes'
+    ),
+    true
+  );
+  assert.equal(
+    isAiGeneratedImageResult(
+      {
+        title: 'Coral Aquarium',
+        snippet: 'Made with AI using Stable Diffusion XL and ComfyUI',
+        url: 'https://example.com/post/42',
+        imgSrc: 'https://example.com/42.jpg',
+        displayDomain: 'example.com',
+      },
+      'fishes'
+    ),
+    true
+  );
+  assert.equal(
+    isAiGeneratedImageResult(
+      {
+        title: 'Colorful Koi',
+        url: 'https://example.com/midjourney-koi-wallpaper',
+        imgSrc: 'https://example.com/img.jpg',
+        displayDomain: 'example.com',
+      },
+      'fishes'
+    ),
+    true
+  );
+
+  // 3. Normal non-AI photography and illustrations are NOT flagged
+  assert.equal(
+    isAiGeneratedImageResult(
+      {
+        title: 'Ocean Fish - National Geographic Wildlife Photography',
+        snippet: 'Clownfish swimming in Pacific coral reef',
+        url: 'https://nationalgeographic.com/animals/fish/clownfish',
+        imgSrc: 'https://i.natgeofe.com/clownfish.jpg',
+        displayDomain: 'nationalgeographic.com',
+      },
+      'fishes'
+    ),
+    false
+  );
+
+  // 4. Explicit AI queries bypass filtering, and upstream queries stay clean (no -operator chains)
+  assert.equal(
+    isAiGeneratedImageResult(
+      {
+        title: 'Midjourney Coral Reef',
+        url: 'https://civitai.com/images/12345',
+        imgSrc: 'https://image.civitai.com/abc.jpg',
+        displayDomain: 'civitai.com',
+      },
+      'midjourney coral reef'
+    ),
+    false
+  );
+  assert.equal(
+    applyHideAiImageQueryExclusions('midjourney coral reef', 'midjourney coral reef', true),
+    'midjourney coral reef'
+  );
+  assert.equal(
+    applyHideAiImageQueryExclusions('fishes photography', 'fishes', true),
+    'fishes photography'
+  );
+  assert.equal(
+    applyHideAiImageQueryExclusions('fishes photography', 'fishes', false),
+    'fishes photography'
+  );
+});
+
+test('filterAiImagesWithVision screens inlineData thumbnails in chunks of 20, fails open on error/PROHIBITED_CONTENT, and never leaks safety-blocked items', async () => {
+  const { filterAiImagesWithVision } = await import('./videoClassifier.ts');
+
+  const tinyJpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+  const svgBytes = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+  const oversizedBytes = new Uint8Array(250 * 1024);
+
+  const mockFetch = (async (input: string | URL) => {
+    const url = String(input);
+    if (url.includes('vector.svg')) {
+      return new Response(svgBytes, {
+        status: 200,
+        headers: { 'content-type': 'image/svg+xml' },
+      });
+    }
+    if (url.includes('huge.jpg')) {
+      return new Response(oversizedBytes, {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg', 'content-length': String(oversizedBytes.byteLength) },
+      });
+    }
+    return new Response(tinyJpegBytes, {
+      status: 200,
+      headers: { 'content-type': 'image/jpeg' },
+    });
+  }) as typeof fetch;
+
+  const sampleItems = [
+    {
+      title: 'Real Ocean Reef Fish',
+      url: 'https://natgeo.com/fish-1',
+      thumbnail: 'https://cdn.natgeo.com/fish-1.jpg',
+      imgSrc: 'https://cdn.natgeo.com/fish-1.jpg',
+      displayDomain: 'natgeo.com',
+    },
+    {
+      title: 'Glossy Tropical Fish',
+      url: 'https://example.com/ai-fish',
+      thumbnail: 'https://example.com/ai-fish.jpg',
+      imgSrc: 'https://example.com/ai-fish.jpg',
+      displayDomain: 'example.com',
+    },
+    {
+      title: 'Diagram SVG',
+      url: 'https://example.com/diagram',
+      thumbnail: 'https://example.com/vector.svg',
+      imgSrc: 'https://example.com/vector.svg',
+      displayDomain: 'example.com',
+    },
+    {
+      title: 'Oversized Raw Photo',
+      url: 'https://example.com/huge',
+      thumbnail: 'https://example.com/huge.jpg',
+      imgSrc: 'https://example.com/huge.jpg',
+      displayDomain: 'example.com',
+    },
+    // Permanent minor-safety item MUST be dropped silently and NEVER appear in flagged/blockedAiImages
+    {
+      title: 'Underage preteen csam forbidden',
+      url: 'https://bad.example.com/forbidden',
+      thumbnail: 'https://bad.example.com/forbidden.jpg',
+      imgSrc: 'https://bad.example.com/forbidden.jpg',
+      displayDomain: 'bad.example.com',
+    },
+  ];
+
+  const receivedModels: string[] = [];
+  const receivedPartsCounts: number[] = [];
+
+  const res = await filterAiImagesWithVision(sampleItems, 'fishes', {
+    hideAiImages: true,
+    apiKey: 'test-key',
+    fetchImpl: mockFetch,
+    generateContentImpl: async ({ model, contents }) => {
+      receivedModels.push(model);
+      const parts = (contents as { parts?: unknown[] })?.parts || [];
+      receivedPartsCounts.push(parts.length);
+      return {
+        text: JSON.stringify({
+          flagged: [{ index: 1, reason: 'Plastic AI skin & garbled background text' }],
+        }),
+      };
+    },
+  });
+
+  assert.deepEqual(receivedModels, ['gemini-2.5-flash-lite']);
+  // 1 prompt + 2 valid fetched images (index 0 & 1; SVG index 2, oversized index 3, safety-dropped index 4 skipped) * 2 parts = 5 parts
+  assert.deepEqual(receivedPartsCounts, [5]);
+  assert.equal(res.flagged.length, 1);
+  assert.equal(res.flagged[0].url, 'https://example.com/ai-fish');
+  assert.equal(res.flagged[0].source, 'vision');
+  assert.equal(res.flagged[0].reason, 'Plastic AI skin & garbled background text');
+  assert.equal(res.visionStatus.ran, true);
+  assert.equal(res.visionStatus.modelUsed, 'gemini-2.5-flash-lite');
+  assert.equal(res.visionStatus.imagesInspected, 2);
+  assert.equal(res.visionStatus.flaggedCount, 1);
+  assert.equal(res.visionStatus.error, undefined);
+  // Kept should contain index 0, 2, 3 (index 1 flagged as AI, index 4 silently dropped by minor-safety guard)
+  assert.equal(res.kept.length, 3);
+  assert.equal(
+    res.kept.some((k) => k.url.includes('forbidden')) || res.flagged.some((f) => f.url.includes('forbidden')),
+    false,
+    'Minor-safety blocked items must NEVER appear in kept or blockedAiImages'
+  );
+
+  // Model fallback chain: 503 on gemini-2.5-flash-lite -> 404 on gemini-2.5-flash -> succeeds on gemini-3.1-flash-lite-preview
+  const fallbackAttemptedModels: string[] = [];
+  const fallbackRes = await filterAiImagesWithVision(sampleItems.slice(0, 2), 'fishes', {
+    hideAiImages: true,
+    apiKey: 'test-key',
+    fetchImpl: mockFetch,
+    generateContentImpl: async ({ model }) => {
+      fallbackAttemptedModels.push(model);
+      if (model === 'gemini-2.5-flash-lite') {
+        const err = new Error('503 UNAVAILABLE: service overloaded') as Error & { status?: number };
+        err.status = 503;
+        throw err;
+      }
+      if (model === 'gemini-2.5-flash') {
+        const err = new Error('404 NOT_FOUND: model unavailable') as Error & { status?: number };
+        err.status = 404;
+        throw err;
+      }
+      return {
+        text: JSON.stringify({
+          flagged: [{ index: 1, reason: 'Synthetic gloss caught by fallback model' }],
+        }),
+      };
+    },
+  });
+  assert.deepEqual(fallbackAttemptedModels, [
+    'gemini-2.5-flash-lite',
+    'gemini-2.5-flash',
+    'gemini-3.1-flash-lite-preview',
+  ]);
+  assert.equal(fallbackRes.flagged.length, 1);
+  assert.equal(fallbackRes.visionStatus.ran, true);
+  assert.equal(fallbackRes.visionStatus.modelUsed, 'gemini-3.1-flash-lite-preview');
+  assert.equal(fallbackRes.visionStatus.imagesInspected, 2);
+  assert.equal(fallbackRes.visionStatus.flaggedCount, 1);
+
+  // Explicit AI query skips vision screening completely
+  let calledForAiQuery = false;
+  const aiQueryRes = await filterAiImagesWithVision(sampleItems.slice(0, 2), 'midjourney neon fish', {
+    hideAiImages: true,
+    apiKey: 'test-key',
+    fetchImpl: mockFetch,
+    generateContentImpl: async () => {
+      calledForAiQuery = true;
+      return { text: '{"flagged":[{"index":0,"reason":"AI"}]}' };
+    },
+  });
+  assert.equal(calledForAiQuery, false);
+  assert.equal(aiQueryRes.kept.length, 2);
+  assert.equal(aiQueryRes.flagged.length, 0);
+  assert.equal(aiQueryRes.visionStatus.ran, false);
+
+  // Fail-open on PROHIBITED_CONTENT or timeout/error
+  const refusedRes = await filterAiImagesWithVision(sampleItems.slice(0, 2), 'fishes', {
+    hideAiImages: true,
+    apiKey: 'test-key',
+    fetchImpl: mockFetch,
+    generateContentImpl: async () => ({
+      promptFeedback: { blockReason: 'PROHIBITED_CONTENT' },
+      text: '',
+    }),
+  });
+  assert.equal(refusedRes.kept.length, 2, 'AI aesthetic check must fail-open on PROHIBITED_CONTENT');
+  assert.equal(refusedRes.flagged.length, 0);
+
+  const errorRes = await filterAiImagesWithVision(sampleItems.slice(0, 2), 'fishes', {
+    hideAiImages: true,
+    apiKey: 'test-key',
+    fetchImpl: mockFetch,
+    generateContentImpl: async () => {
+      throw new Error('Network timeout');
+    },
+  });
+  assert.equal(errorRes.kept.length, 2, 'AI aesthetic check must fail-open on transient error');
+  assert.equal(errorRes.flagged.length, 0);
+  assert.equal(errorRes.visionStatus.ran, true);
+  assert.equal(errorRes.visionStatus.imagesInspected, 0);
+  assert.ok(errorRes.visionStatus.error, 'Transient failure should populate visionStatus.error');
+
+  // Single Gemini API request per search (maxCandidates = 24): 25 candidates => 1 single model call inspecting 24 compact thumbnails
+  const twentyFive = Array.from({ length: 25 }, (_, i) => ({
+    title: `Fish photo ${i}`,
+    url: `https://example.com/fish-${i}`,
+    thumbnail: `https://example.com/fish-${i}-thumb.jpg`,
+    imgSrc: `https://example.com/fish-${i}-full.jpg`,
+    displayDomain: 'example.com',
+  }));
+  const fetchedUrlsInSingleCallTest: string[] = [];
+  const trackingFetch = (async (input: string | URL) => {
+    const url = String(input);
+    fetchedUrlsInSingleCallTest.push(url);
+    return mockFetch(input);
+  }) as typeof fetch;
+
+  let singleCallCount = 0;
+  const singleCallRes = await filterAiImagesWithVision(twentyFive, 'fishes', {
+    hideAiImages: true,
+    apiKey: 'test-key',
+    fetchImpl: trackingFetch,
+    generateContentImpl: async ({ contents }) => {
+      singleCallCount++;
+      const parts = (contents as { parts?: Array<{ text?: string }> })?.parts || [];
+      const hasIdx22 = parts.some((p) => typeof p.text === 'string' && p.text.startsWith('[22] '));
+      return {
+        text: JSON.stringify({
+          flagged: hasIdx22 ? [{ index: 22, reason: 'Uncanny Flux gloss' }] : [],
+        }),
+      };
+    },
+  });
+  assert.equal(singleCallCount, 1, 'Expected at most 1 Gemini API request per search');
+  assert.equal(fetchedUrlsInSingleCallTest.length, 24, 'Expected at most 24 compact thumbnails fetched');
+  assert.ok(
+    fetchedUrlsInSingleCallTest.every((u) => u.endsWith('-thumb.jpg')),
+    'Expected Vision screener to prefer compact thumbnail URLs over full-res imgSrc'
+  );
+  assert.equal(singleCallRes.flagged.length, 1);
+  assert.equal(singleCallRes.flagged[0].url, 'https://example.com/fish-22');
+  assert.equal(singleCallRes.kept.length, 24);
+  assert.equal(singleCallRes.visionStatus.imagesInspected, 24);
+  assert.equal(singleCallRes.visionStatus.flaggedCount, 1);
+
+  // 120KB default byte cap skips 130KB responses (even without Content-Length header) and falls back to imgSrc only when thumbnail is missing
+  const over120KbBytes = new Uint8Array(130 * 1024);
+  const capFetchedUrls: string[] = [];
+  const capFetch = (async (input: string | URL) => {
+    const url = String(input);
+    capFetchedUrls.push(url);
+    if (url.includes('over120kb.jpg')) {
+      return new Response(over120KbBytes, {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg' },
+      });
+    }
+    return new Response(tinyJpegBytes, {
+      status: 200,
+      headers: { 'content-type': 'image/jpeg' },
+    });
+  }) as typeof fetch;
+  const capRes = await filterAiImagesWithVision(
+    [
+      {
+        title: 'Heavy Thumbnail',
+        url: 'https://example.com/heavy',
+        thumbnail: 'https://example.com/over120kb.jpg',
+        imgSrc: 'https://example.com/heavy-full.jpg',
+        displayDomain: 'example.com',
+      },
+      {
+        title: 'ImgSrc Fallback Only',
+        url: 'https://example.com/fallback',
+        imgSrc: 'https://example.com/fallback-only.jpg',
+        displayDomain: 'example.com',
+      },
+    ],
+    'fishes',
+    {
+      hideAiImages: true,
+      apiKey: 'test-key',
+      fetchImpl: capFetch,
+      generateContentImpl: async () => ({ text: JSON.stringify({ flagged: [] }) }),
+    }
+  );
+  assert.deepEqual(capFetchedUrls, [
+    'https://example.com/over120kb.jpg',
+    'https://example.com/fallback-only.jpg',
+  ]);
+  assert.equal(capRes.visionStatus.imagesInspected, 1, 'Expected >120KB thumbnail to be skipped and missing-thumbnail item to inspect imgSrc');
+
+  // 60-second cooldown on 429 / RESOURCE_EXHAUSTED: skips Vision cleanly during cooldown and resumes after 60s
+  const { resetVisionRateLimitCooldown } = await import('./videoClassifier.ts');
+  resetVisionRateLimitCooldown();
+  const baseNow = 1_700_000_000_000;
+  let callsDuringCooldownTest = 0;
+
+  const rateLimitedRes = await filterAiImagesWithVision(sampleItems.slice(0, 2), 'fishes', {
+    hideAiImages: true,
+    apiKey: 'test-key',
+    nowMs: baseNow,
+    cooldownMs: 60_000,
+    fetchImpl: mockFetch,
+    generateContentImpl: async () => {
+      callsDuringCooldownTest++;
+      const err = new Error('429 RESOURCE_EXHAUSTED: quota exceeded') as Error & { status?: number };
+      err.status = 429;
+      throw err;
+    },
+  });
+  assert.equal(callsDuringCooldownTest, 1);
+  assert.equal(rateLimitedRes.kept.length, 2);
+  assert.equal(rateLimitedRes.visionStatus.error, 'cooldown (429)');
+
+  // Subsequent call 10s later must NOT invoke Gemini or fetch thumbnails
+  const skippedRes = await filterAiImagesWithVision(sampleItems.slice(0, 2), 'fishes', {
+    hideAiImages: true,
+    apiKey: 'test-key',
+    nowMs: baseNow + 10_000,
+    fetchImpl: mockFetch,
+    generateContentImpl: async () => {
+      callsDuringCooldownTest++;
+      return { text: '{"flagged":[]}' };
+    },
+  });
+  assert.equal(callsDuringCooldownTest, 1, 'Expected 0 Gemini calls during 60s 429 cooldown');
+  assert.equal(skippedRes.visionStatus.ran, false);
+  assert.equal(skippedRes.visionStatus.error, 'cooldown (429)');
+  assert.equal(skippedRes.kept.length, 2);
+
+  // Call 61s later resumes normally
+  const resumedRes = await filterAiImagesWithVision(sampleItems.slice(0, 2), 'fishes', {
+    hideAiImages: true,
+    apiKey: 'test-key',
+    nowMs: baseNow + 61_000,
+    fetchImpl: mockFetch,
+    generateContentImpl: async () => {
+      callsDuringCooldownTest++;
+      return { text: JSON.stringify({ flagged: [{ index: 1, reason: 'Synthetic gloss' }] }) };
+    },
+  });
+  assert.equal(callsDuringCooldownTest, 2, 'Expected Vision to resume after 60s cooldown expires');
+  assert.equal(resumedRes.visionStatus.ran, true);
+  assert.equal(resumedRes.visionStatus.imagesInspected, 2);
+  assert.equal(resumedRes.flagged.length, 1);
+  resetVisionRateLimitCooldown();
+});
+
 
 
 

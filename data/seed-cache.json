@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "appVersion": "1.0.1",
+  "appVersion": "1.0.2",
   "exportedAt": "2026-12-07T18:00:00.000Z",
   "environment": "local",
   "entries": [
@@ -10,7 +10,7 @@
       "engine": "serpapi_lens",
       "cachedAt": 1796666400000,
       "ttlMs": 315360000000,
-      "sourceBuildVersion": "1.0.1",
+      "sourceBuildVersion": "1.0.2",
       "label": "Interstellar (2014) — Gargantua Black Hole Relativistic Accretion Disk (IMAX 70mm Still)",
       "cropRegion": {
         "cropX": 0,

@@ -3286,7 +3286,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                                 (typeof import.meta !== 'undefined' &&
                                   (import.meta as unknown as { env?: { VITE_APP_VERSION?: string } }).env
                                     ?.VITE_APP_VERSION) ||
-                                '1.0.1';
+                                '1.0.2';
                               const isLegacy =
                                 Boolean(itemCacheMeta.isLegacyBuild) ||
                                 (Boolean(itemCacheMeta.sourceBuildVersion) &&

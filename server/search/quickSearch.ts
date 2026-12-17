@@ -69,7 +69,10 @@ import {
   FreeProviderSearchItem,
 } from './freeProviders';
 import {
+  AiVisionScreenerStatus,
+  BlockedAiImageRecord,
   classifyVideoResult,
+  filterAiImagesWithVision,
   filterSuspiciousThumbnailsWithVision,
   isBlockedByPermanentAbuseGuard,
   isBlurredBingOvpAdultThumbnail,
@@ -82,6 +85,7 @@ export {
   deduplicateResults,
   extractCleanUrlHostname,
   extractRegistrableDomain,
+  filterAiImagesWithVision,
   filterSuspiciousThumbnailsWithVision,
   isAllowedTaggedArtBooruHost,
   isBlockedAnimatedOrBooruNsfw,
@@ -100,6 +104,7 @@ export {
   unwrapSearchRedirectUrl,
   upgradeMediaThumbnailResolution,
 };
+export type { AiVisionScreenerStatus, BlockedAiImageRecord };
 
 // ─── Public types ────────────────────────────────────────────────────────────
 
@@ -120,6 +125,8 @@ export interface QuickSearchOptions {
   customBlockedDomains?: string[] | string;
   /** Custom boosted domains per category or flat list */
   customBoostDomains?: CustomBoostDomainsMap | string[] | string;
+  /** Filter out AI-generated image farms and AI spam on the Images tab (defaults to true on images tab) */
+  hideAiImages?: boolean;
 }
 
 export interface QuickSearchResultItem {
@@ -149,6 +156,10 @@ export interface QuickSearchOutcome {
   pageno: number;
   unresponsiveEngines: string[];
   nextCursor?: string;
+  /** Dev-only audit list of safe images filtered as AI-generated; ONLY populated when safeSearchOff === true */
+  blockedAiImages?: BlockedAiImageRecord[];
+  /** Dev-only telemetry for Gemini Vision AI-slop screener; ONLY populated when safeSearchOff === true */
+  aiVisionStatus?: AiVisionScreenerStatus;
   qaTelemetry?: QaTelemetrySummary;
   error?: boolean;
   message?: string;
@@ -157,6 +168,130 @@ export interface QuickSearchOutcome {
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
+
+const EXPLICIT_AI_IMAGE_QUERY_RE =
+  /\b(?:ai[\s-]?art|ai[\s-]?generated|midjourney|stable\s*diffusion|dall[\s-]?e|civitai|comfyui|flux|sdxl|lora|prompt)\b/i;
+
+const AI_IMAGE_FARM_DOMAINS: readonly string[] = [
+  'civitai.com',
+  'pixai.art',
+  'seaart.ai',
+  'yodayo.com',
+  'moescape.ai',
+  'tensor.art',
+  'lexica.art',
+  'prompthero.com',
+  'openart.ai',
+  'nightcafe.studio',
+  'playground.com',
+  'playgroundai.com',
+  'arthub.ai',
+  'krea.ai',
+  'leonardo.ai',
+  'stockcake.com',
+  'craiyon.com',
+  'starryai.com',
+  'dreamlike.art',
+  'mage.space',
+  'getimg.ai',
+  'perchance.org',
+  'caveduck.io',
+  'janitorai.com',
+  'crushon.ai',
+  'pornpen.ai',
+  'pornx.ai',
+  'promptchan.ai',
+  'soulgen.ai',
+  'seduced.ai',
+  'candy.ai',
+  'dreamgf.ai',
+  'mylovely.ai',
+];
+
+const AI_IMAGE_FARM_DOMAIN_SET = new Set(AI_IMAGE_FARM_DOMAINS);
+
+const AI_IMAGE_UNDRESS_NUDIFY_RE = /\b(?:undress|nudify)\b|undress|nudify/i;
+
+const AI_GENERATED_INDICATOR_RE =
+  /\b(?:ai[\s_-]?generated|generated[\s_-]?(?:by|with)[\s_-]?ai|made[\s_-]?with[\s_-]?ai|midjourney|stable[\s_-]?diffusion|sdxl|dall[\s_-]?e|comfyui|ai[\s_-]?(?:image|art|photo|waifu|anime|girl)?[\s_-]?generator|ai[\s_-]?illustration)\b/i;
+
+// Upstream image search engines (DDG i.js, Bing, SearXNG) severely truncate results
+// when fed long negative `-operator` chains; keep upstream queries clean and rely on
+// in-process `isAiGeneratedImageResult`, `filterAiImagesWithVision`, and safety filters.
+
+function hostMatchesAiFarmDomain(rawValue?: string | null): boolean {
+  const clean = String(rawValue || '').trim().toLowerCase();
+  if (!clean) return false;
+  if (AI_IMAGE_UNDRESS_NUDIFY_RE.test(clean)) return true;
+
+  let host = clean;
+  if (/^https?:\/\//i.test(clean)) {
+    host = extractCleanUrlHostname(clean).toLowerCase();
+  } else {
+    host = clean.replace(/^www\./, '').split('/')[0].split(':')[0];
+  }
+  if (!host) return false;
+  if (AI_IMAGE_FARM_DOMAIN_SET.has(host)) return true;
+
+  const reg = extractRegistrableDomain(host).toLowerCase();
+  if (reg && AI_IMAGE_FARM_DOMAIN_SET.has(reg)) return true;
+
+  for (const domain of AI_IMAGE_FARM_DOMAINS) {
+    if (host === domain || host.endsWith(`.${domain}`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isAiGeneratedImageResult(
+  item: {
+    url?: string;
+    imgSrc?: string;
+    thumbnail?: string;
+    displayDomain?: string;
+    title?: string;
+    snippet?: string;
+  },
+  query: string
+): boolean {
+  if (EXPLICIT_AI_IMAGE_QUERY_RE.test(String(query || ''))) {
+    return false;
+  }
+
+  // 1. Known AI-image farms / prompt galleries / AI stock spam domains & undress/nudify hosts
+  if (
+    hostMatchesAiFarmDomain(item.displayDomain) ||
+    hostMatchesAiFarmDomain(item.url) ||
+    hostMatchesAiFarmDomain(item.imgSrc) ||
+    hostMatchesAiFarmDomain(item.thumbnail)
+  ) {
+    return true;
+  }
+
+  // 2. Explicit AI-generated image indicators in title, snippet, or URL path
+  const urlSlug = [item.url, item.imgSrc, item.thumbnail]
+    .filter((u): u is string => typeof u === 'string' && u.length > 0)
+    .map((u) => extractUrlPathSlugText(u))
+    .join(' ');
+  const combinedText = `${item.title || ''} ${item.snippet || ''} ${urlSlug} ${item.url || ''} ${item.imgSrc || ''}`;
+
+  if (AI_IMAGE_UNDRESS_NUDIFY_RE.test(combinedText)) {
+    return true;
+  }
+
+  return AI_GENERATED_INDICATOR_RE.test(combinedText);
+}
+
+export function applyHideAiImageQueryExclusions(
+  upstreamQuery: string,
+  _baseQuery: string,
+  _hideAiImages: boolean
+): string {
+  // Keep upstream image queries clean (no heavy `-operator` exclusion chains that drop
+  // DDG/SearXNG pools from ~90 down to ~10); AI filtering happens in-process via domain/tag + Vision.
+  return String(upstreamQuery || '').trim();
+}
 
 const DEFAULT_SEARXNG_URL = 'https://my-searxng-w0oz.onrender.com';
 
@@ -620,6 +755,14 @@ function buildImageQueryVariant(
     `${altCore} official art`,
     `${safeCore} sketch`,
     `${altCore} aesthetic`,
+    `${safeCore} scene`,
+    `${altCore} poster`,
+    `${safeCore} background`,
+    `${altCore} 4k wallpaper`,
+    `${safeCore} painting`,
+    `${altCore} render`,
+    `${safeCore} cover art`,
+    `${altCore} visual`,
   ];
 
   const gamingAngles = [
@@ -633,22 +776,44 @@ function buildImageQueryVariant(
     `${safeCore} key art`,
     `${altCore} hd gallery`,
     `${safeCore} poster`,
+    `${altCore} gameplay`,
+    `${safeCore} scene`,
+    `${altCore} environment`,
+    `${safeCore} cover`,
+    `${altCore} cinematic`,
+    `${safeCore} hd`,
+    `${altCore} visual`,
+    `${safeCore} background`,
+    `${altCore} artwork`,
+    `${safeCore} desktop`,
   ];
 
   // Skip "portrait"/"photoshoot" in general unless the user is clearly searching a real person
   const generalNonPersonAngles = [
-    `${safeCore} illustration`,
-    `${altCore} artwork`,
+    `${safeCore} photography`,
+    `${altCore} hd`,
     `${safeCore} wallpaper`,
-    `${altCore} aesthetic`,
-    `${safeCore} hd`,
+    `${altCore} close up`,
+    `${safeCore} colorful`,
     `${altCore} gallery`,
-    `${safeCore} high resolution`,
-    `${altCore} visual`,
+    `${safeCore} 4k`,
+    `${altCore} high resolution`,
+    `${safeCore} photos`,
+    `${altCore} pictures`,
+    `${safeCore} macro`,
+    `${altCore} aesthetic`,
+    `${safeCore} scenery`,
+    `${altCore} background`,
+    `${safeCore} scene`,
+    `${altCore} collection`,
+    `${safeCore} beautiful`,
+    `${altCore} view`,
+    `${safeCore} shot`,
+    `${altCore} illustration`,
+    `${safeCore} artwork`,
+    `${altCore} poster`,
     `${safeCore} concept art`,
     `${altCore} digital art`,
-    `${safeCore} background`,
-    `${altCore} poster`,
   ];
 
   const realPersonAngles = [
@@ -664,6 +829,14 @@ function buildImageQueryVariant(
     `${safeCore} gallery`,
     `${altCore} candid`,
     `${safeCore} hd photos`,
+    `${altCore} fashion`,
+    `${safeCore} magazine`,
+    `${altCore} studio`,
+    `${safeCore} street style`,
+    `${altCore} wallpaper`,
+    `${safeCore} event`,
+    `${altCore} profile`,
+    `${safeCore} high resolution`,
   ];
 
   const pool = isIllustratedOrAnime
@@ -680,118 +853,242 @@ function buildImageQueryVariant(
 
 // ─── DuckDuckGo Direct Image Search + SearXNG Image Fallback ────────────────
 
-export async function fetchDuckDuckGoImages(
+export interface DuckDuckGoImagesOptions {
+  baseQueryForMatch?: string;
+  pageno?: number;
+  nextCursor?: string;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}
+
+export async function fetchDuckDuckGoImagesPaged(
   query: string,
   safeSearchOff = false,
-  options?: { baseQueryForMatch?: string }
-): Promise<QuickSearchResultItem[]> {
+  options?: DuckDuckGoImagesOptions
+): Promise<{ items: QuickSearchResultItem[]; nextCursor?: string }> {
   const cleanQuery = String(query || '').trim();
   const matchQuery = String(options?.baseQueryForMatch || cleanQuery).trim();
-  if (!cleanQuery) return [];
+  if (!cleanQuery) return { items: [] };
   if (
     isBlockedByPermanentMinorSafetyGuard({ title: matchQuery }, matchQuery) ||
     isBlockedByPermanentAbuseGuard({ title: matchQuery }, matchQuery)
   ) {
-    return [];
+    return { items: [] };
   }
 
-  const upstreamQuery =
-    safeSearchOff && isExplicitAdultVideoQuery(matchQuery)
-      ? buildAdultSafetyExcludedQuery(cleanQuery)
-      : cleanQuery;
+  const fetchImpl = options?.fetchImpl ?? fetch;
+  const timeoutMs =
+    typeof options?.timeoutMs === 'number' && options.timeoutMs > 0
+      ? options.timeoutMs
+      : 4500;
+  const pageno =
+    typeof options?.pageno === 'number' && options.pageno >= 1
+      ? Math.floor(options.pageno)
+      : 1;
+  const rawNextCursor =
+    typeof options?.nextCursor === 'string' && options.nextCursor.trim()
+      ? options.nextCursor.trim()
+      : undefined;
 
-  const tokenEndpoint = `https://duckduckgo.com/?q=${encodeURIComponent(cleanQuery)}&iax=images&ia=images`;
-  const tokenResp = await fetch(tokenEndpoint, {
-    method: 'GET',
-    headers: {
-      'User-Agent': REALISTIC_UA,
-      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      'Accept-Language': 'en-US,en;q=0.9',
-    },
-    signal: AbortSignal.timeout(4500),
-  });
+  // Keep upstream DDG i.js query clean (no long `-term` chains that throttle result pools);
+  // all permanent minor/abuse/animated-NSFW/Safe-Mode guards run in-process on every item.
+  const pParam = safeSearchOff ? '-1' : '1';
 
-  let vqd = '';
-  if (tokenResp.ok) {
-    const html = await tokenResp.text();
-    const vqdMatch =
-      html.match(/vqd=['"]([0-9-]+)['"]/i) ||
-      html.match(/vqd=([0-9-]+)\b/i) ||
-      html.match(/"vqd"\s*:\s*"([0-9-]+)"/i);
-    if (vqdMatch?.[1]) {
-      vqd = vqdMatch[1];
-    }
-  }
-
-  if (!vqd) {
-    const fallbackResp = await fetch(
-      `https://html.duckduckgo.com/html/?q=${encodeURIComponent(cleanQuery)}`,
-      {
+  const fetchFreshVqd = async (qStr: string): Promise<string> => {
+    let vqd = '';
+    try {
+      const tokenEndpoint = `https://duckduckgo.com/?q=${encodeURIComponent(qStr)}&iax=images&ia=images`;
+      const tokenResp = await fetchImpl(tokenEndpoint, {
         method: 'GET',
         headers: {
           'User-Agent': REALISTIC_UA,
-          Accept: 'text/html',
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9',
         },
-        signal: AbortSignal.timeout(3500),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+
+      if (tokenResp.ok) {
+        const html = await tokenResp.text();
+        const vqdMatch =
+          html.match(/vqd=['"]([0-9-]+)['"]/i) ||
+          html.match(/vqd=([0-9-]+)\b/i) ||
+          html.match(/"vqd"\s*:\s*"([0-9-]+)"/i);
+        if (vqdMatch?.[1]) {
+          vqd = vqdMatch[1];
+        }
       }
-    );
-    if (fallbackResp.ok) {
-      const html2 = await fallbackResp.text();
-      const m2 =
-        html2.match(/name="vqd"\s+value="([0-9-]+)"/i) ||
-        html2.match(/vqd=['"]?([0-9-]+)['"]?/i);
-      if (m2?.[1]) {
-        vqd = m2[1];
+    } catch {
+      // Fall through to html.duckduckgo.com fallback
+    }
+
+    if (!vqd) {
+      try {
+        const fallbackResp = await fetchImpl(
+          `https://html.duckduckgo.com/html/?q=${encodeURIComponent(qStr)}`,
+          {
+            method: 'GET',
+            headers: {
+              'User-Agent': REALISTIC_UA,
+              Accept: 'text/html',
+            },
+            signal: AbortSignal.timeout(Math.min(3500, timeoutMs)),
+          }
+        );
+        if (fallbackResp.ok) {
+          const html2 = await fallbackResp.text();
+          const m2 =
+            html2.match(/name="vqd"\s+value="([0-9-]+)"/i) ||
+            html2.match(/vqd=['"]?([0-9-]+)['"]?/i);
+          if (m2?.[1]) {
+            vqd = m2[1];
+          }
+        }
+      } catch {
+        // Ignore fallback failure
       }
     }
-  }
 
-  if (!vqd) return [];
+    return vqd;
+  };
 
-  const pParam = safeSearchOff ? '-1' : '1';
-  const fetchIjs = async (qStr: string) => {
-    const ijsEndpoint =
-      `https://duckduckgo.com/i.js` +
-      `?l=us-en&o=json&q=${encodeURIComponent(qStr)}` +
-      `&vqd=${encodeURIComponent(vqd)}&f=,,,,,&p=${pParam}`;
+  type RawDdgImageRow = {
+    title?: string;
+    image?: string;
+    thumbnail?: string;
+    url?: string;
+    source?: string;
+  };
 
-    const imgResp = await fetch(ijsEndpoint, {
-      method: 'GET',
-      headers: {
-        'User-Agent': REALISTIC_UA,
-        Accept: 'application/json, text/javascript, */*; q=0.01',
-        'Accept-Language': 'en-US,en;q=0.9',
-        Referer: 'https://duckduckgo.com/',
-        'X-Requested-With': 'XMLHttpRequest',
-      },
-      signal: AbortSignal.timeout(5000),
-    });
+  const attachVqdToNextCursor = (
+    rawNext: string | undefined,
+    vqdUsed: string
+  ): string | undefined => {
+    const trimmed = typeof rawNext === 'string' ? rawNext.trim() : '';
+    if (!trimmed) return undefined;
+    if (!vqdUsed || /[?&]vqd=[^&]+/i.test(trimmed)) return trimmed;
+    return `${trimmed}${trimmed.includes('?') ? '&' : '?'}vqd=${encodeURIComponent(vqdUsed)}`;
+  };
 
-    if (!imgResp.ok) return [];
-    const rawText = await imgResp.text();
+  const requestIjsEndpoint = async (
+    endpoint: string,
+    vqdUsed: string
+  ): Promise<{ results: RawDdgImageRow[]; nextCursor?: string }> => {
     try {
+      const imgResp = await fetchImpl(endpoint, {
+        method: 'GET',
+        headers: {
+          'User-Agent': REALISTIC_UA,
+          Accept: 'application/json, text/javascript, */*; q=0.01',
+          'Accept-Language': 'en-US,en;q=0.9',
+          Referer: 'https://duckduckgo.com/',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        signal: AbortSignal.timeout(Math.max(3000, timeoutMs)),
+      });
+
+      if (!imgResp.ok) return { results: [] };
+      const rawText = await imgResp.text();
       const payload = JSON.parse(rawText) as {
-        results?: Array<{
-          title?: string;
-          image?: string;
-          thumbnail?: string;
-          url?: string;
-          source?: string;
-        }>;
+        next?: string;
+        results?: RawDdgImageRow[];
       };
-      return Array.isArray(payload?.results) ? payload.results : [];
+      const results = Array.isArray(payload?.results) ? payload.results : [];
+      const nextCursor =
+        results.length > 0 ? attachVqdToNextCursor(payload?.next, vqdUsed) : undefined;
+      return {
+        results,
+        nextCursor,
+      };
     } catch {
-      return [];
+      return { results: [] };
     }
   };
 
-  let rawResults = await fetchIjs(upstreamQuery);
-  if (rawResults.length < 3 && upstreamQuery !== cleanQuery) {
-    rawResults = await fetchIjs(cleanQuery);
+  const isDirectIjsCursor = (cursor?: string): boolean =>
+    typeof cursor === 'string' &&
+    /^(?:https?:\/\/(?:www\.)?duckduckgo\.com\/)?\/?i\.js\?/i.test(cursor.trim());
+
+  let fetched: { results: RawDdgImageRow[]; nextCursor?: string };
+
+  if (rawNextCursor && isDirectIjsCursor(rawNextCursor)) {
+    // Follow DuckDuckGo's exact issued nextCursor URL directly, preserving its exact `q`, `vqd`,
+    // `s`, and `u` params (never reusing a `vqd` from nextCursor with a different `q` string).
+    let directEndpoint = /^https?:\/\//i.test(rawNextCursor)
+      ? rawNextCursor
+      : `https://duckduckgo.com/${rawNextCursor.replace(/^\/+/, '')}`;
+    let validDdgHost = true;
+    try {
+      const parsed = new URL(directEndpoint);
+      validDdgHost =
+        parsed.hostname === 'duckduckgo.com' || parsed.hostname === 'www.duckduckgo.com';
+    } catch {
+      validDdgHost = false;
+    }
+
+    if (!validDdgHost) {
+      fetched = { results: [] };
+    } else {
+      if (/[?&]p=[^&]*/i.test(directEndpoint)) {
+        directEndpoint = directEndpoint.replace(/([?&])p=[^&]*/i, `$1p=${pParam}`);
+      } else {
+        directEndpoint += `${directEndpoint.includes('?') ? '&' : '?'}p=${pParam}`;
+      }
+
+      const existingVqdMatch = directEndpoint.match(/[?&]vqd=([^&]+)/i);
+      let cursorVqd = existingVqdMatch?.[1]
+        ? (() => {
+            try {
+              return decodeURIComponent(existingVqdMatch[1]).trim();
+            } catch {
+              return existingVqdMatch[1].trim();
+            }
+          })()
+        : '';
+
+      if (!cursorVqd) {
+        const cursorQMatch = directEndpoint.match(/[?&]q=([^&]+)/i);
+        const cursorQ = cursorQMatch?.[1]
+          ? (() => {
+              try {
+                return decodeURIComponent(cursorQMatch[1].replace(/\+/g, ' ')).trim();
+              } catch {
+                return cleanQuery;
+              }
+            })()
+          : cleanQuery;
+        cursorVqd = await fetchFreshVqd(cursorQ || cleanQuery);
+        if (cursorVqd) {
+          directEndpoint += `&vqd=${encodeURIComponent(cursorVqd)}`;
+        }
+      }
+
+      fetched = cursorVqd
+        ? await requestIjsEndpoint(directEndpoint, cursorVqd)
+        : { results: [] };
+    }
+  } else {
+    // No direct nextCursor: always fetch a brand-new `vqd` for `cleanQuery` (never reuse stale vqd).
+    const vqd = await fetchFreshVqd(cleanQuery);
+    if (!vqd) {
+      fetched = { results: [] };
+    } else {
+      let offsetParam = '';
+      if (rawNextCursor && /^\d+$/.test(rawNextCursor)) {
+        offsetParam = `&s=${rawNextCursor}`;
+      } else if (pageno > 1) {
+        offsetParam = `&s=${(pageno - 1) * 100}`;
+      }
+      const ijsEndpoint =
+        `https://duckduckgo.com/i.js` +
+        `?l=us-en&o=json&q=${encodeURIComponent(cleanQuery)}` +
+        `&vqd=${encodeURIComponent(vqd)}&f=,,,,,&p=${pParam}${offsetParam}`;
+      fetched = await requestIjsEndpoint(ijsEndpoint, vqd);
+    }
   }
 
   const items: QuickSearchResultItem[] = [];
-  for (const r of rawResults) {
+  for (const r of fetched.results) {
     const pageUrl = unwrapSearchRedirectUrl(r.url) || String(r.url || r.image || '').trim();
     if (!pageUrl || !/^https?:\/\//i.test(pageUrl)) continue;
     const rawImgSrc = typeof r.image === 'string' && r.image.trim() ? r.image.trim() : undefined;
@@ -835,7 +1132,132 @@ export async function fetchDuckDuckGoImages(
     items.push(candidateItem);
   }
 
+  return {
+    items,
+    ...(fetched.nextCursor ? { nextCursor: fetched.nextCursor } : {}),
+  };
+}
+
+export async function fetchDuckDuckGoImages(
+  query: string,
+  safeSearchOff = false,
+  options?: DuckDuckGoImagesOptions
+): Promise<QuickSearchResultItem[]> {
+  const { items } = await fetchDuckDuckGoImagesPaged(query, safeSearchOff, options);
   return items;
+}
+
+/**
+ * Fast (~200ms), zero-key Bing Images async endpoint fallback that supplements
+ * DuckDuckGo i.js + SearXNG with crisp full-res murl/turl/purl image cards.
+ */
+async function fetchBingDirectImages(
+  query: string,
+  safeSearchOff = false,
+  options?: { baseQueryForMatch?: string; pageno?: number; timeoutMs?: number }
+): Promise<QuickSearchResultItem[]> {
+  const cleanQuery = String(query || '').trim();
+  const matchQuery = String(options?.baseQueryForMatch || cleanQuery).trim();
+  if (!cleanQuery) return [];
+  if (
+    isBlockedAnimatedOrBooruNsfw(matchQuery) ||
+    isBlockedByPermanentMinorSafetyGuard({ title: matchQuery }, matchQuery) ||
+    isBlockedByPermanentAbuseGuard({ title: matchQuery }, matchQuery)
+  ) {
+    return [];
+  }
+
+  const adlt = safeSearchOff ? 'off' : 'moderate';
+  const pageNum =
+    typeof options?.pageno === 'number' && options.pageno >= 1
+      ? Math.floor(options.pageno)
+      : 1;
+  const firstOffset = (pageNum - 1) * 35 + 1;
+  const endpoint =
+    `https://www.bing.com/images/async?q=${encodeURIComponent(cleanQuery)}` +
+    `&first=${firstOffset}&count=35&mmasync=1&adlt=${adlt}`;
+
+  try {
+    const resp = await fetch(endpoint, {
+      method: 'GET',
+      headers: {
+        'User-Agent': REALISTIC_UA,
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
+      signal: AbortSignal.timeout(options?.timeoutMs ?? 3500),
+    });
+    if (!resp.ok) return [];
+    const html = await resp.text();
+    const matches = html.matchAll(/m="(\{[^"<>]+murl[^"<>]+\})"/g);
+    const items: QuickSearchResultItem[] = [];
+
+    for (const m of matches) {
+      let row: {
+        murl?: string;
+        turl?: string;
+        purl?: string;
+        t?: string;
+        desc?: string;
+      };
+      try {
+        const decoded = m[1]
+          .replace(/&quot;/g, '"')
+          .replace(/&amp;/g, '&')
+          .replace(/&#39;/g, "'")
+          .replace(/&lt;/g, '<')
+          .replace(/&gt;/g, '>');
+        row = JSON.parse(decoded) as typeof row;
+      } catch {
+        continue;
+      }
+
+      const rawImg = String(row.murl || '').trim();
+      const rawThumb = String(row.turl || rawImg).trim();
+      const rawUrl = String(row.purl || rawImg).trim();
+      if (!/^https?:\/\//i.test(rawImg) && !/^https?:\/\//i.test(rawThumb)) continue;
+
+      const pageUrl = unwrapSearchRedirectUrl(rawUrl) || rawUrl;
+      const imgSrc = upgradeMediaThumbnailResolution(rawImg || rawThumb);
+      const thumbnail = upgradeMediaThumbnailResolution(rawThumb || rawImg);
+      if (
+        isUntrustedUrl(pageUrl) ||
+        isUntrustedMediaOrMalwareResult(pageUrl, imgSrc, thumbnail)
+      ) {
+        continue;
+      }
+
+      const displayDomain =
+        extractRegistrableDomain(pageUrl) || extractCleanUrlHostname(pageUrl) || 'web';
+      const title = String(row.t || row.desc || displayDomain).trim();
+      const candidate: QuickSearchResultItem = {
+        title,
+        url: pageUrl,
+        snippet: String(row.desc || title || displayDomain).trim(),
+        thumbnail,
+        imgSrc,
+        engine: 'bing_images',
+        engines: ['bing_images'],
+        enginesMatched: ['bing_images'],
+        displayDomain,
+      };
+
+      if (
+        isBlockedAnimatedOrBooruNsfw(candidate, matchQuery) ||
+        isBlockedByPermanentMinorSafetyGuard(candidate, matchQuery) ||
+        isBlockedByPermanentAbuseGuard(candidate, matchQuery) ||
+        (!safeSearchOff &&
+          isExplicitNsfwResultOnSfwSearch(candidate, pageUrl, displayDomain))
+      ) {
+        continue;
+      }
+      items.push(candidate);
+    }
+
+    return items;
+  } catch {
+    return [];
+  }
 }
 
 // ─── Main exported function ───────────────────────────────────────────────────
@@ -848,6 +1270,7 @@ async function querySearxngCategory(opts: {
   safeSearchOff: boolean;
   searxngUrl?: string;
   searchCategory?: string;
+  timeoutMs?: number;
 }): Promise<{ results: QuickSearchResultItem[]; unresponsiveEngines: string[] }> {
   const {
     query,
@@ -857,12 +1280,14 @@ async function querySearxngCategory(opts: {
     safeSearchOff,
     searxngUrl,
     searchCategory,
+    timeoutMs = 25_000,
   } = opts;
   const matchQuery = baseQueryForMatch || query;
   const baseUrl = resolveBaseUrl(searxngUrl);
   const category = tabToCategory(tab);
   const safeSearch = safeSearchOff ? 0 : 1;
   const upstreamQuery =
+    tab !== 'images' &&
     safeSearchOff &&
     (isExplicitAdultVideoQuery(matchQuery) ||
       String(searchCategory || '').toLowerCase() === 'unfiltered')
@@ -878,7 +1303,7 @@ async function querySearxngCategory(opts: {
     `&safesearch=${safeSearch}`;
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 25_000);
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
   let rawJson: Record<string, unknown>;
   try {
@@ -1099,163 +1524,491 @@ export async function runQuickSearch(
     const blockedDomains = normalizeDomainList(opts.customBlockedDomains);
 
     if (tab === 'images') {
-      const activeVariant = buildImageQueryVariant(query, intent.resolvedCategory, pageno);
-      const backupVariant = buildImageQueryVariant(query, intent.resolvedCategory, pageno + 1);
+      const effectiveHideAiImages = opts.hideAiImages !== false;
+      // Aim for >= 66 pre-vision candidates when Hide AI is active so 50+ real images remain after Vision screening
+      const IMAGE_FILL_TARGET = effectiveHideAiImages ? 66 : 54;
+      const MAX_IMAGE_FILL_ROUNDS = 4;
+      const IMAGE_FILL_BUDGET_MS = 16000;
+      const fillStartMs = Date.now();
 
-      let ddgImages: QuickSearchResultItem[] = [];
-      let ddgFailed = false;
-      try {
-        const rawDdg = await fetchDuckDuckGoImages(activeVariant, effectiveSafeSearchOff, {
-          baseQueryForMatch: query,
+      // Keep base query clean (no negative `-operator` chains) so DDG i.js returns its full ~80-100 pool.
+      // Disjoint per-page variant stride (4 distinct angles per page) is used for SearXNG/Bing diversity
+      // and as a DDG fallback ONLY if `nextCursor` is absent or runs dry.
+      const baseCleanQuery = buildImageQueryVariant(query, intent.resolvedCategory, 1);
+      const variantBase = Math.max(1, (pageno - 1) * 4 + 1);
+      const activeVariant = buildImageQueryVariant(query, intent.resolvedCategory, variantBase);
+      const animatedQuery = isAnimatedSearchQuery(query);
+      const domainTagBlockedAiMap = new Map<string, BlockedAiImageRecord>();
+
+      const filterSafeImageBatch = (items: QuickSearchResultItem[]): QuickSearchResultItem[] => {
+        const shieldFiltered = items.filter((item) => {
+          if (!item.imgSrc && !item.thumbnail) return false;
+          // Run ALL permanent minor/abuse/animated-NSFW/threat/safe-mode guards FIRST —
+          // never include any safety-blocked item in blockedAiImages.
+          if (
+            isBlockedAnimatedOrBooruNsfw(item, query) ||
+            isBlockedByPermanentMinorSafetyGuard(item, query) ||
+            isBlockedByPermanentAbuseGuard(item, query)
+          ) {
+            return false;
+          }
+          if (isBlockedByQaThreatShield(item, blockedDomains, query)) {
+            return false;
+          }
+          if (
+            !effectiveSafeSearchOff &&
+            isExplicitNsfwResultOnSfwSearch(item, item.url, item.displayDomain)
+          ) {
+            return false;
+          }
+          if (isAiGeneratorAdBaitOrInfographicSpam(item)) return false;
+          if (isUnmoderatedDoujinScanDumpImageResult(item)) return false;
+          if (isNonArtGamingYoutubeOrGeneratorImageJunk(item, query)) return false;
+          if (isImageSpamResult(item, query)) return false;
+          if (isWikimediaImageSpam(item, query)) return false;
+          if (!isRelevantImageResult(item, query)) return false;
+          if (
+            !animatedQuery &&
+            (isGifImageUrl(item.url) || isGifImageUrl(item.imgSrc) || isGifImageUrl(item.thumbnail))
+          ) {
+            return false;
+          }
+          const isTaggedArtBooru = isAllowedTaggedArtBooruHost(item);
+          const matchTarget = isTaggedArtBooru
+            ? `${item.title || ''} ${item.snippet || ''} ${extractUrlPathSlugText(item.url)} ${item.displayDomain || ''}`
+            : `${item.title || ''} ${item.snippet || ''} ${extractUrlPathSlugText(item.url)}`;
+          if (calculateKeywordMatch(query, matchTarget) < 0.25) {
+            return false;
+          }
+          if (effectiveHideAiImages && isAiGeneratedImageResult(item, query)) {
+            if (effectiveSafeSearchOff) {
+              const dedupeKey = (item.imgSrc || item.thumbnail || item.url || '').trim().toLowerCase();
+              if (dedupeKey && !domainTagBlockedAiMap.has(dedupeKey)) {
+                domainTagBlockedAiMap.set(dedupeKey, {
+                  title: item.title,
+                  url: item.url,
+                  thumbnail: item.thumbnail,
+                  imgSrc: item.imgSrc,
+                  displayDomain: item.displayDomain,
+                  reason: 'AI-farm domain or AI-generated tag',
+                  source: 'domain_or_tag',
+                });
+              }
+            }
+            return false;
+          }
+          return true;
         });
-        ddgImages = rawDdg.filter(
-          (item) =>
-            Boolean(item.imgSrc || item.thumbnail) &&
-            !isBlockedAnimatedOrBooruNsfw(item, query) &&
-            !isBlockedByPermanentMinorSafetyGuard(item, query) &&
-            !isBlockedByPermanentAbuseGuard(item, query) &&
-            !isAiGeneratorAdBaitOrInfographicSpam(item) &&
-            !isUnmoderatedDoujinScanDumpImageResult(item) &&
-            !isNonArtGamingYoutubeOrGeneratorImageJunk(item, query) &&
-            (effectiveSafeSearchOff ||
-              !isExplicitNsfwResultOnSfwSearch(item, item.url, item.displayDomain)) &&
-            !isImageSpamResult(item, query) &&
-            !isWikimediaImageSpam(item, query) &&
-            isRelevantImageResult(item, query)
-        );
-      } catch {
-        ddgFailed = true;
-      }
 
-      let combinedResults: QuickSearchResultItem[] = [...ddgImages];
+        return filterVisualMatchesForSafeMode(shieldFiltered, effectiveSafeSearchOff);
+      };
+
+      let imageNextCursor: string | undefined =
+        typeof opts.nextCursor === 'string' && opts.nextCursor.trim()
+          ? opts.nextCursor.trim()
+          : undefined;
+      let rawImageCount = 0;
+      let safeBeforeDedupeCount = 0;
+      let accumulatedUnique: QuickSearchResultItem[] = [];
       let unresponsiveEngines: string[] = [];
+      let consecutiveZeroNewRounds = 0;
+      let ddgRateLimitedOrEmpty = false;
+      let ddgVariantFallbackIndex = 0;
 
-      // If fetchDuckDuckGoImages throws an error or returns < 5 images,
-      // await a parallel fallback to SearXNG with categories=images, merging the results.
-      if (ddgFailed || ddgImages.length < 5) {
+      for (let round = 0; round < MAX_IMAGE_FILL_ROUNDS; round++) {
+        if (round > 0) {
+          if (accumulatedUnique.length >= IMAGE_FILL_TARGET) break;
+          if (consecutiveZeroNewRounds >= 2) break;
+          if (Date.now() - fillStartMs >= IMAGE_FILL_BUDGET_MS) break;
+        }
+
+        const remainingBudgetMs = Math.max(
+          2500,
+          IMAGE_FILL_BUDGET_MS - (Date.now() - fillStartMs)
+        );
+        const ddgTimeoutMs = Math.min(4000, remainingBudgetMs);
+        const searxTimeoutMs = Math.min(4500, remainingBudgetMs);
+        const roundVariant =
+          round === 0
+            ? activeVariant
+            : buildImageQueryVariant(query, intent.resolvedCategory, variantBase + round * 2);
+
+        const ddgTasks: Array<Promise<{ items: QuickSearchResultItem[]; nextCursor?: string }>> = [];
+        const fastDirectTasks: Array<Promise<QuickSearchResultItem[]>> = [];
         const searxTasks: Array<
           Promise<{ results: QuickSearchResultItem[]; unresponsiveEngines: string[] }>
-        > = [
-          querySearxngCategory({
-            query: activeVariant,
-            baseQueryForMatch: query,
-            tab: 'images',
-            pageno: 1,
-            safeSearchOff: effectiveSafeSearchOff,
-            searxngUrl: opts.searxngUrl,
-            searchCategory: effectiveCategory,
-          }),
-        ];
-        if (backupVariant !== activeVariant) {
+        > = [];
+        let ddgUsedCursorThisRound: string | undefined;
+
+        if (round === 0) {
+          // Round 1:
+          // - If `opts.nextCursor` is provided (Load More pageno >= 2), follow it directly FIRST
+          //   so DDG yields its real Page 2/3/4 offsets (80-100 images each) with matching q + vqd + s.
+          // - If pageno === 1 (no cursor), query the clean base query.
+          // - Only rotate DDG to `buildImageQueryVariant` (fresh vqd, no cursor) when pageno >= 2 has no cursor.
+          if (imageNextCursor) {
+            ddgUsedCursorThisRound = imageNextCursor;
+            ddgTasks.push(
+              fetchDuckDuckGoImagesPaged(baseCleanQuery, effectiveSafeSearchOff, {
+                baseQueryForMatch: query,
+                pageno,
+                nextCursor: imageNextCursor,
+                timeoutMs: ddgTimeoutMs,
+              })
+            );
+          } else if (pageno === 1) {
+            ddgTasks.push(
+              fetchDuckDuckGoImagesPaged(baseCleanQuery, effectiveSafeSearchOff, {
+                baseQueryForMatch: query,
+                pageno: 1,
+                timeoutMs: ddgTimeoutMs,
+              })
+            );
+          } else {
+            ddgVariantFallbackIndex++;
+            ddgTasks.push(
+              fetchDuckDuckGoImagesPaged(activeVariant, effectiveSafeSearchOff, {
+                baseQueryForMatch: query,
+                pageno: 1,
+                timeoutMs: ddgTimeoutMs,
+              })
+            );
+          }
+
+          fastDirectTasks.push(
+            fetchBingDirectImages(
+              pageno === 1 ? baseCleanQuery : activeVariant,
+              effectiveSafeSearchOff,
+              {
+                baseQueryForMatch: query,
+                pageno: 1,
+                timeoutMs: ddgTimeoutMs,
+              }
+            )
+          );
+
+          const companionVariant = buildImageQueryVariant(
+            query,
+            intent.resolvedCategory,
+            variantBase + 1
+          );
+          if (pageno === 1) {
+            searxTasks.push(
+              querySearxngCategory({
+                query: baseCleanQuery,
+                baseQueryForMatch: query,
+                tab: 'images',
+                pageno: 1,
+                safeSearchOff: effectiveSafeSearchOff,
+                searxngUrl: opts.searxngUrl,
+                searchCategory: effectiveCategory,
+                timeoutMs: searxTimeoutMs,
+              }),
+              querySearxngCategory({
+                query: baseCleanQuery,
+                baseQueryForMatch: query,
+                tab: 'images',
+                pageno: 2,
+                safeSearchOff: effectiveSafeSearchOff,
+                searxngUrl: opts.searxngUrl,
+                searchCategory: effectiveCategory,
+                timeoutMs: searxTimeoutMs,
+              })
+            );
+          } else {
+            // For Load More pages (pageno > 1), activeVariant and companionVariant are brand-new clean angles;
+            // querying them at pageno=1 unlocks SearXNG's brave.images + bing + pinterest pools cleanly.
+            searxTasks.push(
+              querySearxngCategory({
+                query: activeVariant,
+                baseQueryForMatch: query,
+                tab: 'images',
+                pageno: 1,
+                safeSearchOff: effectiveSafeSearchOff,
+                searxngUrl: opts.searxngUrl,
+                searchCategory: effectiveCategory,
+                timeoutMs: searxTimeoutMs,
+              }),
+              querySearxngCategory({
+                query: companionVariant,
+                baseQueryForMatch: query,
+                tab: 'images',
+                pageno: 1,
+                safeSearchOff: effectiveSafeSearchOff,
+                searxngUrl: opts.searxngUrl,
+                searchCategory: effectiveCategory,
+                timeoutMs: searxTimeoutMs,
+              })
+            );
+          }
+        } else {
+          // Subsequent fill rounds:
+          // - If DDG still has an active `imageNextCursor`, follow it directly.
+          // - If DDG's cursor ran dry (imageNextCursor === undefined), rotate to a fresh
+          //   `buildImageQueryVariant` (fetching a brand-new `vqd`, ignoring any prior cursor).
+          if (!ddgRateLimitedOrEmpty) {
+            if (imageNextCursor) {
+              ddgUsedCursorThisRound = imageNextCursor;
+              ddgTasks.push(
+                fetchDuckDuckGoImagesPaged(baseCleanQuery, effectiveSafeSearchOff, {
+                  baseQueryForMatch: query,
+                  pageno: pageno + round,
+                  nextCursor: imageNextCursor,
+                  timeoutMs: ddgTimeoutMs,
+                })
+              );
+            } else {
+              const fallbackVariant = buildImageQueryVariant(
+                query,
+                intent.resolvedCategory,
+                Math.max(2, variantBase + ddgVariantFallbackIndex)
+              );
+              ddgVariantFallbackIndex++;
+              ddgTasks.push(
+                fetchDuckDuckGoImagesPaged(fallbackVariant, effectiveSafeSearchOff, {
+                  baseQueryForMatch: query,
+                  pageno: 1,
+                  timeoutMs: ddgTimeoutMs,
+                })
+              );
+            }
+          }
+
+          const secondaryVariant = buildImageQueryVariant(
+            query,
+            intent.resolvedCategory,
+            variantBase + round * 2 + 1
+          );
+
           searxTasks.push(
             querySearxngCategory({
-              query: backupVariant,
+              query: roundVariant,
               baseQueryForMatch: query,
               tab: 'images',
               pageno: 1,
               safeSearchOff: effectiveSafeSearchOff,
               searxngUrl: opts.searxngUrl,
               searchCategory: effectiveCategory,
+              timeoutMs: searxTimeoutMs,
+            }),
+            querySearxngCategory({
+              query: secondaryVariant,
+              baseQueryForMatch: query,
+              tab: 'images',
+              pageno: 1,
+              safeSearchOff: effectiveSafeSearchOff,
+              searxngUrl: opts.searxngUrl,
+              searchCategory: effectiveCategory,
+              timeoutMs: searxTimeoutMs,
             })
           );
         }
 
-        const settledFallbacks = await Promise.allSettled(searxTasks);
-        for (const s of settledFallbacks) {
-          if (s.status === 'fulfilled') {
-            combinedResults.push(...s.value.results);
-            if (unresponsiveEngines.length === 0) {
-              unresponsiveEngines = s.value.unresponsiveEngines;
+        const roundStartMs = Date.now();
+        const searxCompleted: Array<{
+          results: QuickSearchResultItem[];
+          unresponsiveEngines: string[];
+        }> = [];
+        const trackedSearxPromises = searxTasks.map((p) =>
+          p.then((val) => {
+            searxCompleted.push(val);
+            return val;
+          })
+        );
+        const searxAllPromise = Promise.allSettled(trackedSearxPromises);
+
+        const [ddgSettled, fastDirectSettled] = await Promise.all([
+          Promise.allSettled(ddgTasks),
+          Promise.allSettled(fastDirectTasks),
+        ]);
+
+        const roundRawItems: QuickSearchResultItem[] = [];
+        let roundCursorCandidate: string | undefined;
+        let ddgRoundItemCount = 0;
+
+        for (let i = 0; i < ddgSettled.length; i++) {
+          const res = ddgSettled[i];
+          if (res.status === 'fulfilled') {
+            ddgRoundItemCount += res.value.items.length;
+            roundRawItems.push(...res.value.items);
+            if (i === 0 && res.value.nextCursor) {
+              roundCursorCandidate = res.value.nextCursor;
+            } else if (!roundCursorCandidate && res.value.nextCursor) {
+              roundCursorCandidate = res.value.nextCursor;
             }
           }
         }
-      } else {
-        // Even when DDG returns >= 5 images, enrich with SearXNG images in parallel for deep result pools
-        try {
-          const searxng = await querySearxngCategory({
-            query: activeVariant,
+
+        // Same-request cursor-dry fallback: when opts.nextCursor returns 0 or < 15 items,
+        // immediately rotate to buildImageQueryVariant(query, category, pageno) with a fresh vqd
+        // + SearXNG (timeoutMs: 4500) so Load More keeps pulling deep batches (300-400+ images).
+        if (ddgUsedCursorThisRound && ddgRoundItemCount < 15) {
+          imageNextCursor = undefined;
+          const fallbackAngleIndex = Math.max(2, pageno + ddgVariantFallbackIndex);
+          ddgVariantFallbackIndex++;
+          const fallbackVariant = buildImageQueryVariant(
+            query,
+            intent.resolvedCategory,
+            fallbackAngleIndex
+          );
+          const fallbackStartMs = Date.now();
+          const fallbackSearxTimeoutMs = Math.min(4500, remainingBudgetMs);
+          const fallbackSearxCompleted: Array<{
+            results: QuickSearchResultItem[];
+            unresponsiveEngines: string[];
+          }> = [];
+          const fallbackSearxPromise = querySearxngCategory({
+            query: fallbackVariant,
             baseQueryForMatch: query,
             tab: 'images',
             pageno: 1,
             safeSearchOff: effectiveSafeSearchOff,
             searxngUrl: opts.searxngUrl,
             searchCategory: effectiveCategory,
-          });
-          combinedResults.push(...searxng.results);
-          unresponsiveEngines = searxng.unresponsiveEngines;
-        } catch {
-          // keep DDG images
+            timeoutMs: fallbackSearxTimeoutMs,
+          })
+            .then((val) => {
+              fallbackSearxCompleted.push(val);
+              return val;
+            })
+            .catch(() => null);
+
+          const fallbackDdg = await fetchDuckDuckGoImagesPaged(
+            fallbackVariant,
+            effectiveSafeSearchOff,
+            {
+              baseQueryForMatch: query,
+              pageno: 1,
+              timeoutMs: ddgTimeoutMs,
+            }
+          ).catch(() => ({ items: [] as QuickSearchResultItem[], nextCursor: undefined }));
+
+          ddgRoundItemCount += fallbackDdg.items.length;
+          roundRawItems.push(...fallbackDdg.items);
+          if (fallbackDdg.nextCursor) {
+            roundCursorCandidate = fallbackDdg.nextCursor;
+          }
+
+          if (fallbackDdg.items.length >= 55) {
+            const fallbackCapMs = Math.max(0, 1600 - (Date.now() - fallbackStartMs));
+            if (fallbackCapMs > 0) {
+              let fbTimer: ReturnType<typeof setTimeout> | undefined;
+              await Promise.race([
+                fallbackSearxPromise,
+                new Promise<void>((resolve) => {
+                  fbTimer = setTimeout(resolve, fallbackCapMs);
+                }),
+              ]).finally(() => {
+                if (fbTimer !== undefined) clearTimeout(fbTimer);
+              });
+            }
+          } else {
+            await fallbackSearxPromise;
+          }
+
+          for (const fbSearx of fallbackSearxCompleted) {
+            roundRawItems.push(...fbSearx.results);
+            if (unresponsiveEngines.length === 0 && fbSearx.unresponsiveEngines.length > 0) {
+              unresponsiveEngines = fbSearx.unresponsiveEngines;
+            }
+          }
+        }
+
+        // Fast-path: when DDG succeeds with >= 55 raw items, cap SearXNG wait to 1600ms so we jump
+        // straight into Vision; only wait the full 4500ms if DDG failed or returned < 55 raw items.
+        if (searxTasks.length > 0) {
+          if (ddgRoundItemCount >= 55) {
+            const fastCapRemainingMs = Math.max(0, 1600 - (Date.now() - roundStartMs));
+            if (fastCapRemainingMs > 0) {
+              let capTimer: ReturnType<typeof setTimeout> | undefined;
+              await Promise.race([
+                searxAllPromise,
+                new Promise<void>((resolve) => {
+                  capTimer = setTimeout(resolve, fastCapRemainingMs);
+                }),
+              ]).finally(() => {
+                if (capTimer !== undefined) clearTimeout(capTimer);
+              });
+            }
+          } else {
+            await searxAllPromise;
+          }
+        }
+
+        if (ddgUsedCursorThisRound) {
+          if (ddgRoundItemCount === 0) {
+            imageNextCursor = undefined;
+          } else if (roundCursorCandidate && roundCursorCandidate !== ddgUsedCursorThisRound) {
+            imageNextCursor = roundCursorCandidate;
+          } else {
+            imageNextCursor = undefined;
+          }
+        } else {
+          if (ddgTasks.length > 0 && ddgRoundItemCount === 0) {
+            ddgRateLimitedOrEmpty = true;
+          } else if (roundCursorCandidate) {
+            imageNextCursor = roundCursorCandidate;
+          }
+        }
+
+        for (const res of fastDirectSettled) {
+          if (res.status === 'fulfilled') {
+            roundRawItems.push(...res.value);
+          }
+        }
+
+        for (const searxRes of searxCompleted) {
+          roundRawItems.push(...searxRes.results);
+          if (unresponsiveEngines.length === 0 && searxRes.unresponsiveEngines.length > 0) {
+            unresponsiveEngines = searxRes.unresponsiveEngines;
+          }
+        }
+
+        rawImageCount += roundRawItems.length;
+        const roundSafeItems = filterSafeImageBatch(roundRawItems);
+        safeBeforeDedupeCount += roundSafeItems.length;
+
+        const prevUniqueCount = accumulatedUnique.length;
+        accumulatedUnique = deduplicateResults([...accumulatedUnique, ...roundSafeItems], true);
+        const addedCount = accumulatedUnique.length - prevUniqueCount;
+
+        if (addedCount === 0) {
+          consecutiveZeroNewRounds++;
+        } else {
+          consecutiveZeroNewRounds = 0;
+        }
+
+        if (accumulatedUnique.length >= IMAGE_FILL_TARGET) {
+          break;
         }
       }
 
-      // Apply Stage 1 Threat Shield + Permanent Minor Safety Guard + High-Risk Doujin/Booru Guard + Image Spam Filter + customBlockedDomains + Safe Mode filtering to images
-      const rawImageCount = combinedResults.length;
-      const animatedQuery = isAnimatedSearchQuery(query);
-      const shieldFiltered = combinedResults.filter((item) => {
-        if (!item.imgSrc && !item.thumbnail) return false;
-        if (
-          isBlockedAnimatedOrBooruNsfw(item, query) ||
-          isBlockedByPermanentMinorSafetyGuard(item, query) ||
-          isBlockedByPermanentAbuseGuard(item, query)
-        ) {
-          return false;
-        }
-        if (isAiGeneratorAdBaitOrInfographicSpam(item)) return false;
-        if (isUnmoderatedDoujinScanDumpImageResult(item)) return false;
-        if (isNonArtGamingYoutubeOrGeneratorImageJunk(item, query)) return false;
-        if (
-          !animatedQuery &&
-          (isGifImageUrl(item.url) || isGifImageUrl(item.imgSrc) || isGifImageUrl(item.thumbnail))
-        ) {
-          return false;
-        }
-        const isTaggedArtBooru = isAllowedTaggedArtBooruHost(item);
-        const matchTarget = isTaggedArtBooru
-          ? `${item.title || ''} ${item.snippet || ''} ${extractUrlPathSlugText(item.url)} ${item.displayDomain || ''}`
-          : `${item.title || ''} ${extractUrlPathSlugText(item.url)}`;
-        if (calculateKeywordMatch(query, matchTarget) < 0.35) {
-          return false;
-        }
-        if (isBlockedByQaThreatShield(item, blockedDomains, query)) {
-          return false;
-        }
-        if (
-          !effectiveSafeSearchOff &&
-          isExplicitNsfwResultOnSfwSearch(item, item.url, item.displayDomain)
-        ) {
-          return false;
-        }
-        return true;
+      const blockedCount = Math.max(0, rawImageCount - safeBeforeDedupeCount);
+      const deduplicatedCount = Math.max(0, safeBeforeDedupeCount - accumulatedUnique.length);
+      let ranked = applyIntentProfileAndBlocklist(
+        accumulatedUnique,
+        profile,
+        blockedDomains
+      ).map((item) => {
+        const enginesMatched =
+          Array.isArray(item.enginesMatched) && item.enginesMatched.length > 0
+            ? item.enginesMatched
+            : Array.isArray(item.engines) && item.engines.length > 0
+            ? item.engines
+            : [item.engine || 'searxng'];
+        const consensusCount = Math.max(1, enginesMatched.length);
+        const qaVerified = consensusCount >= 2;
+        return {
+          ...item,
+          enginesMatched,
+          consensusCount,
+          qaVerified,
+          qaScore: Math.max(
+            1,
+            Math.min(99, 60 + scoreImageResolution(item) + (qaVerified ? 15 : 0))
+          ),
+        };
       });
-      const filteredImagePool = filterVisualMatchesForSafeMode(
-        shieldFiltered,
-        effectiveSafeSearchOff
-      );
-      const blockedCount = rawImageCount - filteredImagePool.length;
-      const merged = deduplicateResults(filteredImagePool, true);
-      const deduplicatedCount = filteredImagePool.length - merged.length;
-      let ranked = applyIntentProfileAndBlocklist(merged, profile, blockedDomains).map(
-        (item) => {
-          const enginesMatched =
-            Array.isArray(item.enginesMatched) && item.enginesMatched.length > 0
-              ? item.enginesMatched
-              : Array.isArray(item.engines) && item.engines.length > 0
-              ? item.engines
-              : [item.engine || 'searxng'];
-          const consensusCount = Math.max(1, enginesMatched.length);
-          const qaVerified = consensusCount >= 2;
-          return {
-            ...item,
-            enginesMatched,
-            consensusCount,
-            qaVerified,
-            qaScore: Math.max(
-              1,
-              Math.min(99, 60 + scoreImageResolution(item) + (qaVerified ? 15 : 0))
-            ),
-          };
-        }
-      );
 
       if (
         effectiveSafeSearchOff &&
@@ -1270,15 +2023,59 @@ export async function runQuickSearch(
         });
       }
 
+      let visionFlaggedAi: BlockedAiImageRecord[] = [];
+      let aiVisionStatus: AiVisionScreenerStatus | undefined;
+      if (effectiveHideAiImages && ranked.length > 0) {
+        // Send at most 1 Gemini Vision API request per /api/quick-search call (up to 24 compact thumbnails, 6000ms)
+        // so we preserve RPM quota while still returning up to 72 clean images per page.
+        const MAX_IMAGES_PER_REQUEST = 72;
+        if (ranked.length > MAX_IMAGES_PER_REQUEST) {
+          ranked = ranked.slice(0, MAX_IMAGES_PER_REQUEST);
+        }
+        const visionAiOutcome = await filterAiImagesWithVision(ranked, query, {
+          hideAiImages: effectiveHideAiImages,
+          timeoutMs: 6000,
+          maxCandidates: 24,
+          imageFetchTimeoutMs: 2000,
+          maxImageBytes: 120 * 1024,
+        });
+        ranked = visionAiOutcome.kept;
+        visionFlaggedAi = visionAiOutcome.flagged;
+        aiVisionStatus = visionAiOutcome.visionStatus;
+      }
+
+      // Attach blockedAiImages and aiVisionStatus ONLY when Global Safe Mode is OFF (effectiveSafeSearchOff === true),
+      // and double-check zero minor-safety or abuse-blocked items ever appear in the dev audit list.
+      let blockedAiImages: BlockedAiImageRecord[] | undefined;
+      if (effectiveSafeSearchOff && effectiveHideAiImages) {
+        const mergedBlockedMap = new Map<string, BlockedAiImageRecord>();
+        for (const rec of [...visionFlaggedAi, ...Array.from(domainTagBlockedAiMap.values())]) {
+          if (
+            isBlockedByPermanentMinorSafetyGuard(rec, query) ||
+            isBlockedByPermanentAbuseGuard(rec, query) ||
+            isBlockedAnimatedOrBooruNsfw(rec, query)
+          ) {
+            continue;
+          }
+          const key = (rec.imgSrc || rec.thumbnail || rec.url || '').trim().toLowerCase();
+          if (!key || mergedBlockedMap.has(key)) continue;
+          mergedBlockedMap.set(key, rec);
+        }
+        blockedAiImages = Array.from(mergedBlockedMap.values());
+      }
+
       return {
         results: ranked,
         query,
         tab,
         pageno,
         unresponsiveEngines,
+        ...(imageNextCursor ? { nextCursor: imageNextCursor } : {}),
+        ...(effectiveSafeSearchOff && blockedAiImages ? { blockedAiImages } : {}),
+        ...(effectiveSafeSearchOff && aiVisionStatus ? { aiVisionStatus } : {}),
         qaTelemetry: {
           rawCount: rawImageCount,
-          blockedCount,
+          blockedCount: blockedCount + visionFlaggedAi.length,
           deduplicatedCount,
           verifiedCount: ranked.filter((r) => r.qaVerified).length,
         },
@@ -1969,15 +2766,26 @@ export async function handleQuickSearchRoute(
       });
       return;
     }
+    const requestedTab = (body.tab as QuickSearchTab) || 'all';
+    const parsedPageno =
+      typeof body.pageno === 'number' && Number.isFinite(body.pageno) && body.pageno >= 1
+        ? Math.floor(body.pageno)
+        : typeof body.pageno === 'string' && /^\d+$/.test(body.pageno.trim()) && Number(body.pageno) >= 1
+        ? Math.floor(Number(body.pageno))
+        : 1;
     const outcome = await runQuickSearch({
       query,
-      tab: (body.tab as QuickSearchTab) || 'all',
-      pageno: typeof body.pageno === 'number' ? body.pageno : 1,
+      tab: requestedTab,
+      pageno: parsedPageno,
       safeSearchOff: Boolean(body.safeSearchOff),
       searxngUrl: typeof body.searxngUrl === 'string' ? body.searxngUrl : undefined,
       nextCursor: typeof body.nextCursor === 'string' ? body.nextCursor : undefined,
       category: typeof body.category === 'string' ? body.category : undefined,
       customBlockedDomains: body.customBlockedDomains as string[] | string | undefined,
+      hideAiImages:
+        requestedTab === 'images'
+          ? body.hideAiImages !== false
+          : Boolean(body.hideAiImages),
     });
     res.status(200).json(outcome);
   } catch (err: unknown) {

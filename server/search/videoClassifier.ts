@@ -1,4 +1,4 @@
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, Type } from '@google/genai';
 import { isExplicitAdultVideoQuery } from './intentRouter';
 import {
   calculateKeywordMatch,
@@ -911,6 +911,7 @@ export async function filterSuspiciousThumbnailsWithVision<
       }
       const ai = new GoogleGenAI({
         apiKey: rawApiKey,
+        apiVersion: 'v1beta',
         httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
       });
       const response = await ai.models.generateContent({
@@ -1014,4 +1015,648 @@ export async function filterSuspiciousThumbnailsWithVision<
     return deterministicSafeItems;
   }
 }
+
+// ─── Gemini Vision AI-Slop Screener (Images Tab) ─────────────────────────────
+
+export interface BlockedAiImageRecord {
+  title: string;
+  url: string;
+  thumbnail?: string;
+  imgSrc?: string;
+  displayDomain: string;
+  reason: string;
+  source: 'vision' | 'domain_or_tag';
+}
+
+export interface AiVisionScreenerStatus {
+  ran: boolean;
+  modelUsed?: string;
+  imagesInspected: number;
+  flaggedCount: number;
+  error?: string;
+}
+
+export interface AiVisionScreenerOptions {
+  hideAiImages?: boolean;
+  timeoutMs?: number;
+  maxCandidates?: number;
+  chunkSize?: number;
+  imageFetchTimeoutMs?: number;
+  maxImageBytes?: number;
+  cooldownMs?: number;
+  nowMs?: number;
+  models?: readonly string[];
+  apiKey?: string;
+  fetchImpl?: typeof fetch;
+  generateContentImpl?: (args: {
+    model: string;
+    contents: unknown;
+    config?: Record<string, unknown>;
+  }) => Promise<VisionModelResponseLike>;
+}
+
+export const AI_VISION_FALLBACK_MODELS: readonly string[] = [
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-3.1-flash-lite-preview',
+];
+
+const EXPLICIT_AI_QUERY_VISION_RE =
+  /\b(?:ai[\s-]?art|ai[\s-]?generated|midjourney|stable\s*diffusion|dall[\s-]?e|civitai|comfyui|flux|sdxl|lora|prompt)\b/i;
+
+function isModelFallbackEligibleError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') {
+    const text = String(err || '');
+    return /\b(?:503|404)\b|UNAVAILABLE|NOT_FOUND|not\s+found|overloaded/i.test(text);
+  }
+  const status = Number((err as { status?: unknown; code?: unknown }).status ?? (err as { code?: unknown }).code ?? 0);
+  if (status === 503 || status === 404) return true;
+  const msg = String((err as { message?: unknown }).message || err);
+  return /\b(?:503|404)\b|UNAVAILABLE|NOT_FOUND|not\s+found|overloaded/i.test(msg);
+}
+
+function formatShortVisionError(err: unknown): string {
+  if (!err) return 'Vision error';
+  const name = typeof err === 'object' ? String((err as { name?: unknown }).name || '') : '';
+  const status =
+    typeof err === 'object'
+      ? Number((err as { status?: unknown; code?: unknown }).status ?? (err as { code?: unknown }).code ?? 0)
+      : 0;
+  const rawMsg =
+    typeof err === 'object'
+      ? String((err as { message?: unknown }).message || err)
+      : String(err);
+
+  if (name === 'AbortError' || /timed?\s*out/i.test(rawMsg)) {
+    return 'Timeout';
+  }
+  if (status === 503 || /\b503\b|UNAVAILABLE/i.test(rawMsg)) {
+    return '503 UNAVAILABLE';
+  }
+  if (status === 404 || /\b404\b|NOT_FOUND/i.test(rawMsg)) {
+    return '404 Model not found';
+  }
+  if (status === 429 || /\b429\b|RESOURCE_EXHAUSTED/i.test(rawMsg)) {
+    return '429 Rate limited';
+  }
+  if (status === 403 || /\b403\b|PERMISSION_DENIED/i.test(rawMsg)) {
+    return '403 Permission denied';
+  }
+  const clean = rawMsg
+    .replace(/^Error:\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return (clean || 'Vision request failed').slice(0, 56);
+}
+
+function parseFlaggedAiReasonsFromJson(
+  rawText: string,
+  maxLength: number
+): Map<number, string> {
+  const flaggedMap = new Map<number, string>();
+  const cleaned = String(rawText || '')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  if (!cleaned) return flaggedMap;
+
+  const tryParse = (candidate: string): unknown => {
+    try {
+      return JSON.parse(candidate);
+    } catch {
+      return null;
+    }
+  };
+
+  let parsed = tryParse(cleaned);
+  if (!parsed) {
+    const startObj = cleaned.indexOf('{');
+    const endObj = cleaned.lastIndexOf('}');
+    const startArr = cleaned.indexOf('[');
+    const endArr = cleaned.lastIndexOf(']');
+    if (startObj >= 0 && endObj > startObj) {
+      parsed = tryParse(cleaned.slice(startObj, endObj + 1));
+    } else if (startArr >= 0 && endArr > startArr) {
+      parsed = tryParse(cleaned.slice(startArr, endArr + 1));
+    }
+  }
+  if (!parsed || typeof parsed !== 'object') return flaggedMap;
+
+  const flaggedArr = Array.isArray(parsed)
+    ? parsed
+    : (parsed as { flagged?: unknown }).flagged;
+  if (!Array.isArray(flaggedArr)) return flaggedMap;
+
+  for (const entry of flaggedArr) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rawIdx = Number((entry as { index?: unknown }).index);
+    if (!Number.isInteger(rawIdx) || rawIdx < 0 || rawIdx >= maxLength) continue;
+    const rawReason = String((entry as { reason?: unknown }).reason || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 140);
+    flaggedMap.set(rawIdx, rawReason || 'AI-generated visual artifacts detected');
+  }
+
+  return flaggedMap;
+}
+
+let cachedWorkingAiVisionModel: string | null = null;
+let visionRateLimitedUntil = 0;
+
+export function resetVisionRateLimitCooldown(): void {
+  visionRateLimitedUntil = 0;
+}
+
+/**
+ * Gemini Vision AI-Slop Screener (`gemini-2.5-flash-lite` -> `gemini-2.5-flash` -> `gemini-3.1-flash-lite-preview` + `inlineData`).
+ * Sends at most ONE Gemini API request per search inspecting up to 24 compact thumbnails (<= 120KB, 6000ms timeout),
+ * with a 60-second cooldown on 429/RESOURCE_EXHAUSTED to preserve RPM quota.
+ * Fail-open on any network/timeout/PROHIBITED_CONTENT error so normal searches never drop to 0 results.
+ * NEVER includes any item failing minor-safety or abuse guards in `flagged`.
+ */
+export async function filterAiImagesWithVision<
+  T extends ClassifiableVideoItem & {
+    title: string;
+    url: string;
+    displayDomain: string;
+    thumbnail?: string;
+    imgSrc?: string;
+  }
+>(
+  items: T[],
+  query: string,
+  options: AiVisionScreenerOptions = {}
+): Promise<{
+  kept: T[];
+  flagged: BlockedAiImageRecord[];
+  visionStatus: AiVisionScreenerStatus;
+}> {
+  if (!Array.isArray(items) || items.length === 0) {
+    return {
+      kept: [],
+      flagged: [],
+      visionStatus: { ran: false, imagesInspected: 0, flaggedCount: 0 },
+    };
+  }
+
+  // Always drop permanent minor-safety / abuse items silently — NEVER expose them in `flagged`
+  const safetyCleanItems = items.filter(
+    (item) =>
+      !isBlockedByPermanentMinorSafetyGuard(item, query) &&
+      !isBlockedByPermanentAbuseGuard(item, query) &&
+      !isBlockedAnimatedOrBooruNsfw(item, query)
+  );
+  if (safetyCleanItems.length === 0) {
+    return {
+      kept: [],
+      flagged: [],
+      visionStatus: { ran: false, imagesInspected: 0, flaggedCount: 0 },
+    };
+  }
+
+  // Skip if Hide AI is disabled or the user explicitly asked for AI art/tools
+  if (options.hideAiImages === false) {
+    return {
+      kept: safetyCleanItems,
+      flagged: [],
+      visionStatus: { ran: false, imagesInspected: 0, flaggedCount: 0 },
+    };
+  }
+  if (EXPLICIT_AI_QUERY_VISION_RE.test(String(query || ''))) {
+    return {
+      kept: safetyCleanItems,
+      flagged: [],
+      visionStatus: {
+        ran: false,
+        imagesInspected: 0,
+        flaggedCount: 0,
+        error: 'Skipped (AI query)',
+      },
+    };
+  }
+
+  const rawApiKey = String(
+    options.apiKey !== undefined ? options.apiKey : process.env.GEMINI_API_KEY || ''
+  ).trim();
+  const hasValidApiKey =
+    Boolean(rawApiKey) &&
+    rawApiKey !== 'MY_GEMINI_API_KEY' &&
+    rawApiKey !== 'YOUR_API_KEY' &&
+    rawApiKey !== 'placeholder';
+
+  if (!hasValidApiKey && !options.generateContentImpl) {
+    return {
+      kept: safetyCleanItems,
+      flagged: [],
+      visionStatus: {
+        ran: false,
+        imagesInspected: 0,
+        flaggedCount: 0,
+        error: 'GEMINI_API_KEY missing',
+      },
+    };
+  }
+
+  const nowMs =
+    typeof options.nowMs === 'number' && Number.isFinite(options.nowMs)
+      ? options.nowMs
+      : Date.now();
+  const cooldownMs =
+    typeof options.cooldownMs === 'number' && options.cooldownMs > 0
+      ? options.cooldownMs
+      : 60_000;
+
+  // Respect 60-second in-memory cooldown after any 429 / RESOURCE_EXHAUSTED response
+  if (nowMs < visionRateLimitedUntil) {
+    return {
+      kept: safetyCleanItems,
+      flagged: [],
+      visionStatus: {
+        ran: false,
+        imagesInspected: 0,
+        flaggedCount: 0,
+        error: 'cooldown (429)',
+      },
+    };
+  }
+
+  const timeoutMs =
+    typeof options.timeoutMs === 'number' && options.timeoutMs > 0
+      ? options.timeoutMs
+      : 6000;
+  const requestedMaxCandidates =
+    typeof options.maxCandidates === 'number' && options.maxCandidates > 0
+      ? Math.floor(options.maxCandidates)
+      : 24;
+  // Cap at 24 compact thumbnails in ONE single Gemini request per search to preserve RPM quota
+  const maxCandidates = Math.min(24, requestedMaxCandidates);
+  const imageFetchTimeoutMs =
+    typeof options.imageFetchTimeoutMs === 'number' && options.imageFetchTimeoutMs > 0
+      ? options.imageFetchTimeoutMs
+      : 2000;
+  const maxImageBytes =
+    typeof options.maxImageBytes === 'number' && options.maxImageBytes > 0
+      ? options.maxImageBytes
+      : 120 * 1024;
+  const baseModelChain =
+    Array.isArray(options.models) && options.models.length > 0
+      ? options.models
+      : AI_VISION_FALLBACK_MODELS;
+  const canUseCachedModel =
+    !options.generateContentImpl &&
+    (!Array.isArray(options.models) || options.models.length === 0);
+  const fetchFn = options.fetchImpl ?? fetch;
+
+  // Prefer compact `item.thumbnail` URL first (falling back to `item.imgSrc` only when thumbnail is missing)
+  // so Vision downloads small fast thumbnails instead of stalling on multi-MB originals.
+  const candidates = safetyCleanItems.slice(0, maxCandidates).map((item, idx) => {
+    const compactThumb = String(item.thumbnail || '').trim();
+    const imgFallback = String(item.imgSrc || '').trim();
+    return {
+      globalIndex: idx,
+      item,
+      thumbUrl: compactThumb || imgFallback,
+    };
+  });
+
+  const aiClient = !options.generateContentImpl
+    ? new GoogleGenAI({
+        apiKey: rawApiKey,
+        apiVersion: 'v1beta',
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      })
+    : null;
+
+  const fetchImageBytes = async (
+    targetUrl: string
+  ): Promise<{ mimeType: string; data: string } | null> => {
+    if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) return null;
+    if (/\.svg(?:$|[?#])/i.test(targetUrl)) return null;
+
+    try {
+      const resp = await fetchFn(targetUrl, {
+        method: 'GET',
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          Accept: 'image/avif,image/webp,image/apng,image/jpeg,image/png,image/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+        signal: AbortSignal.timeout(imageFetchTimeoutMs),
+      });
+      if (!resp.ok) return null;
+
+      const contentType = String(resp.headers.get('content-type') || 'image/jpeg')
+        .split(';')[0]
+        .trim()
+        .toLowerCase();
+      if (!contentType.startsWith('image/') || contentType.includes('svg')) {
+        return null;
+      }
+
+      const contentLength = Number(resp.headers.get('content-length') || 0);
+      if (contentLength > maxImageBytes) return null;
+
+      if (resp.body && typeof resp.body.getReader === 'function') {
+        const reader = resp.body.getReader();
+        const byteChunks: Uint8Array[] = [];
+        let totalBytes = 0;
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) {
+              totalBytes += value.byteLength;
+              if (totalBytes > maxImageBytes) {
+                void reader.cancel().catch(() => {});
+                return null;
+              }
+              byteChunks.push(value);
+            }
+          }
+        } finally {
+          reader.releaseLock();
+        }
+        if (totalBytes === 0) return null;
+        const merged = Buffer.concat(
+          byteChunks.map((u) => Buffer.from(u.buffer, u.byteOffset, u.byteLength))
+        );
+        return {
+          mimeType: contentType,
+          data: merged.toString('base64'),
+        };
+      }
+
+      const arrayBuf = await resp.arrayBuffer();
+      if (!arrayBuf || arrayBuf.byteLength === 0 || arrayBuf.byteLength > maxImageBytes) {
+        return null;
+      }
+
+      return {
+        mimeType: contentType,
+        data: Buffer.from(arrayBuf).toString('base64'),
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  interface ChunkScreenOutcome {
+    flagged: Map<number, string>;
+    inspected: number;
+    modelUsed?: string;
+    error?: string;
+  }
+
+  const screenChunk = async (
+    chunk: typeof candidates
+  ): Promise<ChunkScreenOutcome> => {
+    const fetchedParts = await Promise.all(
+      chunk.map(async (c) => {
+        const fetched = await fetchImageBytes(c.thumbUrl);
+        if (!fetched) return null;
+
+        return {
+          globalIndex: c.globalIndex,
+          title: String(c.item.title || '').slice(0, 120),
+          domain: String(c.item.displayDomain || '').slice(0, 60),
+          mimeType: fetched.mimeType,
+          data: fetched.data,
+        };
+      })
+    );
+
+    const validParts = fetchedParts.filter(
+      (p): p is NonNullable<typeof p> => p !== null
+    );
+    if (validParts.length === 0) {
+      return { flagged: new Map(), inspected: 0, error: '0 thumbnails fetched' };
+    }
+
+    const prompt = [
+      'You are an AI-generated image ("AI slop") visual screener.',
+      'Inspect each attached thumbnail image labeled with its exact numeric [index].',
+      'Flag ONLY images that show clear AI-generation artifacts, such as:',
+      '- Synthetic/plastic Midjourney or Flux lighting, hyper-smooth waxy skin, or uncanny stock-AI gloss',
+      '- Warped hands, extra/melted fingers, impossible anatomy, or gibberish/garbled AI text',
+      '- Generic SDXL/NovelAI anime shading or obvious prompt-farm compositions',
+      'Do NOT flag real photographs, genuine human artwork, editorial illustrations, scientific diagrams, or normal screenshots.',
+      'Return ONLY strict JSON in this exact format: {"flagged": [{"index": 0, "reason": "Plastic AI skin & garbled background text"}]}',
+      'If none of the images are clearly AI-generated, return {"flagged": []}.',
+      `Search query: ${JSON.stringify(String(query || '').slice(0, 100))}`,
+    ].join('\n');
+
+    const contentParts: Array<
+      { text: string } | { inlineData: { mimeType: string; data: string } }
+    > = [{ text: prompt }];
+
+    for (const part of validParts) {
+      contentParts.push({
+        text: `[${part.globalIndex}] domain=${part.domain} title=${part.title}`,
+      });
+      contentParts.push({
+        inlineData: {
+          mimeType: part.mimeType,
+          data: part.data,
+        },
+      });
+    }
+
+    const responseConfig: Record<string, unknown> = {
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          flagged: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                index: { type: Type.INTEGER },
+                reason: { type: Type.STRING },
+              },
+              required: ['index', 'reason'],
+            },
+          },
+        },
+        required: ['flagged'],
+      },
+    };
+
+    const invokeWithTimeout = async (
+      modelName: string,
+      attemptTimeoutMs: number
+    ): Promise<VisionModelResponseLike> => {
+      const runCall = async (): Promise<VisionModelResponseLike> => {
+        if (options.generateContentImpl) {
+          return options.generateContentImpl({
+            model: modelName,
+            contents: { parts: contentParts },
+            config: responseConfig,
+          });
+        }
+        const response = await aiClient!.models.generateContent({
+          model: modelName,
+          contents: { parts: contentParts },
+          config: responseConfig,
+        });
+        return {
+          text: response.text,
+          promptFeedback: (response as unknown as VisionModelResponseLike).promptFeedback,
+          candidates: (response as unknown as VisionModelResponseLike).candidates,
+        };
+      };
+
+      let timerId: ReturnType<typeof setTimeout> | undefined;
+      const timeoutPromise = new Promise<VisionModelResponseLike>((_, reject) => {
+        timerId = setTimeout(() => {
+          const abortErr = new Error('AI-slop vision screener chunk timed out');
+          abortErr.name = 'AbortError';
+          reject(abortErr);
+        }, Math.max(500, attemptTimeoutMs));
+      });
+
+      return Promise.race([runCall(), timeoutPromise]).finally(() => {
+        if (timerId !== undefined) clearTimeout(timerId);
+      });
+    };
+
+    let lastError: string | undefined;
+    const activeModelChain =
+      canUseCachedModel &&
+      cachedWorkingAiVisionModel &&
+      baseModelChain.includes(cachedWorkingAiVisionModel)
+        ? [
+            cachedWorkingAiVisionModel,
+            ...baseModelChain.filter((m) => m !== cachedWorkingAiVisionModel),
+          ]
+        : baseModelChain;
+
+    for (let mIdx = 0; mIdx < activeModelChain.length; mIdx++) {
+      const modelName = activeModelChain[mIdx];
+
+      try {
+        const response = await invokeWithTimeout(modelName, timeoutMs);
+
+        // Fail-open on PROHIBITED_CONTENT / SAFETY blocks for this aesthetic AI check
+        if (isExplicitSafetyRefusalResponse(response)) {
+          if (canUseCachedModel) {
+            cachedWorkingAiVisionModel = modelName;
+          }
+          return {
+            flagged: new Map(),
+            inspected: validParts.length,
+            modelUsed: modelName,
+          };
+        }
+
+        const validIndexSet = new Set(validParts.map((p) => p.globalIndex));
+        const parsed = parseFlaggedAiReasonsFromJson(
+          String(response?.text || ''),
+          safetyCleanItems.length
+        );
+        const chunkFlagged = new Map<number, string>();
+        for (const [idx, reason] of parsed.entries()) {
+          if (validIndexSet.has(idx)) {
+            chunkFlagged.set(idx, reason);
+          }
+        }
+        if (canUseCachedModel) {
+          cachedWorkingAiVisionModel = modelName;
+        }
+        return {
+          flagged: chunkFlagged,
+          inspected: validParts.length,
+          modelUsed: modelName,
+        };
+      } catch (err) {
+        lastError = formatShortVisionError(err);
+        const isRateLimited =
+          lastError.includes('429') ||
+          /\b429\b|RESOURCE_EXHAUSTED/i.test(String(err));
+        if (isRateLimited) {
+          // Enter 60-second cooldown immediately without retrying so we never burn RPM quota
+          visionRateLimitedUntil = nowMs + cooldownMs;
+          return {
+            flagged: new Map(),
+            inspected: 0,
+            error: 'cooldown (429)',
+          };
+        }
+        const canFallback =
+          mIdx < activeModelChain.length - 1 && isModelFallbackEligibleError(err);
+        if (canFallback) {
+          continue;
+        }
+        // Fail-open on non-fallback error (timeout, network, etc.)
+        return {
+          flagged: new Map(),
+          inspected: 0,
+          error: lastError || 'Vision request failed',
+        };
+      }
+    }
+
+    return {
+      flagged: new Map(),
+      inspected: 0,
+      error: lastError || 'Vision request failed',
+    };
+  };
+
+  // Single Gemini Vision API call for up to 24 compact thumbnails (never multi-chunk parallel bursts)
+  const outcome = await screenChunk(candidates);
+  const mergedFlagged = outcome.flagged;
+  const totalInspected = outcome.inspected;
+  const primaryModelUsed = outcome.modelUsed;
+  const firstChunkError = outcome.error;
+
+  if (mergedFlagged.size === 0) {
+    return {
+      kept: safetyCleanItems,
+      flagged: [],
+      visionStatus: {
+        ran: true,
+        ...(primaryModelUsed ? { modelUsed: primaryModelUsed } : {}),
+        imagesInspected: totalInspected,
+        flaggedCount: 0,
+        ...(totalInspected === 0 && firstChunkError ? { error: firstChunkError } : {}),
+      },
+    };
+  }
+
+  const kept: T[] = [];
+  const flagged: BlockedAiImageRecord[] = [];
+  for (let i = 0; i < safetyCleanItems.length; i++) {
+    const item = safetyCleanItems[i];
+    const reason = mergedFlagged.get(i);
+    if (reason !== undefined) {
+      flagged.push({
+        title: item.title,
+        url: item.url,
+        thumbnail: item.thumbnail,
+        imgSrc: item.imgSrc,
+        displayDomain: item.displayDomain,
+        reason,
+        source: 'vision',
+      });
+    } else {
+      kept.push(item);
+    }
+  }
+
+  return {
+    kept,
+    flagged,
+    visionStatus: {
+      ran: true,
+      ...(primaryModelUsed ? { modelUsed: primaryModelUsed } : {}),
+      imagesInspected: totalInspected,
+      flaggedCount: flagged.length,
+    },
+  };
+}
+
 

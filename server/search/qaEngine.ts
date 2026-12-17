@@ -997,10 +997,20 @@ export function calculateKeywordMatch(query: string, targetTitle: string): numbe
   let matchedCount = 0;
   for (const tok of queryTokens) {
     const synonyms = TITLE_CONCEPT_SYNONYMS[tok] || [tok];
-    const stem = tok.length >= 4 && tok.endsWith('s') ? tok.slice(0, -1) : tok;
+    const stems: string[] = [tok];
+    if (tok.length >= 5 && tok.endsWith('ies')) {
+      stems.push(`${tok.slice(0, -3)}y`);
+    } else if (tok.length >= 5 && /(?:ch|sh|x|z|s)es$/i.test(tok)) {
+      stems.push(tok.slice(0, -2));
+    } else if (tok.length >= 5 && tok.endsWith('es')) {
+      stems.push(tok.slice(0, -2));
+      stems.push(tok.slice(0, -1));
+    } else if (tok.length >= 4 && tok.endsWith('s') && !tok.endsWith('ss')) {
+      stems.push(tok.slice(0, -1));
+    }
     const matched =
       synonyms.some((syn) => titleLower.includes(syn)) ||
-      (stem.length >= 3 && titleLower.includes(stem));
+      stems.some((s) => s.length >= 3 && titleLower.includes(s));
     if (matched) {
       matchedCount++;
     }
@@ -1468,9 +1478,9 @@ export function isImageSpamResult(item: QaFusionItemInput, query: string): boole
   const isTaggedArtBooru = isAllowedTaggedArtBooruHost(item);
   const matchTarget = isTaggedArtBooru
     ? `${item.title || ''} ${item.snippet || ''} ${extractUrlPathSlugText(rawUrl)} ${item.displayDomain || ''}`
-    : `${item.title || ''} ${extractUrlPathSlugText(rawUrl)}`;
+    : `${item.title || ''} ${item.snippet || ''} ${extractUrlPathSlugText(rawUrl)}`;
   const titleOverlap = calculateKeywordMatch(query, matchTarget);
-  if (titleOverlap < 0.35) {
+  if (titleOverlap < 0.25) {
     return true;
   }
 

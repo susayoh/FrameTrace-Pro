@@ -494,24 +494,34 @@ app.get('/api/codebase/telemetry', (_req: Request, res: Response) => {
 
 /**
  * GET /api/codebase/dossier
- * Dynamically generates a key-safe Markdown Executive Technical Dossier snapshot
+ * Dynamically generates a key-safe Markdown Executive Code Dossier snapshot
  * via live disk static-analysis across src/, server/, electron/, and root configs.
  * Supports ?detail=full (default, ~250-400 lines) and ?detail=compact (~90-130 lines).
+ * Protected by password header `x-dossier-password: Near`.
  */
 app.get('/api/codebase/dossier', (req: Request, res: Response) => {
   try {
+    const providedPassword = String(req.header('x-dossier-password') || '').trim();
+    if (providedPassword !== 'Near') {
+      res.status(401).json({
+        ok: false,
+        error: 'Password required to access Executive Code Dossier.',
+      });
+      return;
+    }
+
     const detailParam = String(req.query.detail || 'full').trim().toLowerCase();
     const detailMode: 'full' | 'compact' = detailParam === 'compact' ? 'compact' : 'full';
     const generatedAt = new Date().toISOString();
     const dateSlug = generatedAt.slice(0, 10);
     const filename =
       detailMode === 'compact'
-        ? `frametrace-executive-dossier-compact-${dateSlug}.md`
-        : `frametrace-executive-dossier-${dateSlug}.md`;
+        ? `frametrace-executive-code-dossier-compact-${dateSlug}.md`
+        : `frametrace-executive-code-dossier-${dateSlug}.md`;
 
     // 1. Read package.json metadata (name, version, scripts)
     let pkgName = 'frametrace-pro';
-    let pkgVersion = '1.0.0';
+    let pkgVersion = '1.0.2';
     let pkgScripts: Record<string, string> = {};
     const pkgPath = path.join(__dirname, 'package.json');
     if (fs.existsSync(pkgPath)) {
@@ -996,7 +1006,7 @@ app.get('/api/codebase/dossier', (req: Request, res: Response) => {
     }
 
     const markdownLines: string[] = [
-      `# FrameTrace Pro — Executive Technical Dossier (${detailMode.toUpperCase()})`,
+      `# FrameTrace Pro — Executive Code Dossier (${detailMode.toUpperCase()})`,
       ``,
       `- **Generated At**: \`${generatedAt}\``,
       `- **Application**: \`${pkgName}\` (v\`${pkgVersion}\`)`,
@@ -1155,7 +1165,7 @@ app.get('/api/codebase/dossier', (req: Request, res: Response) => {
     });
   } catch (err: unknown) {
     const message =
-      err instanceof Error ? err.message : 'Failed to generate Executive Technical Dossier';
+      err instanceof Error ? err.message : 'Failed to generate Executive Code Dossier';
     res.status(500).json({ ok: false, error: message });
   }
 });

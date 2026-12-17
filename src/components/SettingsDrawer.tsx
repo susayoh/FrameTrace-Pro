@@ -22,6 +22,8 @@ import {
   Download,
   Upload,
   RefreshCw,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import { HistoryRetentionPolicy } from '../types/frametrace';
 import { CacheImportMode, CacheStatusResponse } from '../types/cache';
@@ -238,7 +240,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   const clientBuildVersion =
     (typeof import.meta !== 'undefined' &&
       (import.meta as unknown as { env?: { VITE_APP_VERSION?: string } }).env?.VITE_APP_VERSION) ||
-    '1.0.1';
+    '1.0.2';
   const [cacheStatus, setCacheStatus] = useState<CacheStatusResponse | null>(null);
   const [cacheImportMode, setCacheImportMode] = useState<CacheImportMode>('merge');
   const [cacheActionNotice, setCacheActionNotice] = useState<{
@@ -248,7 +250,11 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   const [isCacheBusy, setIsCacheBusy] = useState<boolean>(false);
   const cacheFileInputRef = React.useRef<HTMLInputElement | null>(null);
 
-  // Executive Technical Dossier export state
+  // Executive Code Dossier export & password protection state (password: 'Near')
+  const [isDossierUnlocked, setIsDossierUnlocked] = useState<boolean>(false);
+  const [dossierPasswordInput, setDossierPasswordInput] = useState<string>('');
+  const [dossierPasswordError, setDossierPasswordError] = useState<string | null>(null);
+  const [unlockedDossierPassword, setUnlockedDossierPassword] = useState<string>('');
   const [dossierDetailMode, setDossierDetailMode] = useState<'full' | 'compact'>('full');
   const [isDossierLoading, setIsDossierLoading] = useState<boolean>(false);
   const [dossierCopied, setDossierCopied] = useState<boolean>(false);
@@ -262,10 +268,45 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   } | null>(null);
   const [dossierError, setDossierError] = useState<string | null>(null);
 
+  const handleUnlockExecutiveDossier = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const entered = dossierPasswordInput.trim();
+    if (entered === 'Near') {
+      setIsDossierUnlocked(true);
+      setUnlockedDossierPassword(entered);
+      setDossierPasswordInput('');
+      setDossierPasswordError(null);
+      setDossierError(null);
+    } else {
+      setDossierPasswordError('Incorrect password. Executive Code Dossier remains locked.');
+    }
+  };
+
+  const handleLockExecutiveDossier = () => {
+    setIsDossierUnlocked(false);
+    setUnlockedDossierPassword('');
+    setDossierPasswordInput('');
+    setDossierPasswordError(null);
+    setDossierError(null);
+    setDossierCopied(false);
+  };
+
   const fetchExecutiveDossier = React.useCallback(
     async (modeOverride?: 'full' | 'compact') => {
+      if (!isDossierUnlocked || !unlockedDossierPassword) {
+        throw new Error('Password required to access Executive Code Dossier.');
+      }
       const targetMode = modeOverride || dossierDetailMode;
-      const resp = await fetch(`/api/codebase/dossier?detail=${targetMode}`);
+      const resp = await fetch(`/api/codebase/dossier?detail=${targetMode}`, {
+        headers: {
+          'x-dossier-password': unlockedDossierPassword,
+        },
+      });
+      if (resp.status === 401) {
+        setIsDossierUnlocked(false);
+        setUnlockedDossierPassword('');
+        throw new Error('Password required to access Executive Code Dossier.');
+      }
       if (!resp.ok) {
         throw new Error(`HTTP ${resp.status}`);
       }
@@ -287,8 +328,8 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       const resolvedFilename =
         data.filename ||
         (targetMode === 'compact'
-          ? `frametrace-executive-dossier-compact-${dateStr}.md`
-          : `frametrace-executive-dossier-${dateStr}.md`);
+          ? `frametrace-executive-code-dossier-compact-${dateStr}.md`
+          : `frametrace-executive-code-dossier-${dateStr}.md`);
       const resolvedLines =
         typeof data.lineCount === 'number'
           ? data.lineCount
@@ -313,11 +354,11 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
         ...meta,
       };
     },
-    [dossierDetailMode]
+    [dossierDetailMode, isDossierUnlocked, unlockedDossierPassword]
   );
 
   const handleCopyExecutiveDossier = async () => {
-    if (isDossierLoading) return;
+    if (isDossierLoading || !isDossierUnlocked) return;
     setIsDossierLoading(true);
     setDossierError(null);
     try {
@@ -345,7 +386,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       setTimeout(() => setDossierCopied(false), 2600);
     } catch (err: unknown) {
       setDossierError(
-        err instanceof Error ? err.message : 'Failed to copy Executive Technical Dossier'
+        err instanceof Error ? err.message : 'Failed to copy Executive Code Dossier'
       );
     } finally {
       setIsDossierLoading(false);
@@ -353,7 +394,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   };
 
   const handleDownloadExecutiveDossier = async () => {
-    if (isDossierLoading) return;
+    if (isDossierLoading || !isDossierUnlocked) return;
     setIsDossierLoading(true);
     setDossierError(null);
     try {
@@ -371,7 +412,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
       URL.revokeObjectURL(objectUrl);
     } catch (err: unknown) {
       setDossierError(
-        err instanceof Error ? err.message : 'Failed to download Executive Technical Dossier'
+        err instanceof Error ? err.message : 'Failed to download Executive Code Dossier'
       );
     } finally {
       setIsDossierLoading(false);
@@ -654,7 +695,15 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   }, []);
 
   React.useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setIsDossierUnlocked(false);
+      setUnlockedDossierPassword('');
+      setDossierPasswordInput('');
+      setDossierPasswordError(null);
+      setDossierError(null);
+      setDossierCopied(false);
+      return;
+    }
     try {
       setSerperApiKey(localStorage.getItem('frametrace_serper_key_v1') || '');
       setSearxngUrl(
@@ -2426,15 +2475,20 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
         </div>
 
         <div className="pt-4 mt-6 border-t border-[#312F2B] space-y-3">
-          {/* Executive Technical Dossier Export Section */}
+          {/* Executive Code Dossier Export Section (Password Protected) */}
           <div
             data-testid="settings-executive-dossier-section"
             className="p-3.5 rounded-md bg-[#13161A] border border-[#312F2B] space-y-2.5"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
+                {isDossierUnlocked ? (
+                  <Unlock className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+                )}
                 <span className="text-xs font-semibold text-[#ECEAE4] font-mono">
-                  Executive Technical Dossier
+                  Executive Code Dossier
                 </span>
                 <span
                   data-testid="settings-dossier-line-badge"
@@ -2446,38 +2500,57 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 </span>
               </div>
               <div className="flex items-center gap-2">
-                <div
-                  role="group"
-                  aria-label="Dossier detail mode"
-                  data-testid="settings-dossier-detail-toggle"
-                  className="inline-flex items-center rounded bg-[#0B0C0E] border border-[#312F2B] p-0.5 text-[10px] font-mono"
-                >
-                  <button
-                    type="button"
-                    data-testid="settings-dossier-mode-full"
-                    onClick={() => setDossierDetailMode('full')}
-                    className={`px-2 py-0.5 rounded transition-colors cursor-pointer ${
-                      dossierDetailMode === 'full'
-                        ? 'bg-[#D97757]/25 text-[#D97757] font-semibold border border-[#D97757]/50'
-                        : 'text-[#A6A29A] hover:text-[#ECEAE4]'
-                    }`}
+                {isDossierUnlocked ? (
+                  <>
+                    <div
+                      role="group"
+                      aria-label="Dossier detail mode"
+                      data-testid="settings-dossier-detail-toggle"
+                      className="inline-flex items-center rounded bg-[#0B0C0E] border border-[#312F2B] p-0.5 text-[10px] font-mono"
+                    >
+                      <button
+                        type="button"
+                        data-testid="settings-dossier-mode-full"
+                        onClick={() => setDossierDetailMode('full')}
+                        className={`px-2 py-0.5 rounded transition-colors cursor-pointer ${
+                          dossierDetailMode === 'full'
+                            ? 'bg-[#D97757]/25 text-[#D97757] font-semibold border border-[#D97757]/50'
+                            : 'text-[#A6A29A] hover:text-[#ECEAE4]'
+                        }`}
+                      >
+                        Full
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="settings-dossier-mode-compact"
+                        onClick={() => setDossierDetailMode('compact')}
+                        className={`px-2 py-0.5 rounded transition-colors cursor-pointer ${
+                          dossierDetailMode === 'compact'
+                            ? 'bg-[#D4A853]/20 text-[#D4A853] font-semibold border border-[#D4A853]/50'
+                            : 'text-[#A6A29A] hover:text-[#ECEAE4]'
+                        }`}
+                      >
+                        Summary
+                      </button>
+                    </div>
+                    <span className="text-[10px] font-mono text-emerald-400">Key-Safe</span>
+                    <button
+                      type="button"
+                      data-testid="settings-dossier-lock-btn"
+                      onClick={handleLockExecutiveDossier}
+                      className="px-2 py-0.5 rounded bg-[#0B0C0E] hover:bg-[#1A1917] border border-[#312F2B] text-[10px] font-mono text-[#A6A29A] hover:text-[#ECEAE4] transition-colors cursor-pointer"
+                    >
+                      Lock
+                    </button>
+                  </>
+                ) : (
+                  <span
+                    data-testid="settings-dossier-locked-badge"
+                    className="px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/35 text-[10px] font-mono font-semibold text-amber-300"
                   >
-                    Full
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="settings-dossier-mode-compact"
-                    onClick={() => setDossierDetailMode('compact')}
-                    className={`px-2 py-0.5 rounded transition-colors cursor-pointer ${
-                      dossierDetailMode === 'compact'
-                        ? 'bg-[#D4A853]/20 text-[#D4A853] font-semibold border border-[#D4A853]/50'
-                        : 'text-[#A6A29A] hover:text-[#ECEAE4]'
-                    }`}
-                  >
-                    Summary
-                  </button>
-                </div>
-                <span className="text-[10px] font-mono text-emerald-400">Key-Safe</span>
+                    Password Protected
+                  </span>
+                )}
               </div>
             </div>
 
@@ -2485,44 +2558,98 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
               Exports a live, key-safe architecture &amp; pipeline snapshot (module &amp; export map, Express routes, Electron IPC, tab matrix, search/classifier pipeline &amp; boolean env flags) scanned directly from disk.
             </p>
 
-            <div className="grid grid-cols-2 gap-2 pt-0.5">
-              <button
-                type="button"
-                disabled={isDossierLoading}
-                onClick={() => void handleCopyExecutiveDossier()}
-                data-testid="settings-copy-dossier-btn"
-                className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded text-xs font-mono font-semibold border transition-colors cursor-pointer disabled:opacity-50 ${
-                  dossierCopied
-                    ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-300'
-                    : 'bg-[#0B0C0E] hover:bg-[#1A1917] border-[#D97757]/60 text-[#D97757] hover:text-[#E28769]'
-                }`}
+            {!isDossierUnlocked ? (
+              <div
+                data-testid="settings-dossier-password-gate"
+                className="pt-1 space-y-2"
               >
-                {dossierCopied ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 shrink-0" />
-                    <span>
-                      Copied!
-                      {dossierMeta
-                        ? ` (${dossierMeta.lineCount}L · ${(dossierMeta.sizeBytes / 1024).toFixed(1)}KB)`
-                        : ''}
-                    </span>
-                  </>
-                ) : (
-                  <span>Copy Dossier ({dossierDetailMode === 'full' ? 'Full' : 'Summary'})</span>
+                <label
+                  htmlFor="executive-code-dossier-password-input"
+                  className="block text-[11px] font-mono text-[#ECEAE4]"
+                >
+                  Enter password to unlock Executive Code Dossier:
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    id="executive-code-dossier-password-input"
+                    data-testid="settings-dossier-password-input"
+                    type="password"
+                    value={dossierPasswordInput}
+                    onChange={(e) => {
+                      setDossierPasswordInput(e.target.value);
+                      if (dossierPasswordError) setDossierPasswordError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleUnlockExecutiveDossier();
+                      } else if (e.key === 'Escape') {
+                        setDossierPasswordInput('');
+                        setDossierPasswordError(null);
+                      }
+                    }}
+                    placeholder="Enter password..."
+                    className="flex-1 min-w-[160px] px-2.5 py-1.5 rounded bg-[#0B0C0E] border border-[#312F2B] focus:border-[#D97757] focus:outline-none text-xs font-mono text-[#ECEAE4] placeholder:text-[#6E6A63]"
+                  />
+                  <button
+                    type="button"
+                    data-testid="settings-dossier-unlock-btn"
+                    onClick={() => handleUnlockExecutiveDossier()}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded bg-[#D97757] hover:bg-[#E28769] text-[#141311] text-xs font-mono font-semibold transition-colors cursor-pointer"
+                  >
+                    <Unlock className="w-3.5 h-3.5 shrink-0" />
+                    <span>Unlock Dossier</span>
+                  </button>
+                </div>
+                {dossierPasswordError && (
+                  <p
+                    data-testid="settings-dossier-password-error"
+                    className="text-[11px] font-mono text-rose-400"
+                  >
+                    {dossierPasswordError}
+                  </p>
                 )}
-              </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-2 pt-0.5">
+                <button
+                  type="button"
+                  disabled={isDossierLoading}
+                  onClick={() => void handleCopyExecutiveDossier()}
+                  data-testid="settings-copy-dossier-btn"
+                  className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded text-xs font-mono font-semibold border transition-colors cursor-pointer disabled:opacity-50 ${
+                    dossierCopied
+                      ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-300'
+                      : 'bg-[#0B0C0E] hover:bg-[#1A1917] border-[#D97757]/60 text-[#D97757] hover:text-[#E28769]'
+                  }`}
+                >
+                  {dossierCopied ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        Copied!
+                        {dossierMeta
+                          ? ` (${dossierMeta.lineCount}L · ${(dossierMeta.sizeBytes / 1024).toFixed(1)}KB)`
+                          : ''}
+                      </span>
+                    </>
+                  ) : (
+                    <span>Copy Dossier ({dossierDetailMode === 'full' ? 'Full' : 'Summary'})</span>
+                  )}
+                </button>
 
-              <button
-                type="button"
-                disabled={isDossierLoading}
-                onClick={() => void handleDownloadExecutiveDossier()}
-                data-testid="settings-download-dossier-btn"
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded bg-[#0B0C0E] hover:bg-[#1A1917] border border-[#D4A853]/45 text-xs font-mono font-semibold text-[#D4A853] hover:text-[#E5C97A] transition-colors cursor-pointer disabled:opacity-50"
-              >
-                <Download className="w-3.5 h-3.5 shrink-0" />
-                <span>Download .md</span>
-              </button>
-            </div>
+                <button
+                  type="button"
+                  disabled={isDossierLoading}
+                  onClick={() => void handleDownloadExecutiveDossier()}
+                  data-testid="settings-download-dossier-btn"
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded bg-[#0B0C0E] hover:bg-[#1A1917] border border-[#D4A853]/45 text-xs font-mono font-semibold text-[#D4A853] hover:text-[#E5C97A] transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                  <span>Download .md</span>
+                </button>
+              </div>
+            )}
 
             {dossierError && (
               <div
@@ -2538,7 +2665,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             data-testid="settings-system-core-telemetry-footer"
             className="text-[11px] font-mono text-[#7E7A72] text-center select-none pointer-events-none"
           >
-            FrameTrace Engine v1.0 — System Core:{' '}
+            FrameTrace Engine v{cacheStatus?.currentBuildVersion || clientBuildVersion} — System Core:{' '}
             {systemCoreSummary.totalLines.toLocaleString()} Lines,{' '}
             {systemCoreSummary.totalModules.toLocaleString()} Modules.
           </p>

@@ -95,7 +95,7 @@ export function resolveBuildVersionFromPackageJson(customRootDir?: string): stri
   }
 
   const envVer = (process.env.APP_VERSION || '').trim();
-  return envVer || '1.0.1';
+  return envVer || '1.0.2';
 }
 
 /**

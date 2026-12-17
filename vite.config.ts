@@ -11,9 +11,9 @@ const pkgVersion = (() => {
     ) as {version?: string};
     return typeof raw.version === 'string' && raw.version.trim()
       ? raw.version.trim()
-      : '1.0.1';
+      : '1.0.2';
   } catch {
-    return '1.0.1';
+    return '1.0.2';
   }
 })();
 

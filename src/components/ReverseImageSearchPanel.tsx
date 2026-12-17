@@ -323,7 +323,7 @@ const SAMPLE_FORENSIC_STILLS: Array<{
           cached: true,
           cachedAt: Date.now() - 3 * 60 * 60 * 1000,
           sourceBuildVersion: '1.0.0',
-          currentBuildVersion: '1.0.1',
+          currentBuildVersion: '1.0.2',
           isLegacyBuild: true,
         },
       },

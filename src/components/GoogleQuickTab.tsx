@@ -4,6 +4,7 @@
  * Dark obsidian + gold theme. Reuses SearchVideoPreviewModal for video previews.
  */
 import React, { useState, useRef, useCallback, useEffect } from 'react';
+import { motion, useReducedMotion } from 'motion/react';
 import {
   Search,
   Globe,
@@ -13,8 +14,12 @@ import {
   ExternalLink,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
+  ChevronUp,
+  RotateCcw,
   X,
   Eye,
+  EyeOff,
   Loader2,
   BookOpen,
   History,
@@ -112,7 +117,9 @@ function normalizeMediaDedupKey(rawUrl: string): string {
   }
 }
 
-const IMAGES_PAGE_BATCH_SIZE = 48;
+const IMAGES_PAGE_BATCH_SIZE = 50;
+const MIN_IMAGES_PER_LOAD = 50;
+const MAX_IMAGES_PER_LOAD_BEFORE_BUFFER = 60;
 
 function extractClientImageSlug(_rawUrl: string, _title: string): string {
   return '';
@@ -134,6 +141,24 @@ interface QuickResult {
   enginesMatched?: string[];
 }
 
+interface BlockedAiImageRecord {
+  title: string;
+  url: string;
+  thumbnail?: string;
+  imgSrc?: string;
+  displayDomain: string;
+  reason: string;
+  source: 'vision' | 'domain_or_tag';
+}
+
+interface AiVisionScreenerStatus {
+  ran: boolean;
+  modelUsed?: string;
+  imagesInspected: number;
+  flaggedCount: number;
+  error?: string;
+}
+
 interface QuickSearchResponse {
   results: QuickResult[];
   query: string;
@@ -141,6 +166,8 @@ interface QuickSearchResponse {
   pageno: number;
   unresponsiveEngines: string[];
   nextCursor?: string;
+  blockedAiImages?: BlockedAiImageRecord[];
+  aiVisionStatus?: AiVisionScreenerStatus;
 }
 
 export interface GoogleQuickTabProps {
@@ -566,6 +593,8 @@ interface ImagePreviewGalleryItem {
   title: string;
   url: string;
   displayDomain?: string;
+  aiReason?: string;
+  aiSource?: 'vision' | 'domain_or_tag';
 }
 
 function ImagePreviewModal({
@@ -827,10 +856,30 @@ function ImagePreviewModal({
                 </span>
               )}
             </div>
-            {item.displayDomain && (
-              <p className="text-[11px] font-mono text-[#6B6965] truncate mt-0.5">
-                {item.displayDomain}
-              </p>
+            {(item.displayDomain || item.aiReason) && (
+              <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                {item.displayDomain && (
+                  <p className="text-[11px] font-mono text-[#6B6965] truncate">
+                    {item.displayDomain}
+                  </p>
+                )}
+                {item.aiReason && (
+                  <span
+                    data-testid="lightbox-ai-reason-badge"
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono border max-w-full ${
+                      item.aiSource === 'vision'
+                        ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                        : 'bg-zinc-800/90 text-zinc-300 border-zinc-700'
+                    }`}
+                    title={item.aiReason}
+                  >
+                    <span className="font-semibold shrink-0">
+                      {item.aiSource === 'vision' ? 'Vision AI:' : 'Domain/Tag AI:'}
+                    </span>
+                    <span className="truncate">{item.aiReason}</span>
+                  </span>
+                )}
+              </div>
             )}
           </div>
           <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
@@ -1041,15 +1090,18 @@ function ImagePreviewModal({
 
 function ImageGridTile({
   result,
+  index,
   onSelect,
   onRequestPhotoLibrarySave,
   onBlockDomain,
 }: {
   result: QuickResult;
+  index: number;
   onSelect: (src: string) => void;
   onRequestPhotoLibrarySave: (imageUrl: string, title: string) => void;
   onBlockDomain?: (domain: string) => void;
 }) {
+  const prefersReducedMotion = useReducedMotion();
   const primarySrc = result.imgSrc || result.thumbnail || '';
   const fallbackSrc =
     result.imgSrc && result.thumbnail && result.thumbnail !== result.imgSrc
@@ -1076,9 +1128,17 @@ function ImageGridTile({
     return null;
   }
   const shouldBlurTile = safeVerdict.action === 'blur';
+  const staggerDelay = prefersReducedMotion ? 0 : Math.min(index % 20, 15) * 0.026;
 
   return (
-    <div
+    <motion.div
+      initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 14, scale: 0.96 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      transition={{
+        duration: prefersReducedMotion ? 0.15 : 0.36,
+        delay: staggerDelay,
+        ease: [0.22, 1, 0.36, 1],
+      }}
       role="button"
       tabIndex={0}
       onClick={() => {
@@ -1191,7 +1251,7 @@ function ImageGridTile({
         <p className="text-[10px] text-white truncate">{result.title}</p>
         <p className="text-[9px] text-[#A6A29A] truncate">{result.displayDomain}</p>
       </div>
-    </div>
+    </motion.div>
   );
 }
 
@@ -1446,6 +1506,14 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
 
   // Videos tab: Hide Blank Thumbnail-Less Cards by Default (Thumbnails Only ON by default)
   const [thumbnailsOnlyVideos, setThumbnailsOnlyVideos] = useState(true);
+  // Images tab: Hide AI-generated image farms and AI spam by default
+  const [hideAiImages, setHideAiImages] = useState(true);
+  // Dev-only audit list & Vision telemetry for AI-filtered images (ONLY populated & visible when Global Safe Mode is OFF)
+  const [blockedAiImages, setBlockedAiImages] = useState<BlockedAiImageRecord[]>([]);
+  const [aiVisionStatus, setAiVisionStatus] = useState<AiVisionScreenerStatus | null>(null);
+  const [showBlockedAiInspector, setShowBlockedAiInspector] = useState(false);
+  // Incremented when a new search completes to trigger fresh entrance animations on the image grid
+  const [imageSearchRunId, setImageSearchRunId] = useState(0);
   const [failedVideoThumbUrls, setFailedVideoThumbUrls] = useState<Set<string>>(() => new Set());
   const handleMarkVideoThumbInvalid = useCallback((url: string) => {
     if (!url) return;
@@ -1521,6 +1589,47 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
   const nextCursorRef = useRef<string | undefined>(undefined);
   const consecutiveEmptyImagesRef = useRef<number>(0);
   const bufferedImagesRef = useRef<QuickResult[]>([]);
+  const blockedAiMediaKeysRef = useRef<Set<string>>(new Set());
+
+  const extractBlockedAiKeys = useCallback(
+    (item: { url?: string; thumbnail?: string; imgSrc?: string }): string[] => {
+      const keys = new Set<string>();
+      const rawCandidates = [item.imgSrc, item.thumbnail, item.url];
+      for (const candidate of rawCandidates) {
+        const trimmed = (candidate || '').trim();
+        if (!trimmed) continue;
+        keys.add(trimmed.toLowerCase());
+        const norm = normalizeMediaDedupKey(trimmed);
+        if (norm) keys.add(norm);
+      }
+      return Array.from(keys);
+    },
+    []
+  );
+
+  const isItemInBlockedAiKeys = useCallback(
+    (item: { url?: string; thumbnail?: string; imgSrc?: string }): boolean => {
+      const set = blockedAiMediaKeysRef.current;
+      if (set.size === 0) return false;
+      for (const k of extractBlockedAiKeys(item)) {
+        if (set.has(k)) return true;
+      }
+      return false;
+    },
+    [extractBlockedAiKeys]
+  );
+
+  const recordBlockedAiKeys = useCallback(
+    (records?: BlockedAiImageRecord[]) => {
+      if (!Array.isArray(records) || records.length === 0) return;
+      for (const rec of records) {
+        for (const k of extractBlockedAiKeys(rec)) {
+          blockedAiMediaKeysRef.current.add(k);
+        }
+      }
+    },
+    [extractBlockedAiKeys]
+  );
 
   // Record viewed video when previewOpen / previewIndex changes
   useEffect(() => {
@@ -1593,12 +1702,13 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
       query: string,
       tab: QuickTab,
       page: number,
-      overrides?: { category?: QuickCategory }
+      overrides?: { category?: QuickCategory; hideAiImages?: boolean }
     ) => {
       const trimmed = query.trim();
       if (!trimmed) return;
       const rawCategory = overrides?.category ?? category;
       const effectiveSafeSearch = !globalSafeMode;
+      const effectiveHideAi = overrides?.hideAiImages ?? hideAiImages;
       const effectiveCategory: QuickCategory =
         globalSafeMode && rawCategory === 'unfiltered' ? 'auto' : rawCategory;
 
@@ -1607,65 +1717,186 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
       setEndOfResultsReached(false);
       setFailedVideoThumbUrls(new Set());
       try {
-        const queryKey = `${trimmed.toLowerCase()}::${tab}::${effectiveCategory}::${effectiveSafeSearch}`;
+        const queryKey = `${trimmed.toLowerCase()}::${tab}::${effectiveCategory}::${effectiveSafeSearch}::${tab === 'images' ? effectiveHideAi : 'na'}`;
         if (page === 1 || seenQueryKeyRef.current !== queryKey) {
           seenMediaKeysRef.current = new Map();
           seenQueryKeyRef.current = queryKey;
           nextCursorRef.current = undefined;
           consecutiveEmptyImagesRef.current = 0;
           bufferedImagesRef.current = [];
+          blockedAiMediaKeysRef.current = new Set();
+          setBlockedAiImages([]);
+          setAiVisionStatus(null);
+          setShowBlockedAiInspector(false);
         }
 
         const customBlockedDomains = getSavedCustomBlockedDomains();
         const blockedList = parseBlockedDomainSet(customBlockedDomains);
 
-        const resp = await fetch('/api/quick-search', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            query: trimmed,
-            tab,
-            pageno: page,
-            safeSearchOff: effectiveSafeSearch,
-            searxngUrl: resolvedSearxng,
-            nextCursor: page > 1 ? nextCursorRef.current : undefined,
-            category: effectiveCategory,
-            customBlockedDomains,
-          }),
-        });
-        if (!resp.ok) {
-          const err = await resp.json().catch(() => ({ error: `HTTP ${resp.status}` }));
-          throw new Error(err.error || `HTTP ${resp.status}`);
-        }
-        const data: QuickSearchResponse = await resp.json();
-        const effectivePage = data.pageno || page;
+        const fetchQuickSearchPage = async (
+          targetPage: number,
+          cursor?: string
+        ): Promise<QuickSearchResponse> => {
+          const resp = await fetch('/api/quick-search', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              query: trimmed,
+              tab,
+              pageno: targetPage,
+              safeSearchOff: effectiveSafeSearch,
+              searxngUrl: resolvedSearxng,
+              nextCursor: cursor,
+              category: effectiveCategory,
+              customBlockedDomains,
+              hideAiImages: tab === 'images' ? effectiveHideAi : undefined,
+            }),
+          });
+          if (!resp.ok) {
+            const err = await resp.json().catch(() => ({ error: `HTTP ${resp.status}` }));
+            throw new Error(err.error || `HTTP ${resp.status}`);
+          }
+          return (await resp.json()) as QuickSearchResponse;
+        };
+
+        const data = await fetchQuickSearchPage(
+          page,
+          page > 1 ? nextCursorRef.current : undefined
+        );
+        let effectivePage = data.pageno || page;
         nextCursorRef.current = data.nextCursor;
 
         let finalResults: QuickResult[] = data.results.filter(
           (item) => !isResultBlocked(item, blockedList)
         );
+        let hitImageExhaustion = false;
 
         if (tab === 'images') {
           const deduped: QuickResult[] = [];
-          for (const item of finalResults) {
-            const rawKey = (item.imgSrc || item.thumbnail || item.url || '').trim();
-            const key = normalizeMediaDedupKey(rawKey);
-            if (!key) continue;
-            const slugKey = extractClientImageSlug(
-              item.imgSrc || item.thumbnail || item.url,
-              item.title
+          const collectUniqueSafeImages = (
+            items: QuickResult[],
+            pageTag: number
+          ): number => {
+            let added = 0;
+            for (const item of items) {
+              if (isResultBlocked(item, blockedList)) continue;
+              if (effectiveHideAi && isItemInBlockedAiKeys(item)) continue;
+              const safeVerdict = evaluateSafeModeContent(
+                {
+                  title: item.title,
+                  snippet: item.snippet,
+                  url: item.url,
+                  domain: item.displayDomain,
+                  thumbnail: item.imgSrc || item.thumbnail,
+                },
+                globalSafeMode
+              );
+              if (safeVerdict.action === 'hide') continue;
+              const rawKey = (item.imgSrc || item.thumbnail || item.url || '').trim();
+              const key = normalizeMediaDedupKey(rawKey);
+              if (!key) continue;
+              const slugKey = extractClientImageSlug(
+                item.imgSrc || item.thumbnail || item.url,
+                item.title
+              );
+              const firstPage = seenMediaKeysRef.current.get(key);
+              const firstSlugPage = slugKey ? seenMediaKeysRef.current.get(slugKey) : undefined;
+              if (firstPage !== undefined) continue;
+              if (firstSlugPage !== undefined) continue;
+              seenMediaKeysRef.current.set(key, pageTag);
+              if (slugKey) seenMediaKeysRef.current.set(slugKey, pageTag);
+              deduped.push(item);
+              added++;
+            }
+            return added;
+          };
+
+          const collectedBlockedAiMap = new Map<string, BlockedAiImageRecord>();
+          let mergedVisionStatus: AiVisionScreenerStatus | null = null;
+          const mergeVisionStatus = (incoming?: AiVisionScreenerStatus) => {
+            if (!effectiveSafeSearch || !incoming) return;
+            if (!mergedVisionStatus) {
+              mergedVisionStatus = { ...incoming };
+              return;
+            }
+            const nextInspected = mergedVisionStatus.imagesInspected + incoming.imagesInspected;
+            const nextFlagged = mergedVisionStatus.flaggedCount + incoming.flaggedCount;
+            const nextModel = mergedVisionStatus.modelUsed || incoming.modelUsed;
+            mergedVisionStatus = {
+              ran: mergedVisionStatus.ran || incoming.ran,
+              ...(nextModel ? { modelUsed: nextModel } : {}),
+              imagesInspected: nextInspected,
+              flaggedCount: nextFlagged,
+              ...(nextInspected === 0 && (incoming.error || mergedVisionStatus.error)
+                ? { error: incoming.error || mergedVisionStatus.error }
+                : {}),
+            };
+          };
+          const mergeBlockedAiRecords = (records?: BlockedAiImageRecord[]) => {
+            if (!effectiveSafeSearch || !Array.isArray(records) || records.length === 0) return;
+            recordBlockedAiKeys(records);
+            for (const rec of records) {
+              const key = normalizeMediaDedupKey(
+                (rec.imgSrc || rec.thumbnail || rec.url || '').trim()
+              );
+              if (!key || collectedBlockedAiMap.has(key)) continue;
+              collectedBlockedAiMap.set(key, rec);
+            }
+          };
+
+          mergeBlockedAiRecords(data.blockedAiImages);
+          mergeVisionStatus(data.aiVisionStatus);
+          const firstAdded = collectUniqueSafeImages(finalResults, effectivePage);
+          let consecutiveZeroNew = firstAdded === 0 ? 1 : 0;
+          let followUpAttempts = 0;
+
+          // Automatically loop up to 3 follow-up calls until >= 50 unique images are accumulated
+          // (or upstream returns 0 new unique items for 2 consecutive calls)
+          while (
+            deduped.length < MIN_IMAGES_PER_LOAD &&
+            followUpAttempts < 3 &&
+            consecutiveZeroNew < 2
+          ) {
+            const targetPage = effectivePage + 1;
+            const followUp = await fetchQuickSearchPage(
+              targetPage,
+              nextCursorRef.current
             );
-            const firstPage = seenMediaKeysRef.current.get(key);
-            const firstSlugPage = slugKey ? seenMediaKeysRef.current.get(slugKey) : undefined;
-            if (firstPage !== undefined && firstPage !== effectivePage) continue;
-            if (firstSlugPage !== undefined && firstSlugPage !== effectivePage) continue;
-            seenMediaKeysRef.current.set(key, effectivePage);
-            if (slugKey) seenMediaKeysRef.current.set(slugKey, effectivePage);
-            deduped.push(item);
+            effectivePage = followUp.pageno || targetPage;
+            if (followUp.nextCursor) {
+              nextCursorRef.current = followUp.nextCursor;
+            }
+            mergeBlockedAiRecords(followUp.blockedAiImages);
+            mergeVisionStatus(followUp.aiVisionStatus);
+            const added = collectUniqueSafeImages(followUp.results, effectivePage);
+            if (added === 0) {
+              consecutiveZeroNew++;
+            } else {
+              consecutiveZeroNew = 0;
+            }
+            followUpAttempts++;
           }
-          if (deduped.length > IMAGES_PAGE_BATCH_SIZE) {
-            finalResults = deduped.slice(0, IMAGES_PAGE_BATCH_SIZE);
-            bufferedImagesRef.current = deduped.slice(IMAGES_PAGE_BATCH_SIZE);
+
+          if (effectiveSafeSearch && effectiveHideAi) {
+            setBlockedAiImages(Array.from(collectedBlockedAiMap.values()));
+            setAiVisionStatus(mergedVisionStatus);
+          } else {
+            setBlockedAiImages([]);
+            setAiVisionStatus(null);
+            setShowBlockedAiInspector(false);
+          }
+
+          if (consecutiveZeroNew >= 2) {
+            hitImageExhaustion = true;
+          }
+
+          const visibleCap = Math.max(
+            IMAGES_PAGE_BATCH_SIZE,
+            MAX_IMAGES_PER_LOAD_BEFORE_BUFFER
+          );
+          if (deduped.length > visibleCap) {
+            finalResults = deduped.slice(0, visibleCap);
+            bufferedImagesRef.current = deduped.slice(visibleCap);
           } else {
             finalResults = deduped;
             bufferedImagesRef.current = [];
@@ -1681,6 +1912,12 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
           setCurrentQuery(data.query || trimmed);
           setPageno(effectivePage);
           setHasSearched(true);
+          if (tab === 'images') {
+            setImageSearchRunId((prev) => prev + 1);
+          }
+          if (tab === 'images' && hitImageExhaustion && bufferedImagesRef.current.length === 0) {
+            setEndOfResultsReached(true);
+          }
           setHistory((prev) =>
             recordQuickSearchHistory(prev, {
               query: data.query || trimmed,
@@ -1698,11 +1935,82 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
         setLoading(false);
       }
     },
-    [globalSafeMode, resolvedSearxng, category]
+    [
+      globalSafeMode,
+      resolvedSearxng,
+      category,
+      hideAiImages,
+      isItemInBlockedAiKeys,
+      recordBlockedAiKeys,
+    ]
+  );
+
+  const handleToggleHideAiImages = useCallback(() => {
+    const nextHideAi = !hideAiImages;
+    setHideAiImages(nextHideAi);
+    blockedAiMediaKeysRef.current = new Set();
+    setBlockedAiImages([]);
+    setAiVisionStatus(null);
+    setShowBlockedAiInspector(false);
+    if (hasSearched && currentQuery && activeTab === 'images') {
+      seenMediaKeysRef.current = new Map();
+      seenQueryKeyRef.current = '';
+      nextCursorRef.current = undefined;
+      consecutiveEmptyImagesRef.current = 0;
+      bufferedImagesRef.current = [];
+      setPageno(1);
+      setEndOfResultsReached(false);
+      void doSearch(currentQuery, 'images', 1, { hideAiImages: nextHideAi });
+    }
+  }, [hideAiImages, hasSearched, currentQuery, activeTab, doSearch]);
+
+  const handleAllowBlockedAiImage = useCallback(
+    (record: BlockedAiImageRecord) => {
+      const targetKey = normalizeMediaDedupKey(
+        (record.imgSrc || record.thumbnail || record.url || '').trim()
+      );
+      for (const k of extractBlockedAiKeys(record)) {
+        blockedAiMediaKeysRef.current.delete(k);
+      }
+      setBlockedAiImages((prev) =>
+        prev.filter(
+          (item) =>
+            normalizeMediaDedupKey((item.imgSrc || item.thumbnail || item.url || '').trim()) !==
+            targetKey
+        )
+      );
+      const restoredItem: QuickResult = {
+        title: record.title,
+        url: record.url,
+        snippet: record.reason,
+        thumbnail: record.thumbnail,
+        imgSrc: record.imgSrc || record.thumbnail,
+        engine: record.source === 'vision' ? 'restored_vision' : 'restored_tag',
+        displayDomain: record.displayDomain,
+      };
+      if (targetKey) {
+        seenMediaKeysRef.current.set(targetKey, 1);
+      }
+      setResults((prev) => {
+        const existing = prev || [];
+        const alreadyPresent = existing.some(
+          (r) =>
+            normalizeMediaDedupKey((r.imgSrc || r.thumbnail || r.url || '').trim()) === targetKey
+        );
+        return alreadyPresent ? existing : [restoredItem, ...existing];
+      });
+    },
+    [extractBlockedAiKeys]
   );
 
   const prevGlobalSafeModeRef = useRef<boolean>(globalSafeMode);
   useEffect(() => {
+    if (globalSafeMode) {
+      blockedAiMediaKeysRef.current = new Set();
+      setBlockedAiImages([]);
+      setAiVisionStatus(null);
+      setShowBlockedAiInspector(false);
+    }
     if (globalSafeMode && category === 'unfiltered') {
       setCategory('auto');
     }
@@ -1717,6 +2025,7 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
     nextCursorRef.current = undefined;
     consecutiveEmptyImagesRef.current = 0;
     bufferedImagesRef.current = [];
+    blockedAiMediaKeysRef.current = new Set();
     setPageno(1);
     setEndOfResultsReached(false);
     void doSearch(activeQ, activeTab, 1, { category: nextCat });
@@ -1724,14 +2033,52 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
 
   const handleLoadMoreImages = async () => {
     if (loading || loadingMore || endOfResultsReached || !currentQuery) return;
+
+    const effectiveSafeSearch = !globalSafeMode;
+    const effectiveCategory: QuickCategory =
+      globalSafeMode && category === 'unfiltered' ? 'auto' : category;
+    const customBlockedDomains = getSavedCustomBlockedDomains();
+    const blockedList = parseBlockedDomainSet(customBlockedDomains);
+
+    const mergeVisionStatusIntoState = (deltaStatus: AiVisionScreenerStatus) => {
+      setAiVisionStatus((prev) => {
+        if (!prev) return deltaStatus;
+        const totalInspected = prev.imagesInspected + deltaStatus.imagesInspected;
+        const totalFlagged = prev.flaggedCount + deltaStatus.flaggedCount;
+        const modelUsed = prev.modelUsed || deltaStatus.modelUsed;
+        return {
+          ran: prev.ran || deltaStatus.ran,
+          ...(modelUsed ? { modelUsed } : {}),
+          imagesInspected: totalInspected,
+          flaggedCount: totalFlagged,
+          ...(deltaStatus.error
+            ? { error: deltaStatus.error }
+            : totalInspected === 0 && prev.error
+            ? { error: prev.error }
+            : {}),
+        };
+      });
+    };
+
+    const mergeBlockedAiIntoState = (incomingRecords: BlockedAiImageRecord[]) => {
+      if (incomingRecords.length === 0) return;
+      setBlockedAiImages((prev) => {
+        const seenKeys = new Set<string>();
+        const dedupedRecords: BlockedAiImageRecord[] = [];
+        for (const rec of [...prev, ...incomingRecords]) {
+          const keys = extractBlockedAiKeys(rec);
+          if (keys.length === 0 || keys.some((k) => seenKeys.has(k))) continue;
+          for (const k of keys) seenKeys.add(k);
+          dedupedRecords.push(rec);
+        }
+        return dedupedRecords;
+      });
+    };
+
     setLoadingMore(true);
     setError(null);
     try {
-      const effectiveSafeSearch = !globalSafeMode;
-      const customBlockedDomains = getSavedCustomBlockedDomains();
-      const blockedList = parseBlockedDomainSet(customBlockedDomains);
-
-      // Extract existing image URLs/keys + slugs from current displayed results AND buffered pool
+      // Extract existing image URLs/keys + slugs from current displayed results
       const existingKeys = new Set<string>();
       for (const r of results || []) {
         const rawKey = (r.imgSrc || r.thumbnail || r.url || '').trim();
@@ -1742,27 +2089,47 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
         if (slugKey) existingKeys.add(slugKey);
       }
 
-      // 1. First pull any pre-fetched unique images from bufferedImagesRef
+      // 1. First pull any buffered unique images from bufferedImagesRef
       let uniqueNewItems: QuickResult[] = [];
       if (bufferedImagesRef.current.length > 0) {
-        const fromBuffer = bufferedImagesRef.current.slice(0, IMAGES_PAGE_BATCH_SIZE);
-        bufferedImagesRef.current = bufferedImagesRef.current.slice(IMAGES_PAGE_BATCH_SIZE);
-        for (const item of fromBuffer) {
+        const remainingBuffer: QuickResult[] = [];
+        for (const item of bufferedImagesRef.current) {
+          if (isResultBlocked(item, blockedList)) continue;
+          if (hideAiImages && isItemInBlockedAiKeys(item)) continue;
+          const safeVerdict = evaluateSafeModeContent(
+            {
+              title: item.title,
+              snippet: item.snippet,
+              url: item.url,
+              domain: item.displayDomain,
+              thumbnail: item.imgSrc || item.thumbnail,
+            },
+            globalSafeMode
+          );
+          if (safeVerdict.action === 'hide') continue;
           const rawKey = (item.imgSrc || item.thumbnail || item.url || '').trim();
           const normKey = normalizeMediaDedupKey(rawKey);
-          if (rawKey) existingKeys.add(rawKey);
-          if (normKey) existingKeys.add(normKey);
-          uniqueNewItems.push(item);
+          if (!rawKey && !normKey) continue;
+          if (existingKeys.has(rawKey) || existingKeys.has(normKey)) continue;
+          if (uniqueNewItems.length < MAX_IMAGES_PER_LOAD_BEFORE_BUFFER) {
+            if (rawKey) existingKeys.add(rawKey);
+            if (normKey) existingKeys.add(normKey);
+            uniqueNewItems.push(item);
+          } else {
+            remainingBuffer.push(item);
+          }
         }
+        bufferedImagesRef.current = remainingBuffer;
       }
 
-      // If our pre-fetched buffer already gave us a full batch (>= 24 images), display them immediately!
-      if (uniqueNewItems.length >= 24) {
+      // If our buffer already gave us a full batch (>= 50 images), display them immediately!
+      if (uniqueNewItems.length >= MIN_IMAGES_PER_LOAD) {
+        consecutiveEmptyImagesRef.current = 0;
         setResults((prev) => [...(prev || []), ...uniqueNewItems]);
         return;
       }
 
-      // Also register remaining buffered items into existingKeys so incoming fetches don't duplicate them
+      // Register remaining buffered items into existingKeys so incoming fetches don't duplicate them
       for (const r of bufferedImagesRef.current) {
         const rawKey = (r.imgSrc || r.thumbnail || r.url || '').trim();
         const normKey = normalizeMediaDedupKey(rawKey);
@@ -1783,8 +2150,9 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
             safeSearchOff: effectiveSafeSearch,
             searxngUrl: resolvedSearxng,
             nextCursor: nextCursorRef.current,
-            category,
+            category: effectiveCategory,
             customBlockedDomains,
+            hideAiImages: activeTab === 'images' ? hideAiImages : undefined,
           }),
         });
         if (!resp.ok) {
@@ -1794,10 +2162,22 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
         return (await resp.json()) as QuickSearchResponse;
       };
 
-      const filterIncoming = (items: QuickResult[]): QuickResult[] => {
+      const filterIncoming = (items: QuickResult[], pageTag: number): QuickResult[] => {
         const unique: QuickResult[] = [];
         for (const item of items) {
           if (isResultBlocked(item, blockedList)) continue;
+          if (hideAiImages && isItemInBlockedAiKeys(item)) continue;
+          const safeVerdict = evaluateSafeModeContent(
+            {
+              title: item.title,
+              snippet: item.snippet,
+              url: item.url,
+              domain: item.displayDomain,
+              thumbnail: item.imgSrc || item.thumbnail,
+            },
+            globalSafeMode
+          );
+          if (safeVerdict.action === 'hide') continue;
           const rawKey = (item.imgSrc || item.thumbnail || item.url || '').trim();
           const normKey = normalizeMediaDedupKey(rawKey);
           if (!rawKey && !normKey) continue;
@@ -1810,6 +2190,8 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
           if (rawKey) existingKeys.add(rawKey);
           if (normKey) existingKeys.add(normKey);
           if (slugKey) existingKeys.add(slugKey);
+          if (normKey) seenMediaKeysRef.current.set(normKey, pageTag);
+          if (slugKey) seenMediaKeysRef.current.set(slugKey, pageTag);
           unique.push(item);
         }
         return unique;
@@ -1817,27 +2199,103 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
 
       let effectivePage = pageno;
       let attempts = 0;
+      let consecutiveZeroNew = 0;
+      const newBlockedAiBatch: BlockedAiImageRecord[] = [];
+      let latestMoreVisionStatus: AiVisionScreenerStatus | null = null;
 
-      // Fetch up to 3 rotated query angles until we accumulate at least 16 new unique images
-      while (uniqueNewItems.length < 16 && attempts < 3 && effectivePage < 20) {
+      // Clean on-click Load More: 1-2 fast calls max. If a cursor just ran out (0 new unique items),
+      // clear nextCursor so the second attempt switches cleanly to the next pageno query angle.
+      while (
+        uniqueNewItems.length < MIN_IMAGES_PER_LOAD &&
+        attempts < 2 &&
+        consecutiveZeroNew < 2 &&
+        effectivePage < 40
+      ) {
         const targetPage = effectivePage + 1;
+        const sentCursor = nextCursorRef.current;
         const data = await fetchImagePage(targetPage);
         effectivePage = data.pageno || targetPage;
-        nextCursorRef.current = data.nextCursor;
-        const extraUnique = filterIncoming(data.results);
-        uniqueNewItems = [...uniqueNewItems, ...extraUnique];
+        if (data.nextCursor && data.nextCursor !== sentCursor) {
+          nextCursorRef.current = data.nextCursor;
+        } else {
+          // Cursor exhausted or unchanged: clear it so the next attempt/click rotates to a fresh query angle
+          nextCursorRef.current = undefined;
+        }
+        if (effectiveSafeSearch && hideAiImages && Array.isArray(data.blockedAiImages)) {
+          recordBlockedAiKeys(data.blockedAiImages);
+          newBlockedAiBatch.push(...data.blockedAiImages);
+        }
+        if (effectiveSafeSearch && hideAiImages && data.aiVisionStatus) {
+          const incomingStatus: AiVisionScreenerStatus = data.aiVisionStatus;
+          if (!latestMoreVisionStatus) {
+            latestMoreVisionStatus = { ...incomingStatus };
+          } else {
+            const prevStatus: AiVisionScreenerStatus = latestMoreVisionStatus;
+            const nextInspected: number =
+              prevStatus.imagesInspected + incomingStatus.imagesInspected;
+            const nextFlagged: number =
+              prevStatus.flaggedCount + incomingStatus.flaggedCount;
+            const nextModel: string | undefined =
+              prevStatus.modelUsed || incomingStatus.modelUsed;
+            const nextError: string | undefined = incomingStatus.error || prevStatus.error;
+            latestMoreVisionStatus = {
+              ran: prevStatus.ran || incomingStatus.ran,
+              ...(nextModel ? { modelUsed: nextModel } : {}),
+              imagesInspected: nextInspected,
+              flaggedCount: nextFlagged,
+              ...(nextError ? { error: nextError } : {}),
+            };
+          }
+        }
+        const extraUnique = filterIncoming(data.results, effectivePage);
+        if (extraUnique.length === 0) {
+          // Clear cursor immediately when a round yields 0 new items so the next round tries a fresh query angle
+          nextCursorRef.current = undefined;
+          consecutiveZeroNew++;
+        } else {
+          consecutiveZeroNew = 0;
+          uniqueNewItems = [...uniqueNewItems, ...extraUnique];
+        }
         attempts++;
       }
 
+      if (effectiveSafeSearch && hideAiImages && latestMoreVisionStatus) {
+        mergeVisionStatusIntoState(latestMoreVisionStatus);
+      }
+
+      if (effectiveSafeSearch && hideAiImages && newBlockedAiBatch.length > 0) {
+        mergeBlockedAiIntoState(newBlockedAiBatch);
+      }
+
+      if (hideAiImages && blockedAiMediaKeysRef.current.size > 0) {
+        uniqueNewItems = uniqueNewItems.filter((item) => !isItemInBlockedAiKeys(item));
+      }
+
       if (uniqueNewItems.length === 0) {
-        setEndOfResultsReached(true);
+        consecutiveEmptyImagesRef.current += Math.max(1, consecutiveZeroNew);
+        nextCursorRef.current = undefined;
+        // Only mark endOfResultsReached after 2 consecutive rounds yield 0 new unique images
+        if (
+          (consecutiveZeroNew >= 2 || consecutiveEmptyImagesRef.current >= 2) &&
+          bufferedImagesRef.current.length === 0
+        ) {
+          setEndOfResultsReached(true);
+        }
       } else {
-        const toDisplay = uniqueNewItems.slice(0, IMAGES_PAGE_BATCH_SIZE);
-        const toBuffer = uniqueNewItems.slice(IMAGES_PAGE_BATCH_SIZE);
+        consecutiveEmptyImagesRef.current = 0;
+        const displayCap = Math.max(
+          IMAGES_PAGE_BATCH_SIZE,
+          MAX_IMAGES_PER_LOAD_BEFORE_BUFFER
+        );
+        const toDisplay = uniqueNewItems.slice(0, displayCap);
+        const toBuffer = uniqueNewItems.slice(displayCap);
         if (toBuffer.length > 0) {
           bufferedImagesRef.current = [...bufferedImagesRef.current, ...toBuffer];
         }
         setResults((prev) => [...(prev || []), ...toDisplay]);
+        if (consecutiveZeroNew >= 2 && bufferedImagesRef.current.length === 0) {
+          setEndOfResultsReached(true);
+        }
       }
       setPageno(effectivePage);
     } catch (err: unknown) {
@@ -1869,6 +2327,10 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
   const handleTabChange = (tab: QuickTab) => {
     setActiveTab(tab);
     nextCursorRef.current = undefined;
+    blockedAiMediaKeysRef.current = new Set();
+    setBlockedAiImages([]);
+    setAiVisionStatus(null);
+    setShowBlockedAiInspector(false);
     if (hasSearched && currentQuery) {
       setPageno(1);
       doSearch(currentQuery, tab, 1);
@@ -2210,8 +2672,9 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
 
   const renderImageResult = (result: QuickResult, idx: number) => (
     <ImageGridTile
-      key={`${result.url}-${result.imgSrc || result.thumbnail || idx}-${idx}`}
+      key={`${imageSearchRunId}-${result.url}-${result.imgSrc || result.thumbnail || idx}-${idx}`}
       result={result}
+      index={idx}
       onRequestPhotoLibrarySave={handleRequestPhotoLibrarySave}
       onBlockDomain={handleBlockDomain}
       onSelect={(src) => {
@@ -2479,6 +2942,26 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
                   Thumbnails Only
                 </button>
               )}
+              {activeTab === 'images' && (
+                <button
+                  type="button"
+                  aria-pressed={hideAiImages}
+                  onClick={handleToggleHideAiImages}
+                  title={
+                    hideAiImages
+                      ? 'Hiding AI-generated image farms and AI spam (click to show all images)'
+                      : 'Showing all images including AI-generated galleries (click to hide AI)'
+                  }
+                  className={`ml-1 inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-mono rounded-full border transition-colors ${
+                    hideAiImages
+                      ? 'bg-[#D4A853]/20 text-[#D4A853] border-[#D4A853]/50 font-semibold'
+                      : 'bg-[#1A1917] text-[#A6A29A] hover:text-[#ECEAE4] border-[#312F2B]'
+                  }`}
+                >
+                  <EyeOff className="w-3 h-3" />
+                  Hide AI
+                </button>
+              )}
             </div>
             <CompanionBar />
           </div>
@@ -2530,6 +3013,188 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
           {/* Results */}
           {!loading && results && results.length > 0 && (
             <>
+              {/* Dev-Only Blocked AI Images Inspector — ONLY visible when Global Safe Mode is OFF */}
+              {!globalSafeMode &&
+                activeTab === 'images' &&
+                hideAiImages &&
+                (blockedAiImages.length > 0 || Boolean(aiVisionStatus)) && (() => {
+                  const visionCount = blockedAiImages.filter((r) => r.source === 'vision').length;
+                  const tagCount = blockedAiImages.filter((r) => r.source === 'domain_or_tag').length;
+                  const visionStatusLabel = aiVisionStatus
+                    ? aiVisionStatus.error
+                      ? `Vision: ${aiVisionStatus.error}`
+                      : aiVisionStatus.modelUsed
+                      ? `Vision: ${aiVisionStatus.modelUsed} · ${aiVisionStatus.imagesInspected} inspected`
+                      : aiVisionStatus.ran
+                      ? `Vision: ${aiVisionStatus.imagesInspected} inspected`
+                      : 'Vision: skipped'
+                    : null;
+                  const isVisionError = Boolean(aiVisionStatus?.error);
+
+                  const openBlockedAiLightbox = (clickedIdx: number) => {
+                    const galleryItems: ImagePreviewGalleryItem[] = [];
+                    let targetGalleryIdx = 0;
+                    for (let i = 0; i < blockedAiImages.length; i++) {
+                      const item = blockedAiImages[i];
+                      const primary = item.imgSrc || item.thumbnail || '';
+                      if (!primary) continue;
+                      const fallback =
+                        item.thumbnail && item.imgSrc && item.thumbnail !== primary
+                          ? item.thumbnail
+                          : undefined;
+                      if (i === clickedIdx) {
+                        targetGalleryIdx = galleryItems.length;
+                      }
+                      galleryItems.push({
+                        src: primary,
+                        fallbackSrc: fallback,
+                        title: item.title,
+                        url: item.url,
+                        displayDomain: item.displayDomain,
+                        aiReason: item.reason,
+                        aiSource: item.source,
+                      });
+                    }
+                    if (galleryItems.length > 0) {
+                      setImgPreview({ items: galleryItems, index: targetGalleryIdx });
+                    }
+                  };
+
+                  return (
+                    <div
+                      data-testid="dev-blocked-ai-inspector"
+                      className="mt-3 rounded-lg border border-amber-500/25 bg-[#161513] overflow-hidden"
+                    >
+                      <button
+                        type="button"
+                        aria-expanded={showBlockedAiInspector}
+                        onClick={() => setShowBlockedAiInspector((prev) => !prev)}
+                        className="w-full flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[11px] font-mono text-amber-300/90 hover:bg-[#1E1C18] transition-colors cursor-pointer"
+                      >
+                        <span className="inline-flex flex-wrap items-center gap-2 min-w-0">
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[10px] font-semibold uppercase tracking-wide shrink-0">
+                            Dev
+                          </span>
+                          <span className="truncate">
+                            Blocked {blockedAiImages.length} AI Image{blockedAiImages.length === 1 ? '' : 's'} ({visionCount} Vision · {tagCount} Tag) — {showBlockedAiInspector ? 'Hide' : 'Inspect'}
+                          </span>
+                          {visionStatusLabel && (
+                            <span
+                              data-testid="dev-vision-status-pill"
+                              className={`px-2 py-0.5 rounded text-[10px] font-mono border shrink-0 ${
+                                isVisionError
+                                  ? 'bg-rose-500/15 text-rose-300 border-rose-500/35'
+                                  : 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                              }`}
+                            >
+                              {visionStatusLabel}
+                            </span>
+                          )}
+                        </span>
+                        {showBlockedAiInspector ? (
+                          <ChevronUp className="w-3.5 h-3.5 text-[#A6A29A] shrink-0" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5 text-[#A6A29A] shrink-0" />
+                        )}
+                      </button>
+
+                      {showBlockedAiInspector && (
+                        <div className="border-t border-[#2A2824] p-2.5 max-h-72 overflow-y-auto">
+                          {blockedAiImages.length === 0 ? (
+                            <p className="text-[11px] font-mono text-[#A6A29A] px-1 py-1">
+                              No AI-generated images were flagged in this batch.
+                            </p>
+                          ) : (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                              {blockedAiImages.map((rec, idx) => {
+                                const thumb = rec.thumbnail || rec.imgSrc || '';
+                                return (
+                                  <div
+                                    key={`${rec.url}-${thumb}-${idx}`}
+                                    className="flex gap-2.5 p-2 rounded-md border border-[#2C2A26] bg-[#1A1917]"
+                                  >
+                                    {thumb ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => openBlockedAiLightbox(idx)}
+                                        aria-label={`Inspect blocked AI image full-size: ${rec.title || rec.displayDomain}`}
+                                        title="Click to inspect full-size in Lightbox"
+                                        className="group relative w-16 h-16 rounded overflow-hidden border border-[#312F2B] hover:border-amber-400/70 bg-[#121110] shrink-0 cursor-zoom-in focus:outline-none focus:ring-1 focus:ring-amber-400/70 transition-colors"
+                                      >
+                                        <img
+                                          src={thumb}
+                                          alt={rec.title}
+                                          referrerPolicy="no-referrer"
+                                          className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-110"
+                                          onError={(e) => {
+                                            if (rec.imgSrc && e.currentTarget.src !== rec.imgSrc) {
+                                              e.currentTarget.src = rec.imgSrc;
+                                            }
+                                          }}
+                                        />
+                                        <span className="pointer-events-none absolute inset-0 bg-black/0 group-hover:bg-black/45 transition-colors flex items-center justify-center">
+                                          <ZoomIn className="w-4 h-4 text-amber-300 opacity-0 group-hover:opacity-100 transition-opacity drop-shadow" />
+                                        </span>
+                                      </button>
+                                    ) : (
+                                      <div className="w-16 h-16 rounded overflow-hidden border border-[#312F2B] bg-[#121110] shrink-0 flex items-center justify-center text-[10px] font-mono text-[#6B6965]">
+                                        No img
+                                      </div>
+                                    )}
+                                    <div className="flex-1 min-w-0 flex flex-col justify-between gap-1">
+                                      <div>
+                                        <div className="flex items-center gap-1.5 mb-0.5">
+                                          <span
+                                            className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold border shrink-0 ${
+                                              rec.source === 'vision'
+                                                ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                                                : 'bg-zinc-800 text-zinc-300 border-zinc-700'
+                                            }`}
+                                          >
+                                            {rec.source === 'vision' ? 'Vision' : 'Domain/Tag'}
+                                          </span>
+                                          <span className="text-[10px] font-mono text-[#A6A29A] truncate">
+                                            {rec.displayDomain}
+                                          </span>
+                                        </div>
+                                        <p
+                                          className="text-[11px] text-[#ECEAE4] line-clamp-2 leading-snug"
+                                          title={rec.reason}
+                                        >
+                                          {rec.reason}
+                                        </p>
+                                      </div>
+                                      <div className="flex items-center gap-1.5 pt-0.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => handleAllowBlockedAiImage(rec)}
+                                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono bg-[#23211D] hover:bg-[#D4A853]/20 text-[#D4A853] border border-[#D4A853]/35 transition-colors cursor-pointer"
+                                        >
+                                          <RotateCcw className="w-2.5 h-2.5" />
+                                          Allow back
+                                        </button>
+                                        <a
+                                          href={rec.url}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono bg-[#23211D] hover:bg-[#2C2A26] text-[#A6A29A] hover:text-[#ECEAE4] border border-[#312F2B] transition-colors"
+                                        >
+                                          Open
+                                          <ExternalLink className="w-2.5 h-2.5" />
+                                        </a>
+                                      </div>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
               {/* Images grid */}
               {activeTab === 'images' && (
                 <div className="mt-3 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2">
@@ -2615,9 +3280,9 @@ export function GoogleQuickTab({ searxngUrl }: GoogleQuickTabProps) {
 
               {/* Pagination / Load More */}
               {activeTab === 'images' ? (
-                <div className="flex flex-wrap items-center justify-center gap-4 mt-8 py-4 border-t border-[#1E1D1A]">
+                <div className="flex flex-col items-center justify-center gap-2.5 mt-8 py-4 border-t border-[#1E1D1A]">
                   <span className="text-xs font-mono text-[#A6A29A]">
-                    Showing {results.length} images · Click to load more
+                    Showing {results.length} images{endOfResultsReached ? '' : ' · Click to load more'}
                   </span>
                   {endOfResultsReached ? (
                     <span className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-mono rounded-full bg-[#1A1917] text-[#D4A853] border border-[#D4A853]/35">
