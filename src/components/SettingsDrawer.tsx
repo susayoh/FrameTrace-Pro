@@ -15,6 +15,7 @@ import { HistoryRetentionPolicy } from '../types/frametrace';
 import { CacheImportMode, CacheStatusResponse } from '../types/cache';
 import { LoadedVideoMetadata } from '../utils/frameMath';
 import { useGlobalSafeMode } from '../utils/safeModeStore';
+import { GEMINI_KEY_STORAGE_KEY } from '../utils/byoKeys';
 import { computeLiveCodebaseTelemetry } from './CodebaseDetailsView';
 import { SettingsGlobalSafeModeCard } from './settings/SettingsGlobalSafeModeCard';
 import { SettingsCachePanel } from './settings/SettingsCachePanel';
@@ -198,6 +199,16 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     }
   });
   const [hasServerImgbbKey, setHasServerImgbbKey] = useState<boolean>(false);
+
+  // Optional GEMINI_API_KEY (bring-your-own-key for the web build; stored only
+  // in this browser and sent per-request, never persisted server-side)
+  const [geminiApiKey, setGeminiApiKey] = useState<string>(() => {
+    try {
+      return localStorage.getItem(GEMINI_KEY_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
 
   // Optional YOUTUBE_API_KEY for YouTube Data API v3 video searches
   const [youtubeApiKey, setYoutubeApiKey] = useState<string>(() => {
@@ -591,6 +602,11 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     const trimmedSerperKey = serperApiKey.trim();
     const trimmedSearxng = searxngUrl.trim().replace(/\/+$/, '');
     const trimmedYoutubeKey = youtubeApiKey.trim();
+    try {
+      localStorage.setItem(GEMINI_KEY_STORAGE_KEY, geminiApiKey.trim());
+    } catch {
+      // Ignore storage errors
+    }
     setSearxngUrl(trimmedSearxng);
     onSaveSerpApiKey(trimmedKey);
     syncVisualSearchConfigToBackend({
@@ -612,6 +628,12 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     setSerperApiKey('');
     setSearxngUrl('');
     setYoutubeApiKey('');
+    setGeminiApiKey('');
+    try {
+      localStorage.removeItem(GEMINI_KEY_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
     setSearxngTestStatus(null);
     onSaveSerpApiKey('');
     syncVisualSearchConfigToBackend({
@@ -1304,6 +1326,33 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                             </span>
                           </div>
                         )}
+                      </div>
+
+                      <div className="pt-3 border-t border-[#2A2824]">
+                        <div className="flex items-center justify-between mb-1">
+                          <label
+                            htmlFor="gemini-key-input"
+                            className="block text-xs font-semibold text-[#ECEAE4]"
+                          >
+                            GEMINI_API_KEY (Your Own Gemini Key)
+                          </label>
+                          <span className="text-[10px] font-mono text-[#A6A29A]">
+                            {hasGeminiKey ? 'Server Active' : 'Optional'}
+                          </span>
+                        </div>
+                        <input
+                          id="gemini-key-input"
+                          data-testid="settings-gemini-key-input"
+                          type="password"
+                          value={geminiApiKey}
+                          onChange={(e) => setGeminiApiKey(e.target.value)}
+                          placeholder={
+                            hasGeminiKey
+                              ? 'Using server GEMINI_API_KEY (override optional)...'
+                              : 'Your Gemini API key — stored only in this browser...'
+                          }
+                          className="w-full px-3 py-2 text-xs font-mono bg-[#141311] border border-[#312F2B] rounded-md text-[#ECEAE4] placeholder:text-[#6E6A63] focus:outline-none focus:border-[#D97757]"
+                        />
                       </div>
 
                       <div className="pt-3 border-t border-[#2A2824]">

@@ -3,7 +3,7 @@ import express, { Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, Type } from '@google/genai';
+import { Type } from '@google/genai';
 import {
   buildDeterministicDescriptionSearchResult,
   buildEnrichedWebIntelligence,
@@ -73,6 +73,10 @@ import {
 import { isBlockedByPermanentAbuseGuard } from './server/search/videoClassifier';
 import { executeDeepImageOriginPipeline } from './server/search/imageOriginPipeline';
 import { globalCacheManager } from './server/services/cacheManager';
+import {
+  getGeminiClient,
+  hasActiveGeminiApiKey,
+} from './server/services/geminiKey';
 import { CacheImportMode } from './src/types/cache';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -165,21 +169,6 @@ app.get('/assets/aistudio/:filename', (req: Request, res: Response) => {
 
 // Support large JSON payloads for base64 keyframes and ≤15MB video clips
 app.use(express.json({ limit: '35mb' }));
-
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    throw new Error(FRAMETRACE_UNAVAILABLE_MESSAGE);
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'FrameTrace-Engine/1.0',
-      },
-    },
-  });
-}
 
 function parseDataUrl(dataUrl: string): { mimeType: string; base64Data: string } {
   const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
@@ -276,11 +265,7 @@ app.get('/api/config/status', (req: Request, res: Response) => {
   const hasServerSearxngUrl = Boolean(
     normalizeSearxngBaseUrl(process.env.SEARXNG_URL)
   );
-  const hasGeminiKey = Boolean(
-    process.env.GEMINI_API_KEY &&
-      process.env.GEMINI_API_KEY.trim() !== '' &&
-      process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
-  );
+  const hasGeminiKey = hasActiveGeminiApiKey(req);
   const prefs = getRuntimeSerpPreferences();
   const searxngPrefs = getRuntimeSearxngPreferences();
   res.json({
@@ -539,7 +524,7 @@ app.post('/api/search/gemini', async (req: Request, res: Response) => {
     })();
 
     const isDeepSearch = searchMode === 'deepsearch';
-    const ai = getGeminiClient();
+    const ai = getGeminiClient(req);
     const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
 
     // Attach selected JPEG frames within the analysis window
@@ -1153,7 +1138,7 @@ app.post('/api/search/lens-frame', async (req: Request, res: Response) => {
         enableYandex,
       };
       try {
-        const ai = getGeminiClient();
+        const ai = getGeminiClient(req);
         const fallbackResp = await ai.models.generateContent({
           model: 'gemini-4-hydrogen',
           contents: [
@@ -1422,12 +1407,8 @@ app.post('/api/search/image-origin', async (req: Request, res: Response) => {
     const imgbbApiKey = resolveActiveImgbbApiKey(req, bodyImgbbApiKey);
     const publicBaseUrl = resolvePublicBaseUrl(req);
 
-    const hasGeminiKey = Boolean(
-      process.env.GEMINI_API_KEY &&
-        process.env.GEMINI_API_KEY.trim() !== '' &&
-        process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
-    );
-    const aiClient = hasGeminiKey ? getGeminiClient() : null;
+    const hasGeminiKey = hasActiveGeminiApiKey(req);
+    const aiClient = hasGeminiKey ? getGeminiClient(req) : null;
 
     const outcome = await executeDeepImageOriginPipeline({
       dataUrl,
@@ -1588,12 +1569,8 @@ app.post('/api/search/describe', async (req: Request, res: Response) => {
     const activeExcludeEncyclopedia = excludeEncyclopedia !== false;
     const activeSmartQueryMode = smartQueryMode !== false;
 
-    const hasGeminiKey = Boolean(
-      process.env.GEMINI_API_KEY &&
-        process.env.GEMINI_API_KEY.trim() !== '' &&
-        process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
-    );
-    const aiClient = hasGeminiKey ? getGeminiClient() : null;
+    const hasGeminiKey = hasActiveGeminiApiKey(req);
+    const aiClient = hasGeminiKey ? getGeminiClient(req) : null;
 
     // 1. Primary Path: Real Multi-Engine Video & Web Search whenever SEARXNG_URL, SERPER_API_KEY, or SERPAPI_KEY is present (or providerMode === 'searxng')
     if (hasAnySearchProvider) {

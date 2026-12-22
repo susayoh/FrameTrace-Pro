@@ -15,7 +15,9 @@
     "clean": "rm -rf dist dist-server server.js",
     "lint": "tsc --noEmit",
     "test": "tsx --test src/utils/*.test.ts server/search/*.test.ts server/services/*.test.ts",
-    "build:fast": "npm run build && npm run build:server && electron-builder --win --dir"
+    "build:fast": "npm run build && npm run build:server && electron-builder --win --dir",
+    "build:web": "npm run build && npm run build:server",
+    "start:web": "NODE_ENV=production node dist-server/server.mjs"
   },
   "build": {
     "appId": "com.frametrace.pro",
@@ -112,5 +114,8 @@
     "esbuild": "^0.25.0",
     "tailwindcss": "^4.3.3",
     "typescript": "^7.0.2"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }

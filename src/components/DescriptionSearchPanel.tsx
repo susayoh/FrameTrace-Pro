@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { geminiKeyHeader } from '../utils/byoKeys';
 import {
   AggregatedLensMatch,
   DescriptionCandidateEntity,
@@ -476,6 +477,7 @@ export const DescriptionSearchPanel: React.FC<DescriptionSearchPanelProps> = ({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          ...geminiKeyHeader(),
           ...(clientSerpApiKey.trim() ? { 'x-serpapi-key': clientSerpApiKey.trim() } : {}),
           ...(clientSerperApiKey.trim() ? { 'x-serper-key': clientSerperApiKey.trim() } : {}),
           ...(clientSearxngUrl ? { 'x-searxng-url': clientSearxngUrl } : {}),

@@ -1,5 +1,6 @@
 import { Express, Request, Response } from 'express';
-import { GoogleGenAI, Type } from '@google/genai';
+import { getGeminiClient } from '../services/geminiKey';
+import { Type } from '@google/genai';
 import {
   AggregatedLensMatch,
   ConditionedFramePayload,
@@ -63,21 +64,6 @@ import {
   fetchDirectRedditSearch,
   FreeProviderSearchItem,
 } from './freeProviders';
-
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    throw new Error(FRAMETRACE_UNAVAILABLE_MESSAGE);
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'FrameTrace-Engine/1.0',
-      },
-    },
-  });
-}
 
 function parseDataUrl(dataUrl: string): { mimeType: string; base64Data: string } {
   const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
@@ -670,7 +656,7 @@ export function registerHybridSearchPipelineRoutes(app: Express): void {
 
       // Launch Tier 1 Gemini Multimodal Detective in parallel
       const tier1GeminiPromise = (async () => {
-        const ai = getGeminiClient();
+        const ai = getGeminiClient(req);
         const tier1Parts: Array<
           { text: string } | { inlineData: { mimeType: string; data: string } }
         > = [];
@@ -1227,7 +1213,7 @@ Use Google Search Grounding to simultaneously:
         if (!tier1SchemaForTier2) {
           return { deepResp: null, analyzedAudio: false };
         }
-        const ai = getGeminiClient();
+        const ai = getGeminiClient(req);
         const deepParts: Array<
           { text: string } | { inlineData: { mimeType: string; data: string } }
         > = [];

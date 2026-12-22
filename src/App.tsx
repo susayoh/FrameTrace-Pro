@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { geminiKeyHeader } from './utils/byoKeys';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Upload,
@@ -2713,6 +2714,7 @@ export default function App() {
           headers: {
             'Content-Type': 'application/json',
             Accept: 'text/event-stream',
+            ...geminiKeyHeader(),
           },
           body: JSON.stringify({
             mode: activeHybridMode,
@@ -2827,7 +2829,7 @@ export default function App() {
           // Fallback to /api/search/gemini if /api/trace returns a non-stream response
           const fallbackResp = await fetch('/api/search/gemini', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...geminiKeyHeader() },
             body: JSON.stringify({
               frames: conditionedFramesPayload.map((f) => ({
                 id: f.id,

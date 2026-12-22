@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { geminiKeyHeader } from '../utils/byoKeys';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Upload,
@@ -796,7 +797,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
       }> => {
         const resp = await fetch('/api/search/image-origin', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...geminiKeyHeader() },
           body: JSON.stringify({
             dataUrl: activeDataUrl,
             filename: loadedImage.filename,
