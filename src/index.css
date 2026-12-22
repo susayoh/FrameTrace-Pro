@@ -15,10 +15,20 @@
     background-color: #1A1917;
     color: #ECEAE4;
     min-height: 100vh;
+    min-height: 100dvh;
     letter-spacing: -0.005em;
     max-width: 100vw;
-    overflow-x: hidden;
+    overflow-x: clip;
     overscroll-behavior-x: none;
+  }
+
+  .safe-area-px {
+    padding-left: max(0.75rem, env(safe-area-inset-left));
+    padding-right: max(0.75rem, env(safe-area-inset-right));
+  }
+
+  .safe-area-pb {
+    padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
   }
 
   .font-serif-editorial {

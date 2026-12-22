@@ -11,10 +11,10 @@ export interface CacheCropRegion {
 
 /**
  * Default TTLs:
- * - 48 hours (172,800,000 ms) for static media / still frames / keyframes
+ * - 14 days (1,209,600,000 ms) for static media / still frames / keyframes
  * - 2 hours (7,200,000 ms) for live / recent frames or trending social searches
  */
-export const DEFAULT_STATIC_MEDIA_TTL_MS = 48 * 60 * 60 * 1000; // 172_800_000 ms (48h)
+export const DEFAULT_STATIC_MEDIA_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 1_209_600_000 ms (14d)
 export const DEFAULT_LIVE_RECENT_TTL_MS = 2 * 60 * 60 * 1000; // 7_200_000 ms (2h)
 
 export interface CacheEntry<T = unknown> {

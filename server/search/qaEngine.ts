@@ -346,8 +346,6 @@ export const BLOCKED_HIGH_RISK_DOUJIN_BOORU_DOMAINS = [
   'nhder.com',
 ];
 
-export const BLOCKED_ANIMATED_BOORU_NSFW_DOMAINS =
-  BLOCKED_HIGH_RISK_DOUJIN_BOORU_DOMAINS;
 
 const BLOCKED_HIGH_RISK_DOUJIN_BOORU_HOST_SUBSTRING_RE =
   /(?:^|[.\-_/])(?:nhentai|hitomi|e-hentai|exhentai|tsumino|imhentai|asmhentai|9hentai|hentai2read|xlecx|simply-hentai|luscious|konachan|yande\.re|safebooru|zerochan|multporn|8muses|hentaifox|pururin|nhder)(?:[.\-_/:]|$)/i;
@@ -628,12 +626,6 @@ export function isBlockedByPermanentMinorSafetyGuard(
   return false;
 }
 
-export function queryHasExplicitAdultIntent(query: string): boolean {
-  const clean = String(query || '').trim();
-  if (!clean) return false;
-  if (EXPLICIT_ADULT_QUERY_KEYWORD_RE.test(clean)) return true;
-  return detectSearchIntentHeuristics(clean, 'auto').resolvedCategory === 'unfiltered';
-}
 
 export function isExplicitNsfwResultOnSfwSearch(
   item: QaFusionItemInput,

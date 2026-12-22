@@ -16,6 +16,8 @@ const IDB_DATABASE_NAME = 'frametrace_fingerprint_db_v1';
 const IDB_STORE_NAME = 'keyframe_dhashes';
 const IDB_VERSION = 1;
 const FALLBACK_STORAGE_KEY = 'frametrace_dhash_index_fallback_v1';
+const FALLBACK_MAX_ENTRIES = 60;
+export const DEFAULT_LOCAL_FINGERPRINT_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
 // In-memory mirror so unit tests and environments without IndexedDB work deterministically
 const memoryFingerprintStore = new Map<string, LocalFingerprintCacheEntry>();
@@ -71,7 +73,9 @@ function writeFallbackStorageEntries(entries: LocalFingerprintCacheEntry[]): voi
   }
   try {
     if (typeof localStorage !== 'undefined') {
-      const compact = Array.from(memoryFingerprintStore.values()).slice(0, 30);
+      const compact = Array.from(memoryFingerprintStore.values())
+        .sort((a, b) => new Date(b.cachedAt).getTime() - new Date(a.cachedAt).getTime())
+        .slice(0, FALLBACK_MAX_ENTRIES);
       localStorage.setItem(FALLBACK_STORAGE_KEY, JSON.stringify(compact));
     }
   } catch {
@@ -187,8 +191,16 @@ export function evaluateFingerprintCacheMatch(params: {
   queryDHashes: string[];
   entries: LocalFingerprintCacheEntry[];
   maxHammingThreshold?: number;
+  maxAgeMs?: number;
+  nowMs?: number;
 }): LocalFingerprintMatchResult {
-  const { queryDHashes, entries, maxHammingThreshold = 10 } = params;
+  const {
+    queryDHashes,
+    entries,
+    maxHammingThreshold = 10,
+    maxAgeMs = DEFAULT_LOCAL_FINGERPRINT_TTL_MS,
+    nowMs = Date.now(),
+  } = params;
   const validQueryHashes = queryDHashes.filter((h) => h && h.length === 16);
 
   if (validQueryHashes.length === 0 || entries.length === 0) {
@@ -210,6 +222,12 @@ export function evaluateFingerprintCacheMatch(params: {
 
   for (const entry of entries) {
     if (!Array.isArray(entry.frameDHashes) || entry.frameDHashes.length === 0) continue;
+    if (maxAgeMs > 0 && entry.cachedAt) {
+      const cachedMs = Date.parse(entry.cachedAt);
+      if (Number.isFinite(cachedMs) && nowMs - cachedMs > maxAgeMs) {
+        continue;
+      }
+    }
 
     let entryMinDist = 64;
     let totalBestDistForFrames = 0;
@@ -331,6 +349,87 @@ export async function clearLocalFingerprintIndex(): Promise<void> {
       // ignore
     }
   }
+}
+
+export interface LocalBrowserCacheStats {
+  fingerprintEntriesCount: number;
+  fingerprintBytesEstimate: number;
+  localStorageKeysCount: number;
+  localStorageBytesEstimate: number;
+  cacheKeysCount: number;
+  cacheBytesEstimate: number;
+}
+
+const FRAMETRACE_CLEARABLE_CACHE_KEY_RE =
+  /^(frametrace_dhash_index_fallback_v1|frametrace_.*cache.*|frametrace_describe_cache.*|frametrace_image_cache.*|frametrace_last_search.*)$/i;
+
+export function estimateLocalStorageCacheStats(
+  storage?: Pick<Storage, 'length' | 'key' | 'getItem'> | null
+): { totalKeys: number; totalBytes: number; cacheKeys: string[]; cacheBytes: number } {
+  if (!storage) {
+    return { totalKeys: 0, totalBytes: 0, cacheKeys: [], cacheBytes: 0 };
+  }
+  let totalBytes = 0;
+  let cacheBytes = 0;
+  const cacheKeys: string[] = [];
+  for (let i = 0; i < storage.length; i++) {
+    const key = storage.key(i);
+    if (!key) continue;
+    const value = storage.getItem(key) || '';
+    const entryBytes = (key.length + value.length) * 2;
+    totalBytes += entryBytes;
+    if (FRAMETRACE_CLEARABLE_CACHE_KEY_RE.test(key)) {
+      cacheKeys.push(key);
+      cacheBytes += entryBytes;
+    }
+  }
+  return {
+    totalKeys: storage.length,
+    totalBytes,
+    cacheKeys,
+    cacheBytes,
+  };
+}
+
+export async function inspectLocalBrowserCacheStats(): Promise<LocalBrowserCacheStats> {
+  const entries = await getAllLocalFingerprintEntries();
+  let fingerprintBytesEstimate = 0;
+  try {
+    fingerprintBytesEstimate = JSON.stringify(entries).length * 2;
+  } catch {
+    fingerprintBytesEstimate = entries.length * 1024;
+  }
+
+  let storage: Storage | null = null;
+  try {
+    if (typeof localStorage !== 'undefined') storage = localStorage;
+  } catch {
+    storage = null;
+  }
+  const lsStats = estimateLocalStorageCacheStats(storage);
+  return {
+    fingerprintEntriesCount: entries.length,
+    fingerprintBytesEstimate,
+    localStorageKeysCount: lsStats.totalKeys,
+    localStorageBytesEstimate: lsStats.totalBytes,
+    cacheKeysCount: lsStats.cacheKeys.length,
+    cacheBytesEstimate: lsStats.cacheBytes,
+  };
+}
+
+export function clearLocalSearchStorageCaches(): number {
+  let removed = 0;
+  try {
+    if (typeof localStorage === 'undefined') return 0;
+    const { cacheKeys } = estimateLocalStorageCacheStats(localStorage);
+    for (const key of cacheKeys) {
+      localStorage.removeItem(key);
+      removed++;
+    }
+  } catch {
+    return removed;
+  }
+  return removed;
 }
 
 export { computeDHashSimilarityPercent };

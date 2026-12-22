@@ -1,4 +1,5 @@
 import { URL } from 'url';
+import { isPrivateIp } from './readerView';
 
 export type PreviewResolveResult =
   | { kind: 'video'; streamUrl: string }
@@ -94,20 +95,6 @@ function resolveCandidateUrl(rawCandidate: string, baseUrl: string): string | nu
   } catch {
     return null;
   }
-}
-
-function isPrivateIp(ip: string): boolean {
-  if (/^127\.(\d{1,3}\.){2}\d{1,3}$/.test(ip)) return true;
-  if (/^10\.(\d{1,3}\.){2}\d{1,3}$/.test(ip)) return true;
-  if (/^172\.(1[6-9]|2\d|3[01])(\.\d{1,3}){2}$/.test(ip)) return true;
-  if (/^192\.168\.(\d{1,3}\.){2}\d{1,3}$/.test(ip)) return true;
-  if (/^169\.254\.(\d{1,3}\.){2}\d{1,3}$/.test(ip)) return true;
-  if (/^0\.0\.0\.0$/.test(ip)) return true;
-  if (ip === '::1') return true;
-  if (ip.startsWith('fe80:')) return true;
-  if (ip.startsWith('fc') || ip.startsWith('fd')) return true;
-  if (ip === '::') return true;
-  return false;
 }
 
 function extractMetaContent(html: string, pattern: RegExp): string | null {
@@ -402,33 +389,5 @@ export async function resolvePreviewTarget(
       paragraphs: [],
       kind: 'unsupported',
     };
-  }
-}
-
-export async function handlePreviewResolveRoute(
-  req: { query?: Record<string, unknown> },
-  res: { status: (code: number) => { json: (body: unknown) => void } }
-): Promise<void> {
-  try {
-    const rawUrl = typeof req?.query?.url === 'string' ? req.query.url.trim() : '';
-    if (!rawUrl) {
-      res.status(200).json({
-        error: true,
-        message: 'Missing ?url query parameter',
-        paragraphs: [],
-        kind: 'unsupported',
-      });
-      return;
-    }
-    const result = await resolvePreviewTarget(rawUrl, 4000);
-    res.status(200).json(result);
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Preview resolution failed';
-    res.status(200).json({
-      error: true,
-      message,
-      paragraphs: [],
-      kind: 'unsupported',
-    });
   }
 }

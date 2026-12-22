@@ -3,7 +3,6 @@ import {
   buildHighResProxyImageUrl,
   extractBestSerperImageCandidates,
   sanitizeSerperQuery,
-  scoreImageUrlQuality,
   upgradeResultImageToHighRes,
 } from './serperProvider';
 import {
@@ -14,6 +13,7 @@ import {
   isValidAbsoluteThumbnailUrl,
   unwrapSearchRedirectUrl,
 } from './resultEnricher';
+import { classifyThumbnailQualityTier } from './descriptionSearchParsers';
 
 export { extractCleanUrlHostname, extractRegistrableDomain, isStrictYouTubeUrl, unwrapSearchRedirectUrl };
 
@@ -313,15 +313,6 @@ export function isSearxngEncyclopediaOrBioUrl(urlOrDomain: string): boolean {
   return ENCYCLOPEDIA_BIO_DOMAINS.some(
     (d) => domain === d || domain.endsWith(`.${d}`) || lower.includes(d)
   );
-}
-
-function classifyThumbnailQualityTier(
-  imgUrl?: string | null
-): '1080p+' | 'hd' | 'standard' {
-  const score = scoreImageUrlQuality(imgUrl);
-  if (score >= 95) return '1080p+';
-  if (score >= 70) return 'hd';
-  return 'standard';
 }
 
 /**

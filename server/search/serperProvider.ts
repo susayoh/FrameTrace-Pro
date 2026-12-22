@@ -180,18 +180,6 @@ export function extractYouTubeVideoId(rawUrl: string): string | null {
 }
 
 /**
- * Extracts a Dailymotion video ID from a dailymotion.com/video/<id> or dai.ly/<id> URL.
- */
-export function extractDailymotionVideoId(rawUrl: string): string | null {
-  const trimmed = (rawUrl || '').trim();
-  if (!trimmed) return null;
-  const dmMatch =
-    trimmed.match(/dailymotion\.com\/(?:embed\/)?video\/([a-zA-Z0-9]+)/i) ||
-    trimmed.match(/dai\.ly\/([a-zA-Z0-9]+)/i);
-  return dmMatch?.[1] || null;
-}
-
-/**
  * Returns true if an image URL is missing, a base64 micro-thumbnail, or a low-resolution
  * Google/Yandex SERP encrypted thumbnail (~116x65 px).
  */

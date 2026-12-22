@@ -45,16 +45,63 @@ export interface DesktopTrashFilesResult {
   failed: Array<{ path: string; error: string }>;
 }
 
+export type DesktopUpdaterStatus =
+  | 'idle'
+  | 'dev'
+  | 'checking'
+  | 'available'
+  | 'not-available'
+  | 'downloading'
+  | 'downloaded'
+  | 'error';
+
+export interface DesktopUpdaterReleaseNoteEntry {
+  version?: string;
+  note?: string | null;
+}
+
+export interface DesktopUpdaterStatusPayload {
+  status: DesktopUpdaterStatus;
+  currentVersion: string;
+  availableVersion?: string | null;
+  releaseNotes?: string | DesktopUpdaterReleaseNoteEntry[] | null;
+  percent?: number | null;
+  bytesPerSecond?: number | null;
+  transferred?: number | null;
+  total?: number | null;
+  message?: string;
+  isPackaged?: boolean;
+  available?: boolean;
+}
+
+export interface DesktopUpdaterInstallResult {
+  ok: boolean;
+  message?: string;
+}
+
+export interface DesktopUpdaterBridge {
+  getStatus: () => Promise<DesktopUpdaterStatusPayload>;
+  checkForUpdates: () => Promise<DesktopUpdaterStatusPayload>;
+  installUpdate: () => Promise<DesktopUpdaterInstallResult>;
+  onStatus: (callback: (payload: DesktopUpdaterStatusPayload) => void) => () => void;
+}
+
 export interface FrametraceDesktopBridge {
   isDesktop: boolean;
   pickMediaFolder: () => Promise<DesktopPickMediaFolderResult>;
   trashFiles: (paths: string[]) => Promise<DesktopTrashFilesResult>;
   getPathForFile?: (file: File) => string;
+  updater?: DesktopUpdaterBridge;
+}
+
+export interface ElectronUpdaterGlobalBridge {
+  checkForUpdates: () => Promise<DesktopUpdaterStatusPayload>;
 }
 
 declare global {
   interface Window {
     frametraceDesktop?: FrametraceDesktopBridge;
+    electron?: ElectronUpdaterGlobalBridge;
   }
 }
 

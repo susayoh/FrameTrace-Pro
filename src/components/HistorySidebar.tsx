@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -8,9 +8,20 @@ import {
   FileJson,
   Search,
   X,
+  Pin,
+  PinOff,
+  Download,
+  Upload,
 } from 'lucide-react';
 import { HistoryRetentionPolicy, SearchHistoryItem } from '../types/frametrace';
-import { filterHistoryItems } from '../utils/frameMath';
+import {
+  buildHistoryBackupJson,
+  estimateHistoryItemBytes,
+  formatCompactBytes,
+  parseAndMergeHistoryBackup,
+  removeUnpinnedHistoryItems,
+  sortAndFilterHistory,
+} from '../utils/historyHelpers';
 import {
   clearAllHdFileScanSnapshots,
   deleteHdFileScanSnapshot,
@@ -22,6 +33,9 @@ interface HistorySidebarProps {
   onToggleCollapse: () => void;
   onSelectHistoryItem: (item: SearchHistoryItem) => void;
   onDeleteHistoryItem?: (id: string) => void;
+  onTogglePinHistoryItem?: (id: string) => void;
+  onClearUnpinnedHistory?: () => void;
+  onImportHistoryItems?: (mergedItems: SearchHistoryItem[]) => void;
   onClearHistory: () => void;
   onDownloadSessionJson: () => void;
   activeHistoryId: string | null;
@@ -40,30 +54,58 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
   onToggleCollapse,
   onSelectHistoryItem,
   onDeleteHistoryItem,
+  onTogglePinHistoryItem,
+  onClearUnpinnedHistory,
+  onImportHistoryItems,
   onClearHistory,
   onDownloadSessionJson,
   activeHistoryId,
   retentionPolicy,
 }) => {
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const filteredHistory = filterHistoryItems(history, searchQuery);
+  const [pinnedOnly, setPinnedOnly] = useState<boolean>(false);
+  const [backupNotice, setBackupNotice] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+
+  const { itemSizeMap, totalBytes, pinnedCount, unpinnedCount } = useMemo(() => {
+    const map = new Map<string, number>();
+    let total = 0;
+    let pinned = 0;
+    for (const item of history) {
+      const bytes = estimateHistoryItemBytes(item);
+      map.set(item.id, bytes);
+      total += bytes;
+      if (item.pinned) pinned += 1;
+    }
+    return {
+      itemSizeMap: map,
+      totalBytes: total,
+      pinnedCount: pinned,
+      unpinnedCount: history.length - pinned,
+    };
+  }, [history]);
+
+  const filteredHistory = useMemo(
+    () => sortAndFilterHistory(history, searchQuery, pinnedOnly),
+    [history, searchQuery, pinnedOnly]
+  );
 
   return (
     <>
-      {/* Mobile Backdrop Overlay when History Sidebar is open on small screens */}
+      {/* Mobile & Tablet Backdrop Overlay when History Sidebar is open (< 1024px) */}
       {!isCollapsed && (
         <div
           aria-hidden="true"
           onClick={onToggleCollapse}
-          className="fixed inset-0 z-30 bg-black/65 backdrop-blur-xs md:hidden"
+          className="fixed inset-0 z-30 bg-black/65 backdrop-blur-xs lg:hidden"
         />
       )}
       <aside
         aria-label="Recent Video Searches"
-        className={`border-r border-[#2A2824] bg-[#141311] transition-all duration-150 flex flex-col shrink-0 ${
+        className={`border-r border-[#2A2824] bg-[#141311] transition-all duration-150 flex flex-col shrink-0 lg:sticky lg:top-14 lg:h-[calc(100dvh-3.5rem)] ${
           isCollapsed
-            ? 'hidden md:flex md:w-12'
-            : 'fixed inset-y-14 left-0 z-40 w-72 max-w-[85vw] shadow-2xl md:static md:inset-auto md:z-auto md:w-72 md:shadow-none'
+            ? 'hidden lg:flex lg:w-12'
+            : 'fixed inset-y-14 left-0 z-40 w-72 max-w-[85vw] shadow-2xl pb-[env(safe-area-inset-bottom)] lg:z-auto lg:w-72 lg:shadow-none lg:pb-0'
         }`}
       >
         {/* Sidebar Header */}
@@ -143,6 +185,37 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
                 </button>
               )}
             </div>
+            {(pinnedCount > 0 || pinnedOnly) && (
+              <div className="mt-2 flex items-center gap-1.5" role="group" aria-label="Filter traces by pin status">
+                <button
+                  type="button"
+                  data-testid="history-filter-all-btn"
+                  aria-pressed={!pinnedOnly}
+                  onClick={() => setPinnedOnly(false)}
+                  className={`px-2 py-0.5 rounded text-[10px] font-mono font-medium border transition-colors cursor-pointer ${
+                    !pinnedOnly
+                      ? 'bg-[#D97757]/15 border-[#D97757]/50 text-[#ECEAE4]'
+                      : 'bg-[#1A1917] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
+                  }`}
+                >
+                  All ({history.length})
+                </button>
+                <button
+                  type="button"
+                  data-testid="history-filter-pinned-btn"
+                  aria-pressed={pinnedOnly}
+                  onClick={() => setPinnedOnly(true)}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-medium border transition-colors cursor-pointer ${
+                    pinnedOnly
+                      ? 'bg-[#D4A853]/20 border-[#D4A853]/55 text-[#D4A853]'
+                      : 'bg-[#1A1917] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
+                  }`}
+                >
+                  <Pin className="w-2.5 h-2.5" />
+                  <span>Pinned ({pinnedCount})</span>
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Filtered History List */}
@@ -158,7 +231,9 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
               <div className="p-5 text-xs text-[#A6A29A] space-y-1">
                 <p className="text-[#ECEAE4] font-medium">No Matching Traces</p>
                 <p className="leading-relaxed">
-                  No past investigations match &ldquo;{searchQuery}&rdquo;.
+                  {pinnedOnly && !searchQuery
+                    ? 'No pinned traces yet. Click the pin icon on any trace to keep it safe.'
+                    : `No past investigations match “${searchQuery}”.`}
                 </p>
               </div>
             ) : (
@@ -198,17 +273,23 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
                       ? 'image'
                       : 'video');
 
+                const isPinned = Boolean(item.pinned);
+                const itemSizeLabel = formatCompactBytes(itemSizeMap.get(item.id) ?? 0);
+
                 return (
                   <div
                     key={item.id}
                     data-testid="history-sidebar-item"
                     data-history-id={item.id}
                     data-active={isActive ? 'true' : 'false'}
+                    data-pinned={isPinned ? 'true' : 'false'}
                     onClick={handleActivateItem}
                     className={`p-3.5 transition-colors cursor-pointer group ${
                       isActive
                         ? 'bg-[#22211E] border-l-2 border-l-[#D97757]'
-                        : 'hover:bg-[#1A1917]'
+                        : isPinned
+                          ? 'bg-[#171613] border-l-2 border-l-[#D4A853] hover:bg-[#1E1C18]'
+                          : 'hover:bg-[#1A1917]'
                     }`}
                   >
                     <button
@@ -259,6 +340,15 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
                                   FILE SCAN
                                 </span>
                               )}
+                              {isPinned && (
+                                <span
+                                  data-testid={`history-pinned-badge-${itemIdx}`}
+                                  title="Pinned trace"
+                                  className="inline-flex items-center text-[#D4A853] shrink-0"
+                                >
+                                  <Pin className="w-2.5 h-2.5" />
+                                </span>
+                              )}
                               <span className="truncate max-w-[115px] text-[#ECEAE4]">
                                 {item.videoFilename}
                               </span>
@@ -277,14 +367,15 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
                     </button>
 
                     <div className="pt-2 flex items-center justify-between gap-2">
-                      <span className="text-[10px] font-mono text-[#A6A29A]">
+                      <span className="text-[10px] font-mono text-[#A6A29A] truncate">
                         {isFileToolsScan && fileToolsSnap
                           ? `${fileToolsSnap.fileCount} files · ${(fileToolsSnap.totalSizeBytes / (1024 * 1024)).toFixed(1)} MB`
                           : `${item.frameCount} ${item.frameCount === 1 ? 'frame' : 'frames'}`}
+                        <span className="text-[#6E6A63]"> · {itemSizeLabel}</span>
                       </span>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1">
                         <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold ${
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold whitespace-nowrap ${
                             isActive
                               ? 'bg-[#D97757]/20 border border-[#D97757]/50 text-[#D97757]'
                               : isFileToolsScan
@@ -293,11 +384,31 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
                           }`}
                         >
                           {isActive
-                            ? 'Active Result'
+                            ? 'Active'
                             : isFileToolsScan
-                              ? 'View Scan Result →'
-                              : 'View Search Result →'}
+                              ? 'View Scan →'
+                              : 'Open →'}
                         </span>
+                        {onTogglePinHistoryItem && (
+                          <button
+                            type="button"
+                            data-testid={`history-pin-trace-btn-${itemIdx}`}
+                            aria-label={isPinned ? `Unpin trace ${item.videoFilename}` : `Pin trace ${item.videoFilename}`}
+                            aria-pressed={isPinned}
+                            title={isPinned ? 'Unpin trace' : 'Pin trace to top'}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onTogglePinHistoryItem(item.id);
+                            }}
+                            className={`p-1 rounded border transition-colors cursor-pointer ${
+                              isPinned
+                                ? 'bg-[#D4A853]/20 border-[#D4A853]/50 text-[#D4A853] hover:bg-[#D4A853]/30'
+                                : 'bg-[#1A1917] border-[#312F2B] text-[#A6A29A] hover:text-[#D4A853] hover:border-[#D4A853]/45'
+                            }`}
+                          >
+                            {isPinned ? <PinOff className="w-3 h-3" /> : <Pin className="w-3 h-3" />}
+                          </button>
+                        )}
                         {onDeleteHistoryItem && (
                           <button
                             type="button"
@@ -344,7 +455,35 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
             )}
           </div>
 
-          <div className="p-3 border-t border-[#2A2824] space-y-2 bg-[#141311]">
+          <div className="p-3 border-t border-[#2A2824] space-y-2 bg-[#141311] shrink-0">
+            {history.length > 0 && (
+              <div
+                data-testid="history-storage-total"
+                className="flex items-center justify-between text-[10px] font-mono text-[#A6A29A] px-0.5"
+              >
+                <span>Local storage</span>
+                <span>
+                  {formatCompactBytes(totalBytes)}
+                  {pinnedCount > 0 ? ` · ${pinnedCount} pinned` : ''}
+                </span>
+              </div>
+            )}
+
+            {backupNotice && (
+              <div
+                role="status"
+                aria-live="polite"
+                data-testid="history-backup-notice"
+                className={`px-2 py-1 rounded text-[10px] font-mono border ${
+                  backupNotice.tone === 'error'
+                    ? 'bg-rose-500/10 border-rose-500/35 text-rose-300'
+                    : 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300'
+                }`}
+              >
+                {backupNotice.text}
+              </div>
+            )}
+
             <button
               type="button"
               onClick={onDownloadSessionJson}
@@ -354,10 +493,112 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
               <span>Download Session as JSON</span>
             </button>
 
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                data-testid="history-backup-export-btn"
+                disabled={history.length === 0}
+                onClick={() => {
+                  try {
+                    const json = buildHistoryBackupJson(history);
+                    const blob = new Blob([json], { type: 'application/json' });
+                    const url = URL.createObjectURL(blob);
+                    const link = document.createElement('a');
+                    link.href = url;
+                    link.download = `frametrace-traces-backup-${new Date().toISOString().slice(0, 10)}.json`;
+                    document.body.appendChild(link);
+                    link.click();
+                    document.body.removeChild(link);
+                    URL.revokeObjectURL(url);
+                    setBackupNotice({
+                      tone: 'ok',
+                      text: `Backed up ${history.length} ${history.length === 1 ? 'trace' : 'traces'}.`,
+                    });
+                  } catch {
+                    setBackupNotice({ tone: 'error', text: 'Backup export failed.' });
+                  }
+                }}
+                className="inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-medium text-[#ECEAE4] bg-[#1A1917] hover:bg-[#22211E] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <Download className="w-3 h-3 text-[#D4A853]" />
+                <span>Backup JSON</span>
+              </button>
+
+              <input
+                ref={importInputRef}
+                type="file"
+                accept=".json,application/json"
+                data-testid="history-backup-import-input"
+                aria-label="Restore Past Traces from JSON backup"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!file || !onImportHistoryItems) return;
+                  try {
+                    const raw = await file.text();
+                    const outcome = parseAndMergeHistoryBackup(raw, history);
+                    if (!outcome.ok) {
+                      setBackupNotice({ tone: 'error', text: outcome.error });
+                      return;
+                    }
+                    if (outcome.addedCount > 0) {
+                      onImportHistoryItems(outcome.merged);
+                      setBackupNotice({
+                        tone: 'ok',
+                        text: `Restored ${outcome.addedCount} ${outcome.addedCount === 1 ? 'trace' : 'traces'}${
+                          outcome.skippedCount > 0 ? ` (${outcome.skippedCount} skipped)` : ''
+                        }.`,
+                      });
+                    } else {
+                      setBackupNotice({
+                        tone: 'ok',
+                        text: 'All traces in this file are already saved.',
+                      });
+                    }
+                  } catch {
+                    setBackupNotice({ tone: 'error', text: 'Could not read backup file.' });
+                  }
+                }}
+              />
+
+              <button
+                type="button"
+                data-testid="history-backup-import-btn"
+                disabled={!onImportHistoryItems}
+                onClick={() => importInputRef.current?.click()}
+                className="inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-medium text-[#ECEAE4] bg-[#1A1917] hover:bg-[#22211E] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <Upload className="w-3 h-3 text-[#D4A853]" />
+                <span>Restore JSON</span>
+              </button>
+            </div>
+
+            {onClearUnpinnedHistory && pinnedCount > 0 && unpinnedCount > 0 && (
+              <button
+                type="button"
+                data-testid="history-clear-unpinned-btn"
+                onClick={() => {
+                  const { removed } = removeUnpinnedHistoryItems(history);
+                  for (const item of removed) {
+                    if (item.sourceType === 'filetools' || Boolean(item.fileToolsScanSnapshot)) {
+                      void deleteHdFileScanSnapshot(item.id);
+                    }
+                  }
+                  onClearUnpinnedHistory();
+                }}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#D4A853] hover:text-[#ECEAE4] bg-[#1A1917] hover:bg-[#22211E] border border-[#D4A853]/35 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Clear Unpinned ({unpinnedCount})</span>
+              </button>
+            )}
+
             {history.length > 0 && (
               <button
                 type="button"
                 onClick={() => {
+                  setPinnedOnly(false);
                   void clearAllHdFileScanSnapshots();
                   onClearHistory();
                 }}

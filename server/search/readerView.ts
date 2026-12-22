@@ -23,7 +23,7 @@ const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
   '(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36';
 
-function isPrivateIp(ip: string): boolean {
+export function isPrivateIp(ip: string): boolean {
   const normalized = ip.toLowerCase().replace(/^::ffff:/, '');
   if (/^127\.(\d{1,3}\.){2}\d{1,3}$/.test(normalized)) return true;
   if (/^10\.(\d{1,3}\.){2}\d{1,3}$/.test(normalized)) return true;
@@ -77,7 +77,7 @@ async function assertSafePublicUrl(rawUrl: string): Promise<URL> {
   return parsed;
 }
 
-function decodeHtmlEntities(text: string): string {
+export function decodeHtmlEntities(text: string): string {
   return text
     .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/gi, '&')
@@ -272,33 +272,5 @@ export async function fetchReaderView(rawUrl: string): Promise<ReaderViewResult>
       paragraphs: [],
       kind: 'unsupported',
     };
-  }
-}
-
-export async function handleReaderViewRoute(
-  req: { query?: Record<string, unknown> },
-  res: { status: (code: number) => { json: (body: unknown) => void } }
-): Promise<void> {
-  try {
-    const rawUrl = typeof req?.query?.url === 'string' ? req.query.url.trim() : '';
-    if (!rawUrl) {
-      res.status(200).json({
-        error: true,
-        message: 'Missing ?url query parameter',
-        paragraphs: [],
-        kind: 'unsupported',
-      });
-      return;
-    }
-    const article = await fetchReaderView(rawUrl);
-    res.status(200).json(article);
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to load reader view';
-    res.status(200).json({
-      error: true,
-      message,
-      paragraphs: [],
-      kind: 'unsupported',
-    });
   }
 }

@@ -25,8 +25,14 @@ import {
 } from '../../src/utils/frameMath';
 import {
   computeDeterministicDHash64,
+  computeHammingDistance64,
   createInitialStreamingPipelineTelemetry,
 } from '../../src/utils/searchPrep';
+import {
+  getVisionRateLimitRemainingMs,
+  isGeminiRateLimitError,
+  triggerVisionRateLimitCooldown,
+} from './videoClassifier';
 import {
   rankAndDeduplicateProvenanceMatches,
   verifyCandidateThumbnailsConcurrently,
@@ -39,7 +45,6 @@ import {
   registerTempImageAndSerpConfigRoutes,
   resolveActiveImgbbApiKey,
   resolveActiveSerpApiKey,
-  resolveEnableYandex,
   resolvePublicBaseUrl,
   resolveSafeSearchOff,
   SerpApiStatusTelemetry,
@@ -53,6 +58,11 @@ import {
   FRAMETRACE_UNAVAILABLE_MESSAGE,
   sanitizeServerErrorMessage,
 } from './qaEngine';
+import {
+  fetchDirectDuckDuckGoWeb,
+  fetchDirectRedditSearch,
+  FreeProviderSearchItem,
+} from './freeProviders';
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -289,9 +299,198 @@ function mergePreservingRawVisualMatches(params: {
 }
 
 /**
+ * Server-side near-identical frame deduplicator before sending keyframes to Gemini.
+ * Clusters frames within `hammingThreshold` bits (default 8) and keeps only the sharpest frame per cluster,
+ * preserving chronological order up to `maxFrames`.
+ */
+export function dedupeNearIdenticalConditionedFrames(
+  rawFrames: ConditionedFramePayload[],
+  maxFrames: number,
+  hammingThreshold = 8
+): { frames: ConditionedFramePayload[]; dedupedCount: number } {
+  if (!Array.isArray(rawFrames) || rawFrames.length === 0) {
+    return { frames: [], dedupedCount: 0 };
+  }
+
+  const annotated = rawFrames.map((f, idx) => ({
+    ...f,
+    dHash64: f.dHash64 || computeDeterministicDHash64(f.dataUrl || f.id),
+    clusterIndex: typeof f.clusterIndex === 'number' ? f.clusterIndex : idx,
+    clusterSize: typeof f.clusterSize === 'number' ? f.clusterSize : 1,
+    blackBarsStripped: Boolean(f.blackBarsStripped),
+  }));
+
+  const clusters: ConditionedFramePayload[][] = [];
+  for (const frame of annotated) {
+    let matchedCluster: ConditionedFramePayload[] | null = null;
+    for (const cluster of clusters) {
+      const rep = cluster[0];
+      if (computeHammingDistance64(frame.dHash64, rep.dHash64) <= hammingThreshold) {
+        matchedCluster = cluster;
+        break;
+      }
+    }
+    if (matchedCluster) {
+      matchedCluster.push(frame);
+    } else {
+      clusters.push([frame]);
+    }
+  }
+
+  const representatives = clusters.map((cluster, idx) => {
+    const sharpest = cluster.reduce((best, curr) =>
+      (curr.sharpnessScore || 0) > (best.sharpnessScore || 0) ? curr : best
+    );
+    return {
+      ...sharpest,
+      clusterIndex: idx,
+      clusterSize: cluster.length,
+    };
+  });
+
+  const sortedBySharp = [...representatives].sort(
+    (a, b) => (b.sharpnessScore || 0) - (a.sharpnessScore || 0)
+  );
+  const kept = sortedBySharp
+    .slice(0, Math.max(1, maxFrames))
+    .sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0))
+    .map((f, idx) => ({ ...f, clusterIndex: idx }));
+
+  return {
+    frames: kept,
+    dedupedCount: Math.max(0, rawFrames.length - kept.length),
+  };
+}
+
+/**
  * Registers POST /api/trace — The 3-Mode Adaptive Fast-First, Deep-on-Demand Hybrid Search Pipeline
  * with Server-Sent Events (SSE) live streaming, plus /api/upload-temp-image/:id for Yandex Images.
  */
+export function buildFreeWebFallbackQuery(
+  videoFilename?: string,
+  pivotClue?: string
+): string {
+  const clue = String(pivotClue || '').trim();
+  if (clue) return clue.slice(0, 120);
+
+  const rawName = String(videoFilename || '')
+    .replace(/\.[a-z0-9]{2,5}$/i, '')
+    .replace(/[_\-.]+/g, ' ')
+    .replace(
+      /\b(2160p|1440p|1080p|720p|480p|4k|8k|hd|uhd|hdr|x264|x265|h264|h265|hevc|av1|aac|mp4|mov|webm|mkv|clip|video|sample|demo|final|copy|untitled|screen\s*record(?:ing)?)\b/gi,
+      ' '
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (rawName.length >= 3) return rawName.slice(0, 120);
+  return '';
+}
+
+export function buildFreeWebFallbackReport(params: {
+  geminiErrorMessage: string;
+  videoFilename: string;
+  frameCount: number;
+  rawVisualMatches: RankedRawVisualMatch[];
+  freeWebItems: FreeProviderSearchItem[];
+  safeSearchOff: boolean;
+}): {
+  parsed: Record<string, any>;
+  groundedLinks: GroundedSourceLink[];
+  fallbackReason: string;
+} {
+  const {
+    geminiErrorMessage,
+    videoFilename,
+    frameCount,
+    rawVisualMatches,
+    freeWebItems,
+    safeSearchOff,
+  } = params;
+
+  const isRateLimited = isGeminiRateLimitError(new Error(geminiErrorMessage));
+  const remainingSec = Math.ceil(getVisionRateLimitRemainingMs() / 1000);
+  const fallbackReason = isRateLimited
+    ? remainingSec > 0
+      ? `Gemini rate limit reached — paused for ${remainingSec}s. Switched automatically to local & free web search.`
+      : 'Gemini rate limit reached — switched automatically to local & free web search.'
+    : 'Gemini is currently unavailable or offline — switched automatically to local & free web search.';
+
+  const seenUris = new Set<string>();
+  const rawFreeLinks: GroundedSourceLink[] = [];
+  for (const item of freeWebItems) {
+    const uri = String(item?.url || '').trim();
+    if (!uri || seenUris.has(uri)) continue;
+    seenUris.add(uri);
+    rawFreeLinks.push({
+      title: String(item.title || item.displayDomain || extractDomain(uri)).trim(),
+      uri,
+      domain: item.displayDomain || extractDomain(uri),
+      publishedDate: item.publishedDate || undefined,
+    });
+  }
+
+  const groundedLinks = deprioritizeWikipediaLinks(
+    filterVisualMatchesForSafeMode(rawFreeLinks, safeSearchOff)
+  ).slice(0, 16);
+
+  const topRaw = rawVisualMatches[0];
+  const topFree = groundedLinks[0];
+
+  const hasVisualMatches = rawVisualMatches.length > 0;
+  const hasFreeLinks = groundedLinks.length > 0;
+
+  const confidenceScore = hasVisualMatches ? 72 : hasFreeLinks ? 48 : 30;
+  const confidenceLevel = hasVisualMatches ? 'Medium' : 'Exploratory';
+
+  const summaryParts: string[] = [];
+  if (hasVisualMatches) {
+    summaryParts.push(
+      `SerpApi visual search matched ${rawVisualMatches.length} visual sources across ${frameCount} keyframes (top match: "${topRaw?.title}" on ${topRaw?.domain} with ${topRaw?.hits}/${frameCount} frame hits).`
+    );
+  }
+  if (hasFreeLinks) {
+    summaryParts.push(
+      `Free web fallback (DuckDuckGo & Reddit) returned ${groundedLinks.length} candidate links for "${buildFreeWebFallbackQuery(videoFilename) || videoFilename}".`
+    );
+  }
+  if (!hasVisualMatches && !hasFreeLinks) {
+    summaryParts.push(
+      `No exact web matches were returned automatically while Gemini is paused. Try adding a clearer keyword clue or retrying once the cooldown ends.`
+    );
+  }
+
+  return {
+    fallbackReason,
+    groundedLinks,
+    parsed: {
+      likelyTitle:
+        topRaw?.title ||
+        topFree?.title ||
+        'Gemini Paused — Free Web Fallback Active',
+      likelyCreatorOrSource:
+        topRaw?.domain ||
+        topFree?.domain ||
+        'Local & Free Web Search',
+      confidenceLevel,
+      confidenceScore,
+      detectedContentCategory: 'live-action',
+      executiveSummary: summaryParts.join(' '),
+      visibleTextAndLogos: [],
+      spokenQuotesOrLyrics: [],
+      visualClues: {
+        peopleOrCharacters: [],
+        locationsOrSettings: [],
+        mediaOrGameElements: [],
+      },
+      searchQueriesSuggested: [
+        topRaw?.title,
+        buildFreeWebFallbackQuery(videoFilename),
+      ].filter((q): q is string => Boolean(q && String(q).trim())),
+    },
+  };
+}
+
 export function registerHybridSearchPipelineRoutes(app: Express): void {
   registerTempImageAndSerpConfigRoutes(app);
 
@@ -331,13 +530,11 @@ export function registerHybridSearchPipelineRoutes(app: Express): void {
     };
 
     const maxFramesForMode = mode === 'deep' ? 6 : 4;
-    const conditionedFrames = rawFrames.slice(0, maxFramesForMode).map((f, idx) => ({
-      ...f,
-      dHash64: f.dHash64 || computeDeterministicDHash64(f.dataUrl || f.id),
-      clusterIndex: typeof f.clusterIndex === 'number' ? f.clusterIndex : idx,
-      clusterSize: typeof f.clusterSize === 'number' ? f.clusterSize : 1,
-      blackBarsStripped: Boolean(f.blackBarsStripped),
-    }));
+    const { frames: conditionedFrames } = dedupeNearIdenticalConditionedFrames(
+      rawFrames,
+      maxFramesForMode,
+      8
+    );
 
     const computeKeyframeSharpnessOrLaplacianVariance = (frame: ConditionedFramePayload): number => {
       if (typeof frame.sharpnessScore === 'number' && Number.isFinite(frame.sharpnessScore) && frame.sharpnessScore > 0) {
@@ -576,6 +773,13 @@ Use Google Search Grounding to simultaneously:
           ],
         };
 
+        const cooldownLeftMs = getVisionRateLimitRemainingMs();
+        if (cooldownLeftMs > 0) {
+          throw new Error(
+            `Gemini API is temporarily paused on rate-limit cooldown (${Math.ceil(cooldownLeftMs / 1000)}s remaining).`
+          );
+        }
+
         const candidateModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
         let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
         let lastError: unknown = null;
@@ -595,9 +799,14 @@ Use Google Search Grounding to simultaneously:
             break;
           } catch (errWithSearch: unknown) {
             lastError = errWithSearch;
+            if (isGeminiRateLimitError(errWithSearch)) {
+              triggerVisionRateLimitCooldown();
+              break;
+            }
           }
 
           try {
+            telemetry.apiCallsConsumed += 1;
             response = await ai.models.generateContent({
               model: modelName,
               contents: [{ role: 'user', parts: tier1Parts }],
@@ -609,6 +818,10 @@ Use Google Search Grounding to simultaneously:
             break;
           } catch (errWithoutSearch: unknown) {
             lastError = errWithoutSearch;
+            if (isGeminiRateLimitError(errWithoutSearch)) {
+              triggerVisionRateLimitCooldown();
+              break;
+            }
           }
         }
 
@@ -640,13 +853,11 @@ Use Google Search Grounding to simultaneously:
         };
       }
 
-      if (geminiSettled.status === 'rejected' && rawVisualMatches.length === 0) {
-        throw geminiSettled.reason;
-      }
-
       let parsed: Record<string, any> = {};
       let groundedLinks: GroundedSourceLink[] = [];
       let tier1SchemaForTier2: Record<string, any> | null = null;
+      let fallbackUsed = false;
+      let fallbackReason: string | undefined;
 
       if (geminiSettled.status === 'fulfilled') {
         const { response, tier1Schema } = geminiSettled.value;
@@ -680,24 +891,39 @@ Use Google Search Grounding to simultaneously:
           filterVisualMatchesForSafeMode(groundedLinks, safeSearchOff)
         );
       } else {
-        // Gemini failed/quota exhausted, but SerpApi succeeded! Build a report anchored on the top raw visual match.
-        const topRaw = rawVisualMatches[0];
-        parsed = {
-          likelyTitle: topRaw?.title || 'No Exact Video Source Found — Visual Matches Returned',
-          likelyCreatorOrSource: topRaw?.domain || 'SerpApi Visual Match Engine',
-          confidenceLevel: 'High',
-          confidenceScore: 88,
-          detectedContentCategory: 'live-action',
-          executiveSummary: `SerpApi visual search matched ${rawVisualMatches.length} visual sources across ${conditionedFrames.length} keyframes (top match: "${topRaw?.title}" on ${topRaw?.domain} with ${topRaw?.hits}/${conditionedFrames.length} frame hits).`,
-          visibleTextAndLogos: [],
-          spokenQuotesOrLyrics: [],
-          visualClues: {
-            peopleOrCharacters: [],
-            locationsOrSettings: [],
-            mediaOrGameElements: [],
-          },
-          searchQueriesSuggested: topRaw?.title ? [topRaw.title] : [],
-        };
+        // Gemini hit a rate limit or is unavailable/offline: auto-fallback to free web search (DuckDuckGo + Reddit) + any SerpApi matches.
+        fallbackUsed = true;
+        const geminiErrMsg =
+          geminiSettled.reason instanceof Error
+            ? geminiSettled.reason.message
+            : String(geminiSettled.reason || 'Gemini unavailable');
+        const fallbackQuery = buildFreeWebFallbackQuery(videoFilename, pivotClue || undefined);
+        let freeWebItems: FreeProviderSearchItem[] = [];
+
+        if (fallbackQuery) {
+          const [ddgRes, redditRes] = await Promise.allSettled([
+            fetchDirectDuckDuckGoWeb(fallbackQuery, safeSearchOff),
+            fetchDirectRedditSearch(fallbackQuery, safeSearchOff),
+          ]);
+          if (ddgRes.status === 'fulfilled' && Array.isArray(ddgRes.value)) {
+            freeWebItems = freeWebItems.concat(ddgRes.value);
+          }
+          if (redditRes.status === 'fulfilled' && Array.isArray(redditRes.value)) {
+            freeWebItems = freeWebItems.concat(redditRes.value);
+          }
+        }
+
+        const fallbackResult = buildFreeWebFallbackReport({
+          geminiErrorMessage: geminiErrMsg,
+          videoFilename,
+          frameCount: conditionedFrames.length,
+          rawVisualMatches,
+          freeWebItems,
+          safeSearchOff,
+        });
+        parsed = fallbackResult.parsed;
+        groundedLinks = fallbackResult.groundedLinks;
+        fallbackReason = fallbackResult.fallbackReason;
       }
 
       const rawScore = Number(parsed.confidenceScore);
@@ -770,6 +996,7 @@ Use Google Search Grounding to simultaneously:
         authenticityAssessment:
           parsed.authenticityAssessment ||
           'Verified source frame geometry with clean letterbox-stripped borders.',
+        ...(fallbackUsed ? { fallbackUsed: true, fallbackReason } : {}),
         trimmedRange: normalizedTrim
           ? ({
               enabled: true,
@@ -801,7 +1028,7 @@ Use Google Search Grounding to simultaneously:
           .map((m) => ({
             ...m,
             discoveryTier: 'tier1_fast' as const,
-            publishedDate: parsed.firstSeenOrReleaseDate || '2024-07-28',
+            publishedDate: parsed.firstSeenOrReleaseDate || undefined,
           })),
         safeSearchOff
       );
@@ -919,15 +1146,18 @@ Use Google Search Grounding to simultaneously:
       // Early-Exit Gate Check:
       // Note that SerpApi Visual Search ALREADY executed in Tier 1 in parallel with Gemini!
       const meetsAutoEarlyExit =
-        mode === 'auto' &&
-        !forceTier2 &&
-        (confidenceScore >= 80 ||
-          verificationResult.verifiedCount >= 1 ||
-          rawVisualMatches.length >= 1);
+        fallbackUsed ||
+        (mode === 'auto' &&
+          !forceTier2 &&
+          (confidenceScore >= 80 ||
+            verificationResult.verifiedCount >= 1 ||
+            rawVisualMatches.length >= 1));
 
-      if (mode === 'fast' || meetsAutoEarlyExit) {
-        const earlyReason =
-          mode === 'fast'
+      if (fallbackUsed || mode === 'fast' || meetsAutoEarlyExit) {
+        const earlyReason = fallbackUsed
+          ? fallbackReason ||
+            'Gemini is temporarily paused; returned results from local & free web search fallback.'
+          : mode === 'fast'
             ? `Fast Mode completed in Tier 1${serpapiStatus.called ? ` (Gemini + SerpApi ${serpapiStatus.lensMatchesCount} Lens / ${serpapiStatus.yandexMatchesCount} Yandex matches)` : ''}.`
             : `Auto Early-Exit Gate satisfied (${confidenceScore}% confidence, ${rawVisualMatches.length} raw SerpApi matches & ${verificationResult.verifiedCount} verified thumbnails).`;
 
@@ -1063,6 +1293,10 @@ ${buildAntiWikipediaVideoFocusPromptRules()}
 Run targeted exact-match quoted searches on extracted @handles, verbatim 5-10 word dialogue quotes, OCR chyrons, and mirrored frame compositions. Focus strictly on identifying the exact video, scene, episode, clip title, channel, or original upload URL. If no exact video source was found, state clearly "No Exact Video Source Found — Unidentified Clip" rather than falling back to a Wikipedia biography.`,
         });
 
+        if (getVisionRateLimitRemainingMs() > 0) {
+          return { deepResp: null, analyzedAudio };
+        }
+
         try {
           telemetry.apiCallsConsumed += 1;
           const deepResp = await ai.models.generateContent({
@@ -1075,7 +1309,10 @@ Run targeted exact-match quoted searches on extracted @handles, verbatim 5-10 wo
             },
           });
           return { deepResp, analyzedAudio };
-        } catch {
+        } catch (deepErr: unknown) {
+          if (isGeminiRateLimitError(deepErr)) {
+            triggerVisionRateLimitCooldown();
+          }
           return { deepResp: null, analyzedAudio };
         }
       })();

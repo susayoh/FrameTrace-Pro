@@ -13,10 +13,8 @@ import {
   Filter,
   ArrowUpDown,
   PencilLine,
-  Sparkles,
   Wand2,
   AlertTriangle,
-  ArrowLeftRight,
   Maximize2,
   SlidersHorizontal,
   X,
@@ -24,8 +22,6 @@ import {
   Square,
   ZoomIn,
   Crosshair,
-  LayoutGrid,
-  Activity,
   ShieldCheck,
 } from 'lucide-react';
 import {
@@ -44,7 +40,6 @@ import {
   buildSourceComparisonPairForFrame,
   computeAiAnomalyBadgePulseAnimation,
   computeAspectRatioCropRect,
-  computeDiffSliderClipGeometry,
   computeFilmstripSelectionAnimation,
   computeFrameSimilarityScore,
   computeMultiFrameContactSheetAnalysis,
@@ -62,6 +57,11 @@ import { cropFrameDataUrl } from '../utils/videoExtractor';
 import { createZipArchive, dataUrlToUint8Array } from '../utils/zipBuilder';
 import { CompareModal } from './CompareModal';
 import { FrameAnnotationModal } from './FrameAnnotationModal';
+import { detectFrameFormat } from '../utils/filmstripHelpers';
+import { FilmstripAutoLabelPanel } from './filmstrip/FilmstripAutoLabelPanel';
+import { FilmstripBulkRenamePanel } from './filmstrip/FilmstripBulkRenamePanel';
+import { FilmstripBatchCropPanel } from './filmstrip/FilmstripBatchCropPanel';
+import { FilmstripCompareWorkbench } from './filmstrip/FilmstripCompareWorkbench';
 
 interface FilmstripProps {
   frames: ExtractedFrame[];
@@ -99,16 +99,6 @@ interface FilmstripProps {
   anomalyConfidenceThreshold?: number;
   filterMode?: FilmstripFilterMode;
   onChangeFilterMode?: (nextMode: FilmstripFilterMode) => void;
-}
-
-function detectFrameFormat(dataUrl: string): string {
-  const match = dataUrl.match(/^data:image\/([a-zA-Z0-9+.-]+);base64,/);
-  if (!match) return 'JPEG (image/jpeg)';
-  const subtype = match[1].toLowerCase();
-  if (subtype === 'jpeg' || subtype === 'jpg') return 'JPEG (image/jpeg)';
-  if (subtype === 'png') return 'PNG (image/png)';
-  if (subtype === 'webp') return 'WebP (image/webp)';
-  return `${subtype.toUpperCase()} (image/${subtype})`;
 }
 
 export const Filmstrip: React.FC<FilmstripProps> = ({
@@ -977,1006 +967,77 @@ export const Filmstrip: React.FC<FilmstripProps> = ({
 
       {/* Auto-Label Suggestions Panel */}
       {isAutoLabelOpen && frames.length > 0 && (
-        <div
-          data-testid="auto-label-suggestions-panel"
-          className="px-3.5 sm:px-5 py-3 sm:py-4 bg-[#1A1917] border-b border-[#D97757]/50 space-y-3.5"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <Wand2 className="w-4 h-4 text-[#D97757] shrink-0" />
-              <div>
-                <h3 className="text-xs font-semibold text-[#ECEAE4]">
-                  Auto-Label Suggestions — Detected Text, Logos &amp; Scene Clues
-                </h3>
-                <p className="text-[11px] text-[#A6A29A]">
-                  Based on {geminiReport?.visibleTextAndLogos?.length || 0} detected on-screen text/logo clues and scene descriptions. Click any chip below to assign a label to a frame.
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2">
-              {autoLabelFeedbackText && (
-                <span
-                  data-testid="auto-label-feedback"
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-mono"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>{autoLabelFeedbackText}</span>
-                </span>
-              )}
-              <button
-                type="button"
-                data-testid="reapply-auto-labels-btn"
-                onClick={handleAutoLabelFrames}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#D97757] hover:bg-[#E28769] text-[#141311] text-xs font-semibold transition-colors"
-              >
-                <Sparkles className="w-3 h-3" />
-                <span>Apply All Suggestions</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsAutoLabelOpen(false)}
-                aria-label="Close Auto-Label Suggestions panel"
-                className="p-1 text-[#A6A29A] hover:text-[#ECEAE4] rounded"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-
-          {/* Detected visibleTextAndLogos Summary Strip */}
-          {geminiReport?.visibleTextAndLogos && geminiReport.visibleTextAndLogos.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
-              <span className="text-[#A6A29A]">Detected visibleTextAndLogos:</span>
-              {geminiReport.visibleTextAndLogos.map((txt, i) => (
-                <span
-                  key={i}
-                  className="px-2 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-[#D97757]"
-                >
-                  {txt}
-                </span>
-              ))}
-            </div>
-          )}
-
-          {/* Per-Frame Auto-Label Suggestion Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 pt-2 border-t border-[#2A2824]">
-            {autoLabelSuggestions.map((sug, idx) => {
-              const currentFrame = frames.find((f) => f.id === sug.frameId);
-              return (
-                <div
-                  key={sug.frameId}
-                  data-testid={`auto-label-card-${idx}`}
-                  className="p-2.5 rounded bg-[#141311] border border-[#312F2B] space-y-2"
-                >
-                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
-                    <span className="text-[#D97757] font-semibold">
-                      Frame #{String(idx + 1).padStart(2, '0')} · TC {sug.formattedTime}
-                    </span>
-                    <span className="text-[#A6A29A] truncate max-w-[140px]">
-                      {sug.matchedTextOrLogo}
-                    </span>
-                  </div>
-                  <p className="text-xs font-medium text-[#ECEAE4] truncate">
-                    {currentFrame?.label || sug.suggestedLabel}
-                  </p>
-                  <div className="flex flex-wrap gap-1">
-                    {sug.candidateLabels.slice(0, 3).map((cand, cIdx) => {
-                      const isActive = (currentFrame?.label || '') === cand;
-                      return (
-                        <button
-                          key={cIdx}
-                          type="button"
-                          data-testid={`auto-label-chip-${idx}-${cIdx}`}
-                          onClick={() => onUpdateFrameLabel?.(sug.frameId, cand)}
-                          className={`px-2 py-0.5 rounded text-[10px] font-mono truncate max-w-full transition-colors ${
-                            isActive
-                              ? 'bg-[#D97757] text-[#141311] font-semibold'
-                              : 'bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
-                          }`}
-                        >
-                          {cand}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
+        <FilmstripAutoLabelPanel
+          frames={frames}
+          geminiReport={geminiReport}
+          autoLabelSuggestions={autoLabelSuggestions}
+          autoLabelFeedbackText={autoLabelFeedbackText}
+          onApplyAll={handleAutoLabelFrames}
+          onClose={() => setIsAutoLabelOpen(false)}
+          onUpdateFrameLabel={onUpdateFrameLabel}
+        />
       )}
 
       {/* Bulk & Pattern Rename Drawer Panel */}
       {isBulkRenameOpen && frames.length > 0 && (
-        <div
-          data-testid="bulk-rename-panel"
-          className="px-3.5 sm:px-5 py-3 sm:py-4 bg-[#1A1917] border-b border-[#D97757]/50 space-y-4"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <PencilLine className="w-4 h-4 text-[#D97757] shrink-0" />
-              <div>
-                <h3 className="text-xs font-semibold text-[#ECEAE4]">
-                  Bulk Label Editor &amp; Pattern Rename
-                </h3>
-                <p className="text-[11px] text-[#A6A29A]">
-                  Rename multiple selections at once using an auto-incrementing pattern (e.g.,{' '}
-                  <code className="text-[#ECEAE4] font-mono">Doomsday_Frame_001</code>) or edit
-                  individual labels below.
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2">
-              {renameFeedbackText && (
-                <span
-                  data-testid="bulk-rename-feedback"
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-mono"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>{renameFeedbackText}</span>
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={() => setIsBulkRenameOpen(false)}
-                aria-label="Close Bulk Rename panel"
-                className="p-1 text-[#A6A29A] hover:text-[#ECEAE4] rounded"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-
-          {/* Pattern Rename Controls Row */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
-            <div className="lg:col-span-5 space-y-1">
-              <label
-                htmlFor="bulk-rename-pattern-input"
-                className="block text-[11px] font-mono text-[#A6A29A]"
-              >
-                NAMING PATTERN (AUTO-INCREMENTS TRAILING NUMBER OR {'{###}'})
-              </label>
-              <input
-                id="bulk-rename-pattern-input"
-                type="text"
-                data-testid="bulk-rename-pattern-input"
-                value={renamePattern}
-                onChange={(e) => setRenamePattern(e.target.value)}
-                placeholder="e.g., Doomsday_Frame_001"
-                className="w-full px-3 py-1.5 text-xs font-mono bg-[#141311] border border-[#312F2B] focus:border-[#D97757] rounded-md text-[#ECEAE4] focus:outline-none"
-              />
-            </div>
-
-            <div className="lg:col-span-4 space-y-1">
-              <span className="block text-[11px] font-mono text-[#A6A29A]">TARGET SCOPE</span>
-              <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#141311] border border-[#312F2B] rounded-md">
-                <button
-                  type="button"
-                  data-testid="bulk-rename-scope-selected"
-                  onClick={() => setRenameScope('selected')}
-                  className={`py-1 px-2.5 rounded-xs text-xs font-medium transition-colors ${
-                    renameScope === 'selected'
-                      ? 'bg-[#2C2A26] text-[#ECEAE4] font-semibold'
-                      : 'text-[#A6A29A] hover:text-[#ECEAE4]'
-                  }`}
-                >
-                  Selected ({selectedCount > 0 ? selectedCount : frames.length})
-                </button>
-                <button
-                  type="button"
-                  data-testid="bulk-rename-scope-all"
-                  onClick={() => setRenameScope('all')}
-                  className={`py-1 px-2.5 rounded-xs text-xs font-medium transition-colors ${
-                    renameScope === 'all'
-                      ? 'bg-[#2C2A26] text-[#ECEAE4] font-semibold'
-                      : 'text-[#A6A29A] hover:text-[#ECEAE4]'
-                  }`}
-                >
-                  All Frames ({frames.length})
-                </button>
-              </div>
-            </div>
-
-            <div className="lg:col-span-3 flex items-center gap-2">
-              <button
-                type="button"
-                data-testid="apply-bulk-rename-btn"
-                onClick={handleApplyPatternRename}
-                className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#141311] bg-[#D97757] hover:bg-[#E28769] rounded-md transition-colors whitespace-nowrap"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>Apply Pattern ({patternTargetIds.length})</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Quick Pattern Presets & Live Sequence Preview */}
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[#A6A29A]">Presets:</span>
-              {['Doomsday_Frame_001', 'Evidence_Shot_01', 'Keyframe_{###}_{tc}'].map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => setRenamePattern(preset)}
-                  className="px-2 py-0.5 rounded bg-[#141311] hover:bg-[#2C2A26] border border-[#312F2B] text-[#ECEAE4] transition-colors"
-                >
-                  {preset}
-                </button>
-              ))}
-            </div>
-            <div className="text-[#A6A29A] truncate">
-              Preview:{' '}
-              <span className="text-[#D97757]">
-                {Object.values(patternPreviewMap).slice(0, 3).join(', ')}
-                {patternTargetIds.length > 3 ? ', …' : ''}
-              </span>
-            </div>
-          </div>
-
-          {/* Direct Bulk Label Editing Grid */}
-          <div className="pt-3 border-t border-[#2A2824] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-            {frames.map((f, idx) => {
-              const isFocused = focusedRenameFrameId === f.id;
-              return (
-                <div
-                  key={f.id}
-                  className={`flex items-center gap-2 p-2 rounded bg-[#141311] border ${
-                    isFocused ? 'border-[#D97757]' : 'border-[#312F2B]'
-                  }`}
-                >
-                  <span className="text-[11px] font-mono text-[#A6A29A] whitespace-nowrap shrink-0">
-                    #{String(idx + 1).padStart(2, '0')} · {f.formattedTime}
-                  </span>
-                  <input
-                    type="text"
-                    data-testid={`bulk-direct-label-input-${idx}`}
-                    value={f.label || ''}
-                    onChange={(e) => onUpdateFrameLabel?.(f.id, e.target.value)}
-                    placeholder={patternPreviewMap[f.id] || `Frame_${String(idx + 1).padStart(3, '0')}`}
-                    className="flex-1 min-w-0 px-2 py-1 text-xs bg-[#1A1917] border border-[#312F2B] focus:border-[#D97757] rounded text-[#ECEAE4] focus:outline-none"
-                  />
-                </div>
-              );
-            })}
-          </div>
-        </div>
+        <FilmstripBulkRenamePanel
+          frames={frames}
+          selectedCount={selectedCount}
+          renamePattern={renamePattern}
+          onChangeRenamePattern={setRenamePattern}
+          renameScope={renameScope}
+          onChangeRenameScope={setRenameScope}
+          renameFeedbackText={renameFeedbackText}
+          patternPreviewMap={patternPreviewMap}
+          patternTargetIds={patternTargetIds}
+          focusedRenameFrameId={focusedRenameFrameId}
+          onApplyPatternRename={handleApplyPatternRename}
+          onUpdateFrameLabel={onUpdateFrameLabel}
+          onClose={() => setIsBulkRenameOpen(false)}
+        />
       )}
 
-      {/* Batch Crop Drawer Panel: Predefined Aspect Ratios (16:9, 4:3, 9:16, 1:1, 21:9, Original) for Selected Frames */}
+      {/* Batch Crop Drawer Panel */}
       {isBatchCropOpen && frames.length > 0 && (
-        <div
-          data-testid="batch-crop-panel"
-          className="px-3.5 sm:px-5 py-3 sm:py-4 bg-[#1A1917] border-b border-[#D97757]/50 space-y-4"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <Crop className="w-4 h-4 text-[#D97757] shrink-0" />
-              <div>
-                <h3 className="text-xs font-semibold text-[#ECEAE4]">
-                  Batch Crop Selected Keyframes — Predefined Aspect Ratio Alignment
-                </h3>
-                <p className="text-[11px] text-[#A6A29A]">
-                  Apply a uniform aspect ratio (e.g., <code className="text-[#ECEAE4] font-mono">16:9</code>,{' '}
-                  <code className="text-[#ECEAE4] font-mono">4:3</code>,{' '}
-                  <code className="text-[#ECEAE4] font-mono">9:16</code>) to all{' '}
-                  <strong className="text-[#ECEAE4]">{batchCropTargets.length}</strong> currently
-                  selected frame{batchCropTargets.length === 1 ? '' : 's'} at once for clean
-                  side-by-side visual comparison.
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2">
-              {batchCropFeedbackText && (
-                <span
-                  data-testid="batch-crop-feedback"
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-mono"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>{batchCropFeedbackText}</span>
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={() => setIsBatchCropOpen(false)}
-                aria-label="Close Batch Crop panel"
-                className="p-1 text-[#A6A29A] hover:text-[#ECEAE4] rounded"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-
-          {/* Aspect Ratio Preset Selector & Action Controls */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
-            <div className="lg:col-span-7 space-y-1.5">
-              <span className="block text-[11px] font-mono text-[#A6A29A]">
-                PREDEFINED ASPECT RATIO PRESETS
-              </span>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {(
-                  [
-                    { ratio: '16:9', label: '16:9 Widescreen' },
-                    { ratio: '4:3', label: '4:3 Standard' },
-                    { ratio: '9:16', label: '9:16 Vertical' },
-                    { ratio: '1:1', label: '1:1 Square' },
-                    { ratio: '21:9', label: '21:9 Cinema' },
-                    { ratio: 'original', label: 'Original (Reset)' },
-                  ] as Array<{ ratio: BatchCropAspectRatio; label: string }>
-                ).map((option) => {
-                  const isActive = batchCropRatio === option.ratio;
-                  const testIdSlug = option.ratio.replace(':', '-');
-                  return (
-                    <button
-                      key={option.ratio}
-                      type="button"
-                      disabled={isBatchCropping}
-                      data-testid={`batch-crop-ratio-${testIdSlug}`}
-                      aria-pressed={isActive}
-                      onClick={() => setBatchCropRatio(option.ratio)}
-                      className={`px-3 py-1.5 rounded-md text-xs font-mono border transition-colors whitespace-nowrap ${
-                        isActive
-                          ? 'bg-[#D97757] border-[#D97757] text-[#141311] font-semibold'
-                          : 'bg-[#141311] hover:bg-[#2C2A26] border-[#312F2B] text-[#ECEAE4]'
-                      }`}
-                    >
-                      {option.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="lg:col-span-5 flex flex-wrap items-center justify-end gap-2">
-              <button
-                type="button"
-                disabled={isBatchCropping || batchCropTargets.length === 0}
-                data-testid="apply-batch-crop-btn"
-                onClick={() => handleApplyBatchCrop(batchCropRatio, false)}
-                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#141311] bg-[#D97757] hover:bg-[#E28769] disabled:opacity-40 rounded-md transition-colors whitespace-nowrap"
-              >
-                <Crop className="w-3.5 h-3.5" />
-                <span>
-                  {isBatchCropping
-                    ? 'Applying Batch Crop...'
-                    : batchCropRatio === 'original'
-                      ? `Restore Original (${batchCropTargets.length} Selected)`
-                      : `Apply ${batchCropRatio} to Selected (${batchCropTargets.length})`}
-                </span>
-              </button>
-
-              {batchCropTargets.length >= 2 && (
-                <button
-                  type="button"
-                  disabled={isBatchCropping}
-                  data-testid="batch-crop-and-compare-btn"
-                  onClick={() => handleApplyBatchCrop(batchCropRatio, true)}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-[#ECEAE4] bg-[#22211E] hover:bg-[#2C2A26] border border-[#D97757]/60 disabled:opacity-40 rounded-md transition-colors whitespace-nowrap"
-                >
-                  <Columns2 className="w-3.5 h-3.5 text-[#D97757]" />
-                  <span>Crop &amp; Compare ({batchCropTargets.length})</span>
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Live Output Dimensions Preview per Selected Frame */}
-          <div className="pt-2.5 border-t border-[#2A2824] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
-            <div className="flex flex-wrap items-center gap-2 text-[#A6A29A]">
-              <span>Dimension Preview:</span>
-              {batchCropTargets.slice(0, 4).map((f) => {
-                const origW = f.originalWidth || f.width || 1146;
-                const origH = f.originalHeight || f.height || 480;
-                const previewSpec = computeAspectRatioCropRect({
-                  sourceWidth: origW,
-                  sourceHeight: origH,
-                  aspectRatio: batchCropRatio,
-                });
-                return (
-                  <span
-                    key={f.id}
-                    className="px-2 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-[#ECEAE4]"
-                  >
-                    TC {f.formattedTime}: {origW}×{origH} →{' '}
-                    <strong className="text-[#D97757]">
-                      {previewSpec.targetWidth}×{previewSpec.targetHeight} px
-                    </strong>
-                  </span>
-                );
-              })}
-              {batchCropTargets.length > 4 && (
-                <span className="text-[#A6A29A]">+{batchCropTargets.length - 4} more</span>
-              )}
-            </div>
-          </div>
-        </div>
+        <FilmstripBatchCropPanel
+          batchCropTargets={batchCropTargets}
+          batchCropRatio={batchCropRatio}
+          onChangeBatchCropRatio={setBatchCropRatio}
+          isBatchCropping={isBatchCropping}
+          batchCropFeedbackText={batchCropFeedbackText}
+          onApplyBatchCrop={handleApplyBatchCrop}
+          onClose={() => setIsBatchCropOpen(false)}
+        />
       )}
 
-      {/* Compare Mode Banner & Multi-Frame Contact Sheet / Draggable 'Diff' Slider Workbench */}
+      {/* Compare Mode Banner & Multi-Frame Contact Sheet / Draggable Diff Slider Workbench */}
       {isCompareMode && (
-        <div
-          role="region"
-          aria-label="Filmstrip Compare Mode — Multi-Frame Contact Sheet & Two-Keyframe Draggable Diff Slider"
-          data-testid="compare-mode-banner"
-          className="px-4 sm:px-5 py-4 bg-[#181715] border-b border-[#D97757]/50 space-y-4"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex items-center gap-2 text-[#ECEAE4]">
-              <SlidersHorizontal className="w-4 h-4 text-[#D97757] shrink-0" />
-              <div>
-                <span className="font-semibold text-[#ECEAE4]">
-                  Compare Mode — Multi-Frame Forensic Contact Sheet &amp; A/B Draggable &apos;Diff&apos; Slider ({comparedFrames.length} Frames Selected)
-                </span>
-                <p className="text-[11px] text-[#A6A29A]">
-                  Select 2, 3, 4, or all keyframes below to build a grid-based Contact Sheet that
-                  highlights shared visual elements across multiple segments simultaneously, or use
-                  the A/B Diff Slider to inspect pairwise splices.
-                </p>
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {/* View Switcher: Multi-Frame Contact Sheet Grid vs A/B Diff Slider */}
-              <div className="inline-flex items-center p-0.5 rounded-md bg-[#141311] border border-[#312F2B]">
-                <button
-                  type="button"
-                  data-testid="compare-mode-contact-sheet-tab"
-                  aria-pressed={compareViewMode === 'contact_sheet'}
-                  onClick={() => setCompareViewMode('contact_sheet')}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-mono transition-colors cursor-pointer ${
-                    compareViewMode === 'contact_sheet'
-                      ? 'bg-[#D97757] text-[#141311] font-semibold'
-                      : 'text-[#A6A29A] hover:text-[#ECEAE4]'
-                  }`}
-                >
-                  <LayoutGrid className="w-3 h-3" />
-                  <span>Contact Sheet Grid ({comparedFrames.length})</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="compare-mode-diff-slider-tab"
-                  aria-pressed={compareViewMode === 'diff_slider'}
-                  onClick={() => setCompareViewMode('diff_slider')}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-mono transition-colors cursor-pointer ${
-                    compareViewMode === 'diff_slider'
-                      ? 'bg-[#D97757] text-[#141311] font-semibold'
-                      : 'text-[#A6A29A] hover:text-[#ECEAE4]'
-                  }`}
-                >
-                  <SlidersHorizontal className="w-3 h-3" />
-                  <span>A/B Diff Slider</span>
-                </button>
-              </div>
-
-              {frames.length >= 2 && (
-                <button
-                  type="button"
-                  data-testid="compare-select-all-frames-btn"
-                  onClick={() => {
-                    setCompareFrameIds(frames.map((f) => f.id));
-                    setCompareViewMode('contact_sheet');
-                  }}
-                  className="px-2.5 py-1 rounded bg-[#141311] hover:bg-[#2C2A26] border border-[#D97757]/60 text-xs font-mono text-[#D97757] hover:text-[#E28769] transition-colors cursor-pointer"
-                >
-                  Compare All {frames.length} Frames
-                </button>
-              )}
-
-              {frames.length >= 2 && (
-                <button
-                  type="button"
-                  data-testid="quick-compare-first-two-btn"
-                  onClick={() => {
-                    setCompareFrameIds([frames[0].id, frames[1].id]);
-                  }}
-                  className="px-2.5 py-1 rounded bg-[#141311] hover:bg-[#2C2A26] border border-[#312F2B] text-xs font-mono text-[#ECEAE4] transition-colors cursor-pointer"
-                >
-                  Load Frame #1 &amp; #2
-                </button>
-              )}
-              {compareFrameA && compareFrameB && (
-                <button
-                  type="button"
-                  data-testid="compare-swap-frames-btn"
-                  onClick={() =>
-                    setCompareFrameIds((prev) => {
-                      const base = prev.length >= 2 ? [...prev] : comparedFrames.map((f) => f.id);
-                      return [base[1], base[0], ...base.slice(2)];
-                    })
-                  }
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#141311] hover:bg-[#2C2A26] border border-[#312F2B] text-xs font-mono text-[#ECEAE4] transition-colors cursor-pointer"
-                >
-                  <ArrowLeftRight className="w-3 h-3 text-[#D97757]" />
-                  <span>Swap A ⇄ B</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={handleToggleCompareMode}
-                className="px-2.5 py-1 rounded bg-[#141311] hover:bg-[#2C2A26] border border-[#312F2B] text-xs font-mono text-[#A6A29A] hover:text-[#ECEAE4] transition-colors cursor-pointer"
-              >
-                Close Compare
-              </button>
-            </div>
-          </div>
-
-          {/* Multi-Frame Grid Contact Sheet View (Highlights shared visual elements across multiple segments simultaneously) */}
-          {compareViewMode === 'contact_sheet' && comparedFrames.length >= 2 && (
-            <div
-              data-testid="filmstrip-contact-sheet-panel"
-              className="rounded-lg bg-[#141311] border border-[#312F2B] p-3.5 sm:p-4 space-y-4"
-            >
-              {/* Contact Sheet Header & Shared Visual Elements Filter Bar */}
-              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#2A2824]">
-                <div className="space-y-0.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-xs font-mono font-bold text-[#D97757]">
-                      <LayoutGrid className="w-3.5 h-3.5" />
-                      <span>MULTI-SHOT FORENSIC CONTACT SHEET ({comparedFrames.length} SEGMENTS)</span>
-                    </span>
-                    <span
-                      data-testid="contact-sheet-consistency-badge"
-                      className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[11px] font-mono font-semibold"
-                    >
-                      Multi-Shot Consistency: {contactSheetAnalysis.multiShotConsistencyScore}%
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-[#A6A29A]">
-                    {contactSheetAnalysis.summaryHeadline}. Click any shared visual element chip below
-                    to highlight matching regions across all compared keyframes.
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    data-testid="contact-sheet-toggle-boxes-btn"
-                    aria-pressed={showSharedElementBoxes}
-                    onClick={() => setShowSharedElementBoxes((prev) => !prev)}
-                    className={`px-2.5 py-1 rounded text-xs font-mono border transition-colors cursor-pointer ${
-                      showSharedElementBoxes
-                        ? 'bg-[#D97757]/15 border-[#D97757]/60 text-[#D97757] font-semibold'
-                        : 'bg-[#1A1917] border-[#312F2B] text-[#A6A29A]'
-                    }`}
-                  >
-                    {showSharedElementBoxes
-                      ? 'Shared Visual Overlays: ON'
-                      : 'Shared Visual Overlays: OFF'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setIsCompareModalOpen(true)}
-                    data-testid="contact-sheet-open-modal-btn"
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#D97757] hover:bg-[#E28769] text-[#141311] text-xs font-semibold transition-colors cursor-pointer"
-                  >
-                    <Maximize2 className="w-3 h-3" />
-                    <span>Open Full Contact Sheet Lab ({comparedFrames.length})</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Shared Visual Elements Interactive Filter Chips */}
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[11px] font-mono text-[#A6A29A]">
-                  Shared Visual Elements:
-                </span>
-                <button
-                  type="button"
-                  data-testid="contact-sheet-shared-element-all"
-                  aria-pressed={activeSharedElementFilterId === null}
-                  onClick={() => setActiveSharedElementFilterId(null)}
-                  className={`px-2.5 py-1 rounded text-[11px] font-mono border transition-colors cursor-pointer ${
-                    activeSharedElementFilterId === null
-                      ? 'bg-[#ECEAE4] border-[#ECEAE4] text-[#141311] font-semibold'
-                      : 'bg-[#1A1917] hover:bg-[#22211E] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
-                  }`}
-                >
-                  All Shared Elements ({contactSheetAnalysis.sharedElements.length})
-                </button>
-                {contactSheetAnalysis.sharedElements.map((el, eIdx) => {
-                  const isFocused = activeSharedElementFilterId === el.id;
-                  return (
-                    <button
-                      key={el.id}
-                      type="button"
-                      data-testid={`contact-sheet-shared-element-chip-${eIdx}`}
-                      aria-pressed={isFocused}
-                      onClick={() =>
-                        setActiveSharedElementFilterId((prev) => (prev === el.id ? null : el.id))
-                      }
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-mono border transition-colors cursor-pointer ${
-                        isFocused
-                          ? 'bg-[#2C2A26] border-[#D97757] text-[#ECEAE4] font-semibold shadow-sm'
-                          : 'bg-[#1A1917] hover:bg-[#22211E] border-[#312F2B] text-[#ECEAE4]'
-                      }`}
-                    >
-                      <span
-                        style={{ backgroundColor: el.highlightBox.color }}
-                        className="w-2 h-2 rounded-full shrink-0"
-                      />
-                      <span className="truncate max-w-[200px]">{el.label}</span>
-                      <span className="px-1.5 py-0.2 rounded bg-[#141311] text-[#D97757] text-[10px]">
-                        {el.occurrenceCount}/{el.totalComparedFrames} shots ({el.coveragePercent}%)
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Contact Sheet Multi-Frame Grid */}
-              <div
-                data-testid="contact-sheet-frames-grid"
-                className={`grid gap-3 ${
-                  comparedFrames.length === 2
-                    ? 'grid-cols-1 sm:grid-cols-2'
-                    : comparedFrames.length === 3
-                      ? 'grid-cols-1 sm:grid-cols-3'
-                      : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4'
-                }`}
-              >
-                {comparedFrames.map((cFrame, cIdx) => {
-                  const cellMeta = contactSheetAnalysis.cellsByFrameId[cFrame.id];
-                  const refSim = referenceSimilarityById[cFrame.id];
-                  const matchingElements = contactSheetAnalysis.sharedElements.filter(
-                    (el) =>
-                      el.matchedFrameIds.includes(cFrame.id) &&
-                      (activeSharedElementFilterId === null ||
-                        el.id === activeSharedElementFilterId)
-                  );
-                  const isHighlightedForElement =
-                    activeSharedElementFilterId === null ||
-                    matchingElements.some((el) => el.id === activeSharedElementFilterId);
-
-                  return (
-                    <div
-                      key={cFrame.id}
-                      data-testid={`contact-sheet-cell-${cIdx}`}
-                      className={`rounded-md border overflow-hidden flex flex-col justify-between transition-all ${
-                        isHighlightedForElement
-                          ? 'bg-[#1A1917] border-[#D97757]/70'
-                          : 'bg-[#141311] border-[#2A2824] opacity-55'
-                      }`}
-                    >
-                      {/* Contact Sheet Cell Header */}
-                      <div className="px-2.5 py-1.5 bg-[#141311] border-b border-[#2A2824] flex items-center justify-between gap-2 text-[11px] font-mono">
-                        <span className="text-[#D97757] font-bold">
-                          {cellMeta?.slotLabel || `Shot ${String.fromCharCode(65 + cIdx)}`} · TC{' '}
-                          {cFrame.formattedTime}
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          <span className="px-1.5 py-0.2 rounded bg-sky-950/90 border border-sky-500/50 text-sky-300 text-[10px]">
-                            AI Sim {refSim?.aiSimilarityScore ?? cellMeta?.aiSimilarityToFirst ?? 100}%
-                          </span>
-                          {comparedFrames.length > 2 && (
-                            <button
-                              type="button"
-                              onClick={() => handleToggleCompareFrame(cFrame.id)}
-                              title="Remove shot from contact sheet"
-                              className="text-[#A6A29A] hover:text-rose-400 cursor-pointer"
-                            >
-                              <X className="w-3 h-3" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Contact Sheet Thumbnail with Shared Visual Element Highlight Overlays */}
-                      <div className="relative aspect-video bg-black overflow-hidden">
-                        <img
-                          src={cFrame.dataUrl}
-                          alt={`Contact sheet ${cellMeta?.slotLabel || cIdx + 1} at ${cFrame.formattedTime}`}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
-                        />
-                        {showSharedElementBoxes &&
-                          matchingElements.map((el) => (
-                            <div
-                              key={el.id}
-                              data-testid={`contact-sheet-highlight-box-${cIdx}-${el.id}`}
-                              style={{
-                                left: `${el.highlightBox.x * 100}%`,
-                                top: `${el.highlightBox.y * 100}%`,
-                                width: `${el.highlightBox.width * 100}%`,
-                                height: `${el.highlightBox.height * 100}%`,
-                                borderColor: el.highlightBox.color,
-                                backgroundColor: `${el.highlightBox.color}1A`,
-                              }}
-                              className="absolute border border-dashed pointer-events-none flex items-start justify-start p-0.5"
-                            >
-                              <span
-                                style={{ backgroundColor: el.highlightBox.color }}
-                                className="px-1 py-0.2 rounded-xs text-[8px] font-mono font-bold text-[#141311] truncate max-w-full"
-                              >
-                                {el.category}
-                              </span>
-                            </div>
-                          ))}
-                      </div>
-
-                      {/* Shared Visual Elements Matched in this Segment */}
-                      <div className="p-2.5 space-y-1.5 text-[10px] font-mono">
-                        <div className="flex items-center justify-between text-[#ECEAE4]">
-                          <span className="truncate font-sans font-semibold text-xs">
-                            {cellMeta?.label}
-                          </span>
-                          <span className="text-emerald-400 shrink-0">
-                            {cellMeta?.consistencyScore ?? 94}% Coherent
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap gap-1">
-                          {matchingElements.map((el) => (
-                            <span
-                              key={el.id}
-                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-[#A6A29A] truncate max-w-full"
-                            >
-                              <span
-                                style={{ backgroundColor: el.highlightBox.color }}
-                                className="w-1.5 h-1.5 rounded-full shrink-0"
-                              />
-                              <span className="truncate">{el.category}</span>
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {compareFrameA && compareFrameB && (() => {
-            const clipGeo = computeDiffSliderClipGeometry(diffSliderPercent);
-            const idxA = frames.findIndex((f) => f.id === compareFrameA.id);
-            const idxB = frames.findIndex((f) => f.id === compareFrameB.id);
-            const timeDeltaSec = Math.abs(compareFrameB.timestamp - compareFrameA.timestamp).toFixed(1);
-            const sharpnessDelta = Math.abs(
-              compareFrameB.sharpnessScore - compareFrameA.sharpnessScore
-            ).toFixed(1);
-
-            return (
-              <div
-                data-testid="filmstrip-compare-slider-panel"
-                className="rounded-lg bg-[#141311] border border-[#312F2B] p-3.5 sm:p-4 space-y-3.5"
-              >
-                {/* Frame A & Frame B Selectors + Blend Mode Switcher */}
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
-                  <div className="md:col-span-4 flex items-center gap-2">
-                    <span className="px-2 py-0.5 rounded bg-[#D97757] text-[#141311] text-[11px] font-mono font-bold shrink-0">
-                      FRAME A (LEFT)
-                    </span>
-                    <select
-                      data-testid="compare-frame-a-select"
-                      aria-label="Select Frame A for Compare Mode diff slider"
-                      value={compareFrameA.id}
-                      onChange={(e) => {
-                        const nextId = e.target.value;
-                        setCompareFrameIds((prev) => [nextId, compareFrameB.id, ...prev.slice(2)]);
-                      }}
-                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded bg-[#1A1917] border border-[#312F2B] focus:border-[#D97757] text-xs font-mono text-[#ECEAE4] focus:outline-none cursor-pointer"
-                    >
-                      {frames.map((f, i) => (
-                        <option key={f.id} value={f.id}>
-                          #{String(i + 1).padStart(2, '0')} · TC {f.formattedTime}
-                          {f.label ? ` · ${f.label}` : ''}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="md:col-span-4 flex items-center justify-center gap-1.5">
-                    <button
-                      type="button"
-                      data-testid="compare-blend-split-btn"
-                      aria-pressed={diffOverlayBlendMode === 'split'}
-                      onClick={() => setDiffOverlayBlendMode('split')}
-                      className={`px-2.5 py-1 rounded text-xs font-mono border transition-colors cursor-pointer ${
-                        diffOverlayBlendMode === 'split'
-                          ? 'bg-[#D97757] border-[#D97757] text-[#141311] font-semibold'
-                          : 'bg-[#1A1917] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
-                      }`}
-                    >
-                      A/B Split Wipe
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="compare-blend-difference-btn"
-                      aria-pressed={diffOverlayBlendMode === 'difference'}
-                      onClick={() => setDiffOverlayBlendMode('difference')}
-                      className={`px-2.5 py-1 rounded text-xs font-mono border transition-colors cursor-pointer ${
-                        diffOverlayBlendMode === 'difference'
-                          ? 'bg-[#D97757] border-[#D97757] text-[#141311] font-semibold'
-                          : 'bg-[#1A1917] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
-                      }`}
-                    >
-                      Delta |A − B| Highlight
-                    </button>
-                  </div>
-
-                  <div className="md:col-span-4 flex items-center gap-2">
-                    <span className="px-2 py-0.5 rounded bg-sky-500 text-[#141311] text-[11px] font-mono font-bold shrink-0">
-                      FRAME B (RIGHT)
-                    </span>
-                    <select
-                      data-testid="compare-frame-b-select"
-                      aria-label="Select Frame B for Compare Mode diff slider"
-                      value={compareFrameB.id}
-                      onChange={(e) => {
-                        const nextId = e.target.value;
-                        setCompareFrameIds((prev) => [compareFrameA.id, nextId, ...prev.slice(2)]);
-                      }}
-                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded bg-[#1A1917] border border-[#312F2B] focus:border-[#D97757] text-xs font-mono text-[#ECEAE4] focus:outline-none cursor-pointer"
-                    >
-                      {frames.map((f, i) => (
-                        <option key={f.id} value={f.id}>
-                          #{String(i + 1).padStart(2, '0')} · TC {f.formattedTime}
-                          {f.label ? ` · ${f.label}` : ''}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                {/* Interactive Overlay Viewport with Draggable Vertical Diff Slider */}
-                <div
-                  ref={diffStageRef}
-                  data-testid="filmstrip-compare-stage"
-                  onMouseDown={(e) => {
-                    setIsDraggingDiffSlider(true);
-                    updateDiffSliderFromClientX(e.clientX);
-                  }}
-                  onMouseMove={(e) => {
-                    if (!isDraggingDiffSlider && e.buttons !== 1) return;
-                    updateDiffSliderFromClientX(e.clientX);
-                  }}
-                  onMouseUp={() => setIsDraggingDiffSlider(false)}
-                  onMouseLeave={() => setIsDraggingDiffSlider(false)}
-                  onTouchStart={(e) => {
-                    const touch = e.touches[0];
-                    if (touch) {
-                      setIsDraggingDiffSlider(true);
-                      updateDiffSliderFromClientX(touch.clientX);
-                    }
-                  }}
-                  onTouchMove={(e) => {
-                    const touch = e.touches[0];
-                    if (touch) {
-                      updateDiffSliderFromClientX(touch.clientX);
-                    }
-                  }}
-                  onTouchEnd={() => setIsDraggingDiffSlider(false)}
-                  className="relative w-full max-w-3xl mx-auto aspect-video rounded-md overflow-hidden bg-black border border-[#312F2B] select-none cursor-ew-resize"
-                >
-                  {/* Base Layer: Frame B (Right side / Full Underlay) */}
-                  <img
-                    src={compareFrameB.dataUrl}
-                    alt={`Frame B (#${idxB + 1} at ${compareFrameB.formattedTime})`}
-                    data-testid="compare-overlay-frame-b-img"
-                    referrerPolicy="no-referrer"
-                    draggable={false}
-                    className="absolute inset-0 w-full h-full object-contain pointer-events-none"
-                  />
-
-                  {/* Clipped Layer: Frame A (Left side up to diffSliderPercent, or Difference blend) */}
-                  <div
-                    data-testid="compare-overlay-frame-a-clip"
-                    style={{
-                      clipPath: `inset(0 ${clipGeo.clipPathInsetRightPercent}% 0 0)`,
-                    }}
-                    className={`absolute inset-0 w-full h-full pointer-events-none ${
-                      diffOverlayBlendMode === 'difference' ? 'mix-blend-difference' : ''
-                    }`}
-                  >
-                    <img
-                      src={compareFrameA.dataUrl}
-                      alt={`Frame A (#${idxA + 1} at ${compareFrameA.formattedTime})`}
-                      data-testid="compare-overlay-frame-a-img"
-                      referrerPolicy="no-referrer"
-                      draggable={false}
-                      className="w-full h-full object-contain bg-black"
-                    />
-                  </div>
-
-                  {/* Corner Badges for Frame A and Frame B */}
-                  <div className="absolute top-2.5 left-2.5 z-20 pointer-events-none flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#141311]/90 border border-[#D97757] text-[11px] font-mono text-[#ECEAE4] shadow">
-                    <span className="text-[#D97757] font-bold">A</span>
-                    <span>
-                      #{String(idxA + 1).padStart(2, '0')} · TC {compareFrameA.formattedTime}
-                    </span>
-                    <span className="text-[#A6A29A]">
-                      ({compareFrameA.width}×{compareFrameA.height})
-                    </span>
-                  </div>
-
-                  <div className="absolute top-2.5 right-2.5 z-20 pointer-events-none flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#141311]/90 border border-sky-400 text-[11px] font-mono text-[#ECEAE4] shadow">
-                    <span className="text-sky-400 font-bold">B</span>
-                    <span>
-                      #{String(idxB + 1).padStart(2, '0')} · TC {compareFrameB.formattedTime}
-                    </span>
-                    <span className="text-[#A6A29A]">
-                      ({compareFrameB.width}×{compareFrameB.height})
-                    </span>
-                  </div>
-
-                  {/* Draggable Vertical Diff Divider Line & Handle */}
-                  <div
-                    data-testid="filmstrip-diff-divider-handle"
-                    style={{ left: `${clipGeo.dividerLeftPercent}%` }}
-                    className="absolute inset-y-0 z-25 -translate-x-1/2 flex flex-col items-center justify-center pointer-events-none"
-                  >
-                    <div className="w-0.5 h-full bg-[#D97757] shadow-[0_0_10px_rgba(217,119,87,0.9)]" />
-                    <div className="absolute top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-[#141311] border-2 border-[#D97757] shadow-xl flex items-center justify-center text-[#ECEAE4]">
-                      <ArrowLeftRight className="w-3.5 h-3.5 text-[#D97757]" />
-                    </div>
-                    <div className="absolute bottom-2.5 px-2 py-0.5 rounded bg-[#141311]/95 border border-[#D97757]/70 text-[10px] font-mono font-semibold text-[#D97757] whitespace-nowrap shadow">
-                      {Math.round(clipGeo.sliderPercent)}% / {Math.round(100 - clipGeo.sliderPercent)}%
-                    </div>
-                  </div>
-                </div>
-
-                {/* Range Slider Control & Forensic Delta Telemetry Bar */}
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                  <div className="flex items-center gap-2.5 flex-1 min-w-[220px]">
-                    <label
-                      htmlFor="filmstrip-diff-slider-input"
-                      className="text-[11px] font-mono text-[#A6A29A] whitespace-nowrap"
-                    >
-                      DIFF WIPE ({Math.round(clipGeo.sliderPercent)}%):
-                    </label>
-                    <input
-                      id="filmstrip-diff-slider-input"
-                      data-testid="filmstrip-diff-slider-input"
-                      type="range"
-                      min={0}
-                      max={100}
-                      step={1}
-                      value={diffSliderPercent}
-                      onChange={(e) => setDiffSliderPercent(Number(e.target.value))}
-                      aria-label="Draggable keyframe comparison diff slider percentage"
-                      className="flex-1 accent-[#D97757] cursor-pointer"
-                    />
-                    <div className="flex items-center gap-1">
-                      {[25, 50, 75].map((pct) => (
-                        <button
-                          key={pct}
-                          type="button"
-                          onClick={() => setDiffSliderPercent(pct)}
-                          className={`px-2 py-0.5 rounded text-[10px] font-mono border transition-colors cursor-pointer ${
-                            Math.round(diffSliderPercent) === pct
-                              ? 'bg-[#D97757] border-[#D97757] text-[#141311] font-semibold'
-                              : 'bg-[#1A1917] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
-                          }`}
-                        >
-                          {pct}%
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-[#A6A29A]">
-                    <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
-                      ΔTime: <strong className="text-[#ECEAE4]">{timeDeltaSec}s</strong>
-                    </span>
-                    <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
-                      ΔSharpness: <strong className="text-[#ECEAE4]">{sharpnessDelta}</strong>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setIsCompareModalOpen(true)}
-                      data-testid="launch-fullscreen-compare-modal-btn"
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#22211E] hover:bg-[#2C2A26] border border-[#D97757]/60 text-[#ECEAE4] font-sans font-medium transition-colors cursor-pointer"
-                    >
-                      <Maximize2 className="w-3 h-3 text-[#D97757]" />
-                      <span>Full Pixel-Diff Lab</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-            );
-          })()}
-        </div>
+        <FilmstripCompareWorkbench
+          frames={frames}
+          comparedFrames={comparedFrames}
+          compareFrameA={compareFrameA}
+          compareFrameB={compareFrameB}
+          compareViewMode={compareViewMode}
+          onChangeCompareViewMode={setCompareViewMode}
+          setCompareFrameIds={setCompareFrameIds}
+          onToggleCompareFrame={handleToggleCompareFrame}
+          onCloseCompare={handleToggleCompareMode}
+          onOpenCompareModal={() => setIsCompareModalOpen(true)}
+          contactSheetAnalysis={contactSheetAnalysis}
+          referenceSimilarityById={referenceSimilarityById}
+          showSharedElementBoxes={showSharedElementBoxes}
+          onToggleSharedElementBoxes={() => setShowSharedElementBoxes((prev) => !prev)}
+          activeSharedElementFilterId={activeSharedElementFilterId}
+          onChangeActiveSharedElementFilterId={setActiveSharedElementFilterId}
+          diffSliderPercent={diffSliderPercent}
+          onChangeDiffSliderPercent={setDiffSliderPercent}
+          diffOverlayBlendMode={diffOverlayBlendMode}
+          onChangeDiffOverlayBlendMode={setDiffOverlayBlendMode}
+          isDraggingDiffSlider={isDraggingDiffSlider}
+          onChangeIsDraggingDiffSlider={setIsDraggingDiffSlider}
+          diffStageRef={diffStageRef}
+          onUpdateDiffSliderFromClientX={updateDiffSliderFromClientX}
+        />
       )}
 
       {/* Horizontal Filmstrip Grid or Empty / Filtered State */}

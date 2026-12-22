@@ -29,12 +29,42 @@
       "electron/**/*",
       "data/seed-cache.json",
       "package.json",
-      "!node_modules/**/*"
+      "!node_modules/**/*",
+      {
+        "from": "node_modules",
+        "to": "node_modules",
+        "filter": [
+          "argparse/**/*",
+          "builder-util-runtime/**/*",
+          "debug/**/*",
+          "electron-updater/**/*",
+          "fs-extra/**/*",
+          "graceful-fs/**/*",
+          "js-yaml/**/*",
+          "jsonfile/**/*",
+          "lazy-val/**/*",
+          "lodash.escaperegexp/**/*",
+          "lodash.isequal/**/*",
+          "ms/**/*",
+          "sax/**/*",
+          "semver/**/*",
+          "tiny-typed-emitter/**/*",
+          "universalify/**/*"
+        ]
+      }
     ],
     "asarUnpack": [
       "dist-server/**/*",
       "dist/**/*",
       "data/seed-cache.json"
+    ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "susayoh",
+        "repo": "FrameTrace-Pro",
+        "releaseType": "release"
+      }
     ],
     "win": {
       "icon": "electron/icon.ico",
@@ -46,7 +76,8 @@
       "installerIcon": "electron/icon.ico",
       "uninstallerIcon": "electron/icon.ico",
       "oneClick": true,
-      "perMachine": false
+      "perMachine": false,
+      "differentialPackage": true
     },
     "npmRebuild": false,
     "compression": "normal"
@@ -58,6 +89,7 @@
     "@vitejs/plugin-react": "^6.1.1",
     "d3": "^7.9.2",
     "dotenv": "^17.2.3",
+    "electron-updater": "^6.8.11",
     "express": "^4.21.2",
     "jspdf": "^4.2.1",
     "lucide-react": "^0.546.0",

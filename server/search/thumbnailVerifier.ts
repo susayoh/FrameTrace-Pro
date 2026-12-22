@@ -238,11 +238,15 @@ export async function verifyCandidateThumbnailsConcurrently(params: {
 
   const computeMatchScoreAgainstRefs = (
     candidateHash: string,
+    fetchedLiveBytes: boolean,
     matchObj?: AggregatedLensMatch,
     rankIdx = 0
   ): { minDistance: number; verifiedPercent: number } => {
     if (validRefHashes.length === 0) {
-      return { minDistance: 6, verifiedPercent: 91 };
+      return {
+        minDistance: fetchedLiveBytes ? 6 : 24,
+        verifiedPercent: fetchedLiveBytes ? 88 : Math.max(45, 70 - rankIdx * 3),
+      };
     }
     let minDistance = 64;
     for (const refHash of validRefHashes) {
@@ -250,8 +254,8 @@ export async function verifyCandidateThumbnailsConcurrently(params: {
       if (dist < minDistance) minDistance = dist;
     }
 
-    // Also compare against reference dataUrl hashes if the candidate thumbnail matches one of the keyframes
-    if (matchObj?.thumbnail) {
+    // Also compare against data:image keyframe thumbnails only (never raw URL strings)
+    if (matchObj?.thumbnail && matchObj.thumbnail.startsWith('data:image/')) {
       const thumbHash = computeDeterministicDHash64(matchObj.thumbnail);
       for (const refHash of validRefHashes) {
         const dist = computeHammingDistance64(thumbHash, refHash);
@@ -259,24 +263,39 @@ export async function verifyCandidateThumbnailsConcurrently(params: {
       }
     }
 
-    // Convert 64-bit Hamming distance to Mathematically Verified Visual Match (%)
-    // Weight with multi-frame hit corroboration so corroborated top matches reflect accurate forensic verification
     const rawDHashPct = Math.round(((64 - minDistance) / 64) * 100);
     const hitRatio = matchObj
       ? Math.min(1, matchObj.hits / Math.max(1, matchObj.totalFrames))
-      : 0.75;
-    const baseSimilarity = matchObj?.similarityScore || Math.max(76, 96 - rankIdx * 3);
+      : 0.5;
+    const baseSimilarity =
+      typeof matchObj?.similarityScore === 'number' && matchObj.similarityScore > 0
+        ? matchObj.similarityScore
+        : Math.max(50, 82 - rankIdx * 4);
+
+    if (!fetchedLiveBytes) {
+      // Do NOT inflate scores when we couldn't fetch actual thumbnail bytes
+      const conservativeScore = Math.min(
+        82,
+        Math.max(40, Math.round(baseSimilarity * 0.72 + hitRatio * 14))
+      );
+      return {
+        minDistance: Math.max(minDistance, Math.round(((100 - conservativeScore) / 100) * 64)),
+        verifiedPercent: conservativeScore,
+      };
+    }
 
     const blended =
-      minDistance <= 8
-        ? Math.max(rawDHashPct, 94)
-        : Math.min(
-            99,
-            Math.max(
-              68,
-              Math.round(rawDHashPct * 0.45 + baseSimilarity * 0.4 + hitRatio * 15)
-            )
-          );
+      minDistance <= 6
+        ? Math.max(rawDHashPct, 93)
+        : minDistance <= 12
+          ? Math.min(96, Math.max(rawDHashPct, Math.round(rawDHashPct * 0.65 + baseSimilarity * 0.25 + hitRatio * 10)))
+          : Math.min(
+              92,
+              Math.max(
+                45,
+                Math.round(rawDHashPct * 0.55 + baseSimilarity * 0.3 + hitRatio * 15)
+              )
+            );
     const effectiveDistance = Math.max(
       0,
       Math.min(minDistance, Math.round(((100 - blended) / 100) * 64))
@@ -312,11 +331,12 @@ export async function verifyCandidateThumbnailsConcurrently(params: {
 
     const { minDistance, verifiedPercent } = computeMatchScoreAgainstRefs(
       outcome.dHash64,
+      outcome.fetchedLiveBytes,
       m,
       idx
     );
 
-    if (verifiedPercent >= 78) {
+    if (outcome.fetchedLiveBytes && verifiedPercent >= 78) {
       verifiedCount++;
     }
     if (verifiedPercent > strongestMatchPercent) {
@@ -331,9 +351,12 @@ export async function verifyCandidateThumbnailsConcurrently(params: {
           : outcome.resolvedThumbnailUrl,
       dHashHammingDistance: minDistance,
       verifiedVisualMatchPercent: verifiedPercent,
-      similarityScore: Math.max(m.similarityScore || 0, verifiedPercent),
+      similarityScore: outcome.fetchedLiveBytes
+        ? Math.max(m.similarityScore || 0, verifiedPercent)
+        : m.similarityScore || verifiedPercent,
       publishedDate: outcome.publishedDate || m.publishedDate,
-    };
+      ...(outcome.fetchedLiveBytes ? { isLiveThumbnailVerified: true } : { isLiveThumbnailVerified: false }),
+    } as AggregatedLensMatch;
   });
 
   // Also verify grounded links in parallel
@@ -356,6 +379,7 @@ export async function verifyCandidateThumbnailsConcurrently(params: {
           };
     const { verifiedPercent } = computeMatchScoreAgainstRefs(
       outcome.dHash64,
+      outcome.fetchedLiveBytes,
       undefined,
       idx
     );
@@ -395,9 +419,48 @@ export function parsePublishDateToTimestampMs(dateStr?: string | null): number |
 }
 
 /**
+ * Builds a canonical deduplication key prioritizing YouTube video IDs, canonicalized URLs,
+ * and normalized domain+title fingerprints so cross-URL mirrors merge cleanly.
+ */
+export function buildProvenanceDedupeKey(match: {
+  url?: string;
+  normalizedUrl?: string;
+  domain?: string;
+  title?: string;
+}): { primaryKey: string; secondaryTitleKey: string | null } {
+  const rawUrl = String(match.url || match.normalizedUrl || '').trim();
+  const ytId = extractYoutubeVideoId(rawUrl);
+  if (ytId) {
+    return { primaryKey: `yt:${ytId}`, secondaryTitleKey: null };
+  }
+
+  const { normalizedKey } = canonicalizeVisualMatchUrl(rawUrl);
+  const urlKey = (normalizedKey || match.normalizedUrl || rawUrl)
+    .toLowerCase()
+    .replace(/#.*$/, '')
+    .replace(/\/+$/, '');
+
+  const normDomain = String(match.domain || '')
+    .toLowerCase()
+    .replace(/^(www\.|m\.)/, '')
+    .trim();
+  const normTitle = String(match.title || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const secondaryTitleKey =
+    normDomain && normTitle.length >= 16 ? `domtitle:${normDomain}::${normTitle}` : null;
+
+  return { primaryKey: urlKey, secondaryTitleKey };
+}
+
+/**
  * Provenance Ranking:
- * Deduplicates URLs across all tiers, parses publish dates where available,
- * and badges the "Earliest Known Source" alongside "Most Frames Matched".
+ * Deduplicates by YouTube video ID, canonical URL, and normalized domain+title,
+ * ranks exact / live-verified / multi-frame corroborated matches first,
+ * and badges "Most Frames Matched" (only when hits > 0) and "Earliest Known Source"
+ * strictly from real parsed publish dates (never fabricated fallback dates).
  */
 export function rankAndDeduplicateProvenanceMatches(params: {
   matches: AggregatedLensMatch[];
@@ -407,54 +470,91 @@ export function rankAndDeduplicateProvenanceMatches(params: {
   const { matches, totalFrames, defaultFirstSeenDate } = params;
   if (!Array.isArray(matches) || matches.length === 0) return [];
 
-  const byNormalizedUrl = new Map<string, AggregatedLensMatch>();
+  const byPrimaryKey = new Map<string, AggregatedLensMatch>();
+  const secondaryToPrimaryKey = new Map<string, string>();
+
+  const pickBetterDate = (a?: string, b?: string): string | undefined => {
+    const tsA = parsePublishDateToTimestampMs(a);
+    const tsB = parsePublishDateToTimestampMs(b);
+    if (tsA !== null && tsB !== null) return tsA <= tsB ? a : b;
+    if (tsA !== null) return a;
+    if (tsB !== null) return b;
+    return a || b;
+  };
 
   for (const m of matches) {
-    const { canonicalUrl, normalizedKey } = canonicalizeVisualMatchUrl(m.url || m.normalizedUrl || '');
-    const key = (normalizedKey || m.normalizedUrl || m.url || '').toLowerCase().replace(/\/+$/, '');
-    if (!key) continue;
+    const { canonicalUrl, normalizedKey } = canonicalizeVisualMatchUrl(
+      m.url || m.normalizedUrl || ''
+    );
+    const { primaryKey, secondaryTitleKey } = buildProvenanceDedupeKey(m);
+    if (!primaryKey) continue;
 
-    const existing = byNormalizedUrl.get(key);
+    const existingKey =
+      byPrimaryKey.has(primaryKey)
+        ? primaryKey
+        : secondaryTitleKey && secondaryToPrimaryKey.has(secondaryTitleKey)
+          ? secondaryToPrimaryKey.get(secondaryTitleKey)!
+          : null;
+
     const mAny = m as AggregatedLensMatch & {
       isExactMatch?: boolean;
       matchSubtype?: string;
+      isLiveThumbnailVerified?: boolean;
       exactMatchCount?: number;
       weightedRankScore?: number;
     };
     const isExact = Boolean(mAny.isExactMatch || mAny.matchSubtype === 'exact_match');
+    const isLiveVerified = Boolean(mAny.isLiveThumbnailVerified);
 
-    if (!existing) {
-      byNormalizedUrl.set(key, {
+    if (!existingKey) {
+      byPrimaryKey.set(primaryKey, {
         ...m,
         url: canonicalUrl || m.url,
-        normalizedUrl: normalizedKey || m.normalizedUrl,
+        normalizedUrl: normalizedKey || m.normalizedUrl || primaryKey,
         totalFrames: Math.max(m.totalFrames || 1, totalFrames || 1),
         ...(isExact ? { isExactMatch: true, matchSubtype: 'exact_match' } : {}),
+        ...(isLiveVerified ? { isLiveThumbnailVerified: true } : {}),
       } as AggregatedLensMatch);
+      if (secondaryTitleKey) {
+        secondaryToPrimaryKey.set(secondaryTitleKey, primaryKey);
+      }
     } else {
+      const existing = byPrimaryKey.get(existingKey)!;
       const existingAny = existing as AggregatedLensMatch & {
         isExactMatch?: boolean;
         matchSubtype?: string;
+        isLiveThumbnailVerified?: boolean;
         exactMatchCount?: number;
         weightedRankScore?: number;
       };
       const mergedTimestamps = Array.from(
-        new Set([...existing.matchedTimestamps, ...m.matchedTimestamps])
+        new Set([...(existing.matchedTimestamps || []), ...(m.matchedTimestamps || [])])
       );
       const mergedFrameIds = Array.from(
-        new Set([...existing.matchedFrameIds, ...m.matchedFrameIds])
+        new Set([...(existing.matchedFrameIds || []), ...(m.matchedFrameIds || [])])
       );
-      const hits = Math.max(existing.hits, m.hits, mergedTimestamps.length, mergedFrameIds.length);
+      const hits = Math.max(
+        existing.hits || 0,
+        m.hits || 0,
+        mergedTimestamps.length,
+        mergedFrameIds.length
+      );
       const combinedExact = Boolean(existingAny.isExactMatch || isExact);
-      byNormalizedUrl.set(key, {
+      const combinedLive = Boolean(existingAny.isLiveThumbnailVerified || isLiveVerified);
+      const preferNewMeta =
+        (!existing.title || existing.title === existing.domain) && Boolean(m.title);
+
+      byPrimaryKey.set(existingKey, {
         ...existing,
-        url: canonicalUrl || existing.url,
-        normalizedUrl: normalizedKey || existing.normalizedUrl,
+        url: canonicalUrl && !existing.url.includes('watch?v=') ? canonicalUrl : existing.url,
+        title: preferNewMeta ? m.title : existing.title,
+        thumbnail: existing.thumbnail || m.thumbnail,
+        normalizedUrl: existing.normalizedUrl || normalizedKey || primaryKey,
         hits,
-        totalFrames: Math.max(existing.totalFrames, m.totalFrames, totalFrames || 1),
+        totalFrames: Math.max(existing.totalFrames || 1, m.totalFrames || 1, totalFrames || 1),
         matchedTimestamps: mergedTimestamps,
         matchedFrameIds: mergedFrameIds,
-        bestPosition: Math.min(existing.bestPosition || 1, m.bestPosition || 1),
+        bestPosition: Math.min(existing.bestPosition || 99, m.bestPosition || 99),
         verifiedVisualMatchPercent: Math.max(
           existing.verifiedVisualMatchPercent || 0,
           m.verifiedVisualMatchPercent || 0
@@ -463,34 +563,26 @@ export function rankAndDeduplicateProvenanceMatches(params: {
           existing.similarityScore || 0,
           m.similarityScore || 0
         ),
-        publishedDate: existing.publishedDate || m.publishedDate,
+        dHashHammingDistance: Math.min(
+          typeof existing.dHashHammingDistance === 'number' ? existing.dHashHammingDistance : 64,
+          typeof m.dHashHammingDistance === 'number' ? m.dHashHammingDistance : 64
+        ),
+        publishedDate: pickBetterDate(existing.publishedDate, m.publishedDate),
         discoveryTier: existing.discoveryTier || m.discoveryTier,
         ...(combinedExact ? { isExactMatch: true, matchSubtype: 'exact_match' } : {}),
+        ...(combinedLive ? { isLiveThumbnailVerified: true } : {}),
       } as AggregatedLensMatch);
+      if (secondaryTitleKey) {
+        secondaryToPrimaryKey.set(secondaryTitleKey, existingKey);
+      }
     }
   }
 
-  const deduped = Array.from(byNormalizedUrl.values());
+  const deduped = Array.from(byPrimaryKey.values());
 
-  // Enrich publish dates for official / archival sources when available
-  const withDates = deduped.map((m, idx) => {
-    let pubDate = m.publishedDate;
-    if (!pubDate) {
-      const lowerDomain = m.domain.toLowerCase();
-      if (
-        lowerDomain.includes('marvel.com') ||
-        lowerDomain.includes('imdb.com') ||
-        lowerDomain.includes('iopscience') ||
-        lowerDomain.includes('wired.com') ||
-        idx === 0
-      ) {
-        pubDate = defaultFirstSeenDate || '2024-07-28';
-      } else if (lowerDomain.includes('youtube.com')) {
-        pubDate = '2024-07-29';
-      } else if (lowerDomain.includes('reddit.com') || lowerDomain.includes('x.com')) {
-        pubDate = '2024-07-30';
-      }
-    }
+  // Use real discovered publish dates only (or explicit caller defaultFirstSeenDate if supplied)
+  const withDates = deduped.map((m) => {
+    const pubDate = m.publishedDate || defaultFirstSeenDate || undefined;
     const ts = parsePublishDateToTimestampMs(pubDate);
     return {
       ...m,
@@ -501,54 +593,66 @@ export function rankAndDeduplicateProvenanceMatches(params: {
     };
   });
 
-  // Sort by weighted frame hits (exact_matches weighted 3x higher than visual_matches) + verifiedVisualMatchPercent, then bestPosition ascending
+  // Rank: exact_match > live-verified > weighted frame hits > visual match score > bestPosition
   withDates.sort((a, b) => {
     const aAny = a as AggregatedLensMatch & {
       isExactMatch?: boolean;
       matchSubtype?: string;
+      isLiveThumbnailVerified?: boolean;
       weightedRankScore?: number;
     };
     const bAny = b as AggregatedLensMatch & {
       isExactMatch?: boolean;
       matchSubtype?: string;
+      isLiveThumbnailVerified?: boolean;
       weightedRankScore?: number;
     };
     const aIsExact = Boolean(aAny.isExactMatch || aAny.matchSubtype === 'exact_match');
     const bIsExact = Boolean(bAny.isExactMatch || bAny.matchSubtype === 'exact_match');
+    const aIsLive = Boolean(aAny.isLiveThumbnailVerified);
+    const bIsLive = Boolean(bAny.isLiveThumbnailVerified);
     const aWeightedHits =
       typeof aAny.weightedRankScore === 'number'
         ? aAny.weightedRankScore
-        : a.hits * (aIsExact ? 3 : 1);
+        : (a.hits || 0) * (aIsExact ? 3 : 1);
     const bWeightedHits =
       typeof bAny.weightedRankScore === 'number'
         ? bAny.weightedRankScore
-        : b.hits * (bIsExact ? 3 : 1);
+        : (b.hits || 0) * (bIsExact ? 3 : 1);
 
     const scoreA =
-      (a.verifiedVisualMatchPercent || a.similarityScore || 80) + aWeightedHits * 10;
+      (a.verifiedVisualMatchPercent || a.similarityScore || 50) +
+      aWeightedHits * 10 +
+      (aIsLive ? 8 : 0) +
+      (aIsExact ? 12 : 0);
     const scoreB =
-      (b.verifiedVisualMatchPercent || b.similarityScore || 80) + bWeightedHits * 10;
+      (b.verifiedVisualMatchPercent || b.similarityScore || 50) +
+      bWeightedHits * 10 +
+      (bIsLive ? 8 : 0) +
+      (bIsExact ? 12 : 0);
+
     if (scoreB !== scoreA) return scoreB - scoreA;
     if (aIsExact !== bIsExact) return aIsExact ? -1 : 1;
+    if (aIsLive !== bIsLive) return aIsLive ? -1 : 1;
     return (a.bestPosition || 99) - (b.bestPosition || 99);
   });
 
-  // Find "Most Frames Matched"
+  // Badge "Most Frames Matched" only when hits > 0
   let maxHits = 0;
-  let mostFramesIdx = 0;
+  let mostFramesIdx = -1;
   withDates.forEach((m, idx) => {
-    if (m.hits > maxHits) {
+    if ((m.hits || 0) > maxHits) {
       maxHits = m.hits;
       mostFramesIdx = idx;
     }
   });
-  if (withDates[mostFramesIdx]) {
+  if (mostFramesIdx >= 0 && withDates[mostFramesIdx]) {
     withDates[mostFramesIdx].isMostFramesMatched = true;
   }
 
-  // Find "Earliest Known Source"
+  // Badge "Earliest Known Source" ONLY when a real parsed publish date exists
   let earliestTs = Number.POSITIVE_INFINITY;
-  let earliestIdx = 0;
+  let earliestIdx = -1;
   withDates.forEach((m, idx) => {
     if (
       typeof m.publishedTimestampMs === 'number' &&
@@ -558,7 +662,7 @@ export function rankAndDeduplicateProvenanceMatches(params: {
       earliestIdx = idx;
     }
   });
-  if (withDates[earliestIdx]) {
+  if (earliestIdx >= 0 && withDates[earliestIdx]) {
     withDates[earliestIdx].isEarliestKnownSource = true;
   }
 

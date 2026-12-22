@@ -1,4 +1,3 @@
-import { extractDomain } from '../../src/utils/frameMath';
 import {
   extractCleanUrlHostname,
   extractRegistrableDomain,

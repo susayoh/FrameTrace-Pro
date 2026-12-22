@@ -313,6 +313,8 @@ export interface GeminiDetectiveReport {
   trimmedRange?: VideoTrimRange;
   webIntelligence?: WebIntelligenceProfile;
   contentAutoTags?: VideoContentAutoTagProfile;
+  fallbackUsed?: boolean;
+  fallbackReason?: string;
   cacheMeta?: {
     cached: boolean;
     cachedAt?: number;
@@ -503,6 +505,7 @@ export interface SearchHistoryItem {
   searchMode?: SearchMode;
   mediaType?: 'video' | 'image' | 'description';
   sourceType?: 'filetools';
+  pinned?: boolean;
   videoObjectUrl?: string;
   previewImageUrl?: string;
   topLinks: {

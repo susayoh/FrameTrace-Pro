@@ -946,19 +946,6 @@ export function extractNormalizedHostname(urlOrDomain?: string | null): string {
 }
 
 /**
- * Checks whether a URL or domain's normalized hostname matches `targetDomain` (`host === targetDomain || host.endsWith('.' + targetDomain)`).
- */
-export function hostnameMatchesExactDomain(
-  urlOrDomain: string,
-  targetDomain: string
-): boolean {
-  const host = extractNormalizedHostname(urlOrDomain);
-  const target = extractNormalizedHostname(targetDomain);
-  if (!host || !target) return false;
-  return host === target || host.endsWith(`.${target}`);
-}
-
-/**
  * Checks whether a URL or domain matches any domain in a normalized domain list using exact normalized hostname matching.
  */
 export function urlMatchesDomainList(urlOrDomain: string, domainList: string[]): boolean {

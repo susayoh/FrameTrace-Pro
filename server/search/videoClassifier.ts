@@ -1169,6 +1169,26 @@ export function resetVisionRateLimitCooldown(): void {
   visionRateLimitedUntil = 0;
 }
 
+export function getVisionRateLimitRemainingMs(nowMs = Date.now()): number {
+  return Math.max(0, visionRateLimitedUntil - nowMs);
+}
+
+export function triggerVisionRateLimitCooldown(
+  nowMs = Date.now(),
+  cooldownMs = 60_000
+): number {
+  const until = nowMs + Math.max(1000, cooldownMs);
+  visionRateLimitedUntil = Math.max(visionRateLimitedUntil, until);
+  return visionRateLimitedUntil;
+}
+
+export function isGeminiRateLimitError(err: unknown): boolean {
+  const msg = String(
+    err instanceof Error ? `${err.name} ${err.message}` : err || ''
+  );
+  return /\b429\b|RESOURCE_EXHAUSTED|rate[\s_-]*limit|quota[\s_-]*exceeded/i.test(msg);
+}
+
 /**
  * Gemini Vision AI-Slop Screener (`gemini-2.5-flash-lite` -> `gemini-2.5-flash` -> `gemini-3.1-flash-lite-preview` + `inlineData`).
  * Sends at most ONE Gemini API request per search inspecting up to 24 compact thumbnails (<= 120KB, 6000ms timeout),

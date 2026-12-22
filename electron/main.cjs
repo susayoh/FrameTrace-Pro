@@ -28,6 +28,16 @@ const http = require('node:http');
 const net = require('node:net');
 const path = require('node:path');
 
+let autoUpdater = null;
+try {
+  ({ autoUpdater } = require('electron-updater'));
+} catch (err) {
+  console.warn(
+    '[FrameTrace Updater] Failed to load electron-updater:',
+    err instanceof Error ? err.message : String(err)
+  );
+}
+
 const COMPANION_WINDOW_NAMES = new Set([
   'frametrace_google_companion',
   'frametrace_browser_window',
@@ -436,6 +446,15 @@ function createMainWindow(initialUrl = SPLASH_DATA_URL) {
     attachSecondaryWindowGuards(childWindow);
   });
 
+  mainWindow.webContents.on('did-finish-load', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      const loadedUrl = mainWindow.webContents.getURL();
+      if (!loadedUrl.startsWith('data:text/html')) {
+        mainWindow.webContents.send('updater:status', getUpdaterStatusSnapshot());
+      }
+    }
+  });
+
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
@@ -609,6 +628,71 @@ function registerIpcHandlers() {
       failed,
     };
   });
+
+  ipcMain.handle('updater:get-status', () => {
+    return getUpdaterStatusSnapshot();
+  });
+
+  ipcMain.handle('updater:check', async () => {
+    if (!app.isPackaged) {
+      return sendUpdaterStatus({
+        status: 'dev',
+        percent: null,
+        bytesPerSecond: null,
+        transferred: null,
+        total: null,
+        message: 'Auto-updates are disabled in development mode.',
+      });
+    }
+
+    if (!autoUpdater) {
+      return sendUpdaterStatus({
+        status: 'error',
+        percent: null,
+        bytesPerSecond: null,
+        transferred: null,
+        total: null,
+        message: 'Updater module is unavailable.',
+      });
+    }
+
+    attachAutoUpdaterListeners();
+    return runUpdateCheck();
+  });
+
+  ipcMain.handle('updater:install', () => {
+    if (!app.isPackaged || !autoUpdater) {
+      return {
+        ok: false,
+        message: 'Update installation is only available in packaged builds.',
+      };
+    }
+
+    if (latestUpdaterState.status !== 'downloaded') {
+      return {
+        ok: false,
+        message: 'No downloaded update is ready to install.',
+      };
+    }
+
+    isQuitting = true;
+    stopServerProcess();
+    setImmediate(() => {
+      try {
+        autoUpdater.quitAndInstall();
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        console.error(`[FrameTrace Updater] quitAndInstall failed: ${message}`);
+        isQuitting = false;
+        sendUpdaterStatus({
+          status: 'error',
+          message: `Failed to restart for update: ${message}`,
+        });
+      }
+    });
+
+    return { ok: true };
+  });
 }
 
 app.on('before-quit', () => {
@@ -634,10 +718,275 @@ process.on('exit', () => {
 
 const PROCESS_START_MS = Date.now();
 
+let autoUpdaterInitialized = false;
+let autoUpdaterListenersAttached = false;
+let isCheckingForUpdate = false;
+let latestUpdaterState = {
+  status: 'idle',
+  currentVersion: '',
+  availableVersion: null,
+  releaseNotes: null,
+  percent: null,
+  bytesPerSecond: null,
+  transferred: null,
+  total: null,
+  message: '',
+  isPackaged: false,
+  available: false,
+};
+
+function decodeHtmlEntities(input) {
+  return input
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'");
+}
+
+function normalizeReleaseNotes(rawNotes, maxLength = 4000) {
+  if (!rawNotes) return null;
+
+  const chunks = [];
+  if (typeof rawNotes === 'string') {
+    chunks.push(rawNotes);
+  } else if (Array.isArray(rawNotes)) {
+    for (const entry of rawNotes) {
+      if (!entry) continue;
+      if (typeof entry === 'string') {
+        chunks.push(entry);
+      } else if (typeof entry === 'object' && entry.note) {
+        const prefix = entry.version ? `v${String(entry.version).replace(/^v/i, '')}: ` : '';
+        chunks.push(`${prefix}${String(entry.note)}`);
+      }
+    }
+  } else {
+    return null;
+  }
+
+  const combined = chunks
+    .map((chunk) =>
+      decodeHtmlEntities(
+        String(chunk)
+          .replace(/<br\s*\/?>/gi, '\n')
+          .replace(/<li[^>]*>/gi, '• ')
+          .replace(/<\/(li|p|div|h[1-6]|ul|ol)>/gi, '\n')
+          .replace(/<[^>]+>/g, '')
+      )
+        .replace(/\r\n/g, '\n')
+        .replace(/[ \t]+\n/g, '\n')
+        .replace(/\n{2,}/g, '\n')
+        .trim()
+    )
+    .filter(Boolean)
+    .join('\n\n')
+    .trim();
+
+  if (!combined) return null;
+  if (combined.length > maxLength) {
+    return `${combined.slice(0, maxLength).trimEnd()}…`;
+  }
+  return combined;
+}
+
+function getCurrentAppVersion() {
+  try {
+    return app.getVersion();
+  } catch {
+    return '';
+  }
+}
+
+function getUpdaterStatusSnapshot() {
+  return {
+    ...latestUpdaterState,
+    currentVersion: getCurrentAppVersion(),
+    isPackaged: Boolean(app.isPackaged),
+    available: Boolean(autoUpdater),
+  };
+}
+
+function sendUpdaterStatus(patch) {
+  latestUpdaterState = {
+    ...getUpdaterStatusSnapshot(),
+    ...patch,
+  };
+
+  if (
+    mainWindow &&
+    !mainWindow.isDestroyed() &&
+    mainWindow.webContents &&
+    !mainWindow.webContents.isDestroyed()
+  ) {
+    mainWindow.webContents.send('updater:status', latestUpdaterState);
+  }
+
+  return latestUpdaterState;
+}
+
+function attachAutoUpdaterListeners() {
+  if (autoUpdaterListenersAttached || !autoUpdater) return;
+  autoUpdaterListenersAttached = true;
+
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+
+  autoUpdater.on('checking-for-update', () => {
+    console.log('[FrameTrace Updater] Checking GitHub Releases for updates...');
+    sendUpdaterStatus({
+      status: 'checking',
+      releaseNotes: null,
+      percent: null,
+      bytesPerSecond: null,
+      transferred: null,
+      total: null,
+      message: 'Checking for updates...',
+    });
+  });
+
+  autoUpdater.on('update-available', (info) => {
+    const version = info && info.version ? String(info.version) : 'unknown';
+    const releaseNotes = normalizeReleaseNotes(info && info.releaseNotes);
+    console.log(`[FrameTrace Updater] Update available: v${version}. Downloading in background...`);
+    sendUpdaterStatus({
+      status: 'available',
+      availableVersion: version,
+      releaseNotes,
+      percent: 0,
+      bytesPerSecond: null,
+      transferred: 0,
+      total: null,
+      message: `Update v${version} available. Downloading...`,
+    });
+  });
+
+  autoUpdater.on('update-not-available', (info) => {
+    const version = info && info.version ? String(info.version) : getCurrentAppVersion();
+    console.log(`[FrameTrace Updater] App is up to date (v${version}).`);
+    sendUpdaterStatus({
+      status: 'not-available',
+      availableVersion: null,
+      releaseNotes: null,
+      percent: null,
+      bytesPerSecond: null,
+      transferred: null,
+      total: null,
+      message: `You are up to date (v${version}).`,
+    });
+  });
+
+  autoUpdater.on('download-progress', (progress) => {
+    const rawPercent = progress && typeof progress.percent === 'number' ? progress.percent : 0;
+    const percent = Math.max(0, Math.min(100, rawPercent));
+    sendUpdaterStatus({
+      status: 'downloading',
+      percent,
+      bytesPerSecond:
+        progress && typeof progress.bytesPerSecond === 'number' ? progress.bytesPerSecond : null,
+      transferred:
+        progress && typeof progress.transferred === 'number' ? progress.transferred : null,
+      total: progress && typeof progress.total === 'number' ? progress.total : null,
+      message: `Downloading update (${Math.round(percent)}%)...`,
+    });
+  });
+
+  autoUpdater.on('update-downloaded', (info) => {
+    const version = info && info.version ? String(info.version) : 'unknown';
+    const releaseNotes = normalizeReleaseNotes(info && info.releaseNotes);
+    console.log(
+      `[FrameTrace Updater] Update downloaded: v${version}. It will install automatically when the app quits.`
+    );
+    sendUpdaterStatus({
+      status: 'downloaded',
+      availableVersion: version,
+      releaseNotes,
+      percent: 100,
+      bytesPerSecond: null,
+      message: `Update v${version} ready to install.`,
+    });
+  });
+
+  autoUpdater.on('error', (err) => {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`[FrameTrace Updater] Auto-update error: ${message}`);
+    sendUpdaterStatus({
+      status: 'error',
+      bytesPerSecond: null,
+      message,
+    });
+  });
+}
+
+async function runUpdateCheck() {
+  if (!app.isPackaged || !autoUpdater) {
+    return getUpdaterStatusSnapshot();
+  }
+
+  if (isCheckingForUpdate) {
+    return getUpdaterStatusSnapshot();
+  }
+
+  isCheckingForUpdate = true;
+  try {
+    await autoUpdater.checkForUpdates();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`[FrameTrace Updater] checkForUpdates failed: ${message}`);
+    sendUpdaterStatus({
+      status: 'error',
+      bytesPerSecond: null,
+      message,
+    });
+  } finally {
+    isCheckingForUpdate = false;
+  }
+
+  return getUpdaterStatusSnapshot();
+}
+
+function setupAutoUpdater() {
+  if (autoUpdaterInitialized) return;
+  autoUpdaterInitialized = true;
+
+  if (!app.isPackaged) {
+    console.log('[FrameTrace Updater] Skipping update check in unpackaged/dev mode.');
+    latestUpdaterState = {
+      ...getUpdaterStatusSnapshot(),
+      status: 'dev',
+      message: 'Auto-updates are disabled in development mode.',
+    };
+    return;
+  }
+
+  if (!autoUpdater) {
+    console.warn('[FrameTrace Updater] autoUpdater module unavailable; skipping update check.');
+    latestUpdaterState = {
+      ...getUpdaterStatusSnapshot(),
+      status: 'error',
+      message: 'Updater module is unavailable.',
+    };
+    return;
+  }
+
+  try {
+    attachAutoUpdaterListeners();
+    void runUpdateCheck();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`[FrameTrace Updater] Failed to initialize auto-updater: ${message}`);
+    sendUpdaterStatus({
+      status: 'error',
+      message,
+    });
+  }
+}
+
 app.whenReady().then(async () => {
   registerIpcHandlers();
   createMainWindow(SPLASH_DATA_URL);
   console.log(`[FrameTrace] Splash window created in ${Date.now() - PROCESS_START_MS}ms`);
+  setupAutoUpdater();
 
   app.on('activate', () => {
     if (!isQuitting && BrowserWindow.getAllWindows().length === 0) {

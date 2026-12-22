@@ -9,7 +9,6 @@ import {
   Compass,
   ShieldCheck,
   Video,
-  AlertTriangle,
   Wand2,
   Filter,
 } from 'lucide-react';
@@ -28,7 +27,6 @@ import {
   EXAMPLE_SUBJECT_PRESETS,
   formatResolvedCategoryDisplayLabel,
   INTENT_CATEGORY_OPTIONS,
-  PROVIDER_SELECTOR_OPTIONS,
   SearchDepthMode,
   SearchIntentCategory,
 } from './descriptionSearchUtils';
@@ -124,15 +122,6 @@ export const SearchFilterToolbar: React.FC<SearchFilterToolbarProps> = ({
     .trim()
     .split(/\s+/)
     .filter(Boolean).length;
-
-  const formatProviderBadgeLabel = (status: DescriptionSerpApiStatusTelemetry) => {
-    const used = status.providerUsed || status.providerMode || activeProviderPref;
-    if (used === 'searxng') return 'SearXNG (0 credits)';
-    if (used === 'serper') return 'Serper.dev';
-    if (used === 'serpapi') return 'SerpApi';
-    if (used === 'hybrid') return 'Multi-Provider Hybrid';
-    return String(used);
-  };
 
   const combinedPreviewText = [
     description,

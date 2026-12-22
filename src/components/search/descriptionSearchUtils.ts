@@ -930,27 +930,6 @@ export function formatFriendlyDomainLabel(
   return formattedRoot || 'Web';
 }
 
-export function resolveClientExactPlatformLabel(
-  urlOrDomain?: string,
-  rawPlatform?: string
-): string {
-  return formatFriendlyDomainLabel(urlOrDomain, rawPlatform);
-}
-
-export function buildGoogleFaviconUrl(urlOrDomain?: string, fallbackDomain?: string): string {
-  const hostname = computeDisplayDomain(urlOrDomain, fallbackDomain);
-  if (!hostname) return '';
-  return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(hostname)}&sz=64`;
-}
-
-export function upgradeDescribeThumbnailToHighRes(
-  rawImageUrl?: string,
-  pageUrl?: string,
-  proxyImageUrl?: string
-): string | undefined {
-  const chain = buildDescribeHighResThumbnailChain(rawImageUrl, pageUrl, proxyImageUrl);
-  return chain[0];
-}
 
 export function formatCardProviderSourceBadge(
   item: Pick<

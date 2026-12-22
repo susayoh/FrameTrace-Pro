@@ -14,7 +14,6 @@
  */
 
 import type {
-  FileToolsClusterSnapshot,
   FileToolsScanFileSummary,
   FileToolsScanHistorySnapshot,
 } from '../types/frametrace';
@@ -533,98 +532,6 @@ export async function processImagesCanvasConcurrent(
       onProgress: poolOpts?.onProgress,
     }
   );
-}
-
-/**
- * Builds a lightweight, quota-safe `FileToolsScanHistorySnapshot` from analyzed images
- * for saving into the left PAST TRACES sidebar.
- */
-export function buildFileToolsScanHistorySnapshot(
-  items: AnalyzedImageItem[],
-  thresholdPercent = 90
-): FileToolsScanHistorySnapshot {
-  // Detect root folder name from webkitRelativePath if available
-  let detectedRootFolder = '';
-  for (const it of items) {
-    if (it.relativePath && it.relativePath.includes('/')) {
-      const candidate = it.relativePath.split('/')[0].trim();
-      if (candidate) {
-        detectedRootFolder = candidate;
-        break;
-      }
-    }
-  }
-
-  const title = detectedRootFolder
-    ? `${detectedRootFolder} (${items.length} files)`
-    : `Batch Scan (${items.length} ${items.length === 1 ? 'file' : 'files'})`;
-
-  const totalSizeBytes = items.reduce((acc, it) => acc + it.sizeBytes, 0);
-  const groups = groupSimilarImages(items, thresholdPercent);
-
-  let duplicatesFound = 0;
-  let savableBytes = 0;
-  for (const g of groups) {
-    for (const it of g.items) {
-      if (!it.keep) {
-        duplicatesFound++;
-        savableBytes += it.sizeBytes;
-      }
-    }
-  }
-
-  const toSummary = (it: AnalyzedImageItem): FileToolsScanFileSummary => ({
-    id: it.id,
-    name: it.name,
-    relativePath: it.relativePath,
-    width: it.width,
-    height: it.height,
-    megapixels: it.megapixels,
-    sizeBytes: it.sizeBytes,
-    sharpnessScore: it.sharpnessScore,
-    sharpnessTier: it.sharpnessTier,
-    sha256: it.sha256,
-    dHashHex: it.dHashHex,
-    dHashBinary: it.dHashBinary,
-    dHash256: it.dHash256,
-    centerDHash: it.centerDHash,
-    colorHist: it.colorHist,
-    isBest: Boolean(it.isBestInGroup),
-    keep: it.keep,
-    thumbnailDataUrl: it.tinyThumbDataUrl || it.previewUrl,
-  });
-
-  const clusterSnapshots: FileToolsClusterSnapshot[] = groups.slice(0, 12).map((g) => ({
-    groupId: g.groupId,
-    maxSimilarityPercent: g.maxSimilarityPercent,
-    isExactByteMatch: g.isExactByteMatch,
-    savableBytes: g.savableBytes,
-    items: g.items.map(toSummary),
-  }));
-
-  const sortedBySharpness = [...items].sort((a, b) => b.sharpnessScore - a.sharpnessScore);
-  let topQualitySelection: AnalyzedImageItem[] = [];
-  if (sortedBySharpness.length <= 12) {
-    topQualitySelection = sortedBySharpness;
-  } else {
-    // Include top 6 sharpest + bottom 6 blurriest so both extremes are preserved in the snapshot
-    topQualitySelection = [
-      ...sortedBySharpness.slice(0, 6),
-      ...sortedBySharpness.slice(-6),
-    ];
-  }
-
-  return {
-    sourceType: 'filetools',
-    title,
-    fileCount: items.length,
-    totalSizeBytes,
-    duplicatesFound,
-    savableBytes,
-    timestamp: new Date().toISOString(),
-    clusterSnapshots,
-    topQualityFiles: topQualitySelection.map(toSummary),
-  };
 }
 
 /**

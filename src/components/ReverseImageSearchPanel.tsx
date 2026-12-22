@@ -23,10 +23,7 @@ import {
   Calendar,
   Users,
   Newspaper,
-  Tag,
   ChevronDown,
-  UserCheck,
-  Award,
   AtSign,
   Layers,
 } from 'lucide-react';
@@ -36,7 +33,7 @@ import {
   GeminiDetectiveReport,
   StandaloneImageHistorySnapshot,
 } from '../types/frametrace';
-import { CacheHitMetadata, formatRelativeCacheAge } from '../types/cache';
+import { CacheHitMetadata } from '../types/cache';
 import {
   BatchCropAspectRatio,
   buildEnrichedWebIntelligence,
@@ -47,13 +44,15 @@ import {
   evaluateFrameSharpness,
   formatImageAspectRatioLabel,
   getHighContrastVideoFilter,
-  resolveLensMatchThumbnail,
 } from '../utils/frameMath';
 import { compressCanvasToJpegUnder450KB, cropFrameDataUrl } from '../utils/videoExtractor';
 import { exportReverseImageDossierPdf } from '../utils/pdfExporter';
 import { BrandLogoMark } from './StartupSplashScreen';
+import { GeminiPausedFallbackBanner } from './results/GeminiPausedFallbackBanner';
+import { ImageSubjectProfilesSection } from './image/ImageSubjectProfilesSection';
+import { ImageMatchesEvidenceGrid } from './image/ImageMatchesEvidenceGrid';
+import { isFakeGenericSearchUrl } from './image/imagePanelHelpers';
 import {
-  evaluateSafeModeContent,
   FRAMETRACE_RATE_LIMIT_MESSAGE,
   sanitizeFrameTraceErrorMessage,
   useGlobalSafeMode,
@@ -136,22 +135,6 @@ export type RankedStillLensMatch = AggregatedLensMatch & {
   isExactQuotedSlugMatch?: boolean;
 };
 
-function isFakeGenericSearchUrl(rawUrl?: string | null): boolean {
-  const clean = String(rawUrl || '').trim().toLowerCase();
-  if (!clean || !/^https?:\/\//i.test(clean)) return true;
-  return (
-    /google\.[a-z.]+\/search\?/i.test(clean) ||
-    /youtube\.com\/results\?search_query=/i.test(clean) ||
-    /reddit\.com\/search\/?\?q=/i.test(clean) ||
-    /tiktok\.com\/search\?q=/i.test(clean) ||
-    /(?:x\.com|twitter\.com)\/search\?q=/i.test(clean) ||
-    /imdb\.com\/find\/?\?q=/i.test(clean) ||
-    /duckduckgo\.com\/\?q=/i.test(clean) ||
-    /bing\.com\/search\?q=/i.test(clean) ||
-    /pinterest\.[a-z.]+\/search\//i.test(clean)
-  );
-}
-
 function isEligibleVerifiedPrimaryPostUrl(rawUrl?: string | null): boolean {
   if (!rawUrl || isFakeGenericSearchUrl(rawUrl)) return false;
   const u = String(rawUrl).trim().toLowerCase();
@@ -166,26 +149,6 @@ function isEligibleVerifiedPrimaryPostUrl(rawUrl?: string | null): boolean {
   return /(?:^|\/\/|(?:www|old|new|np|i|preview|vm|vt|m|mobile|[a-z0-9-]+)\.)?(?:tiktok\.com|instagram\.com|x\.com|twitter\.com|reddit\.com|redd\.it|pinterest\.[a-z.]+|pin\.it|pinimg\.com)\//i.test(
     u
   );
-}
-
-function extractSocialHandleBadge(url?: string, title?: string): string | null {
-  const u = String(url || '');
-  const t = String(title || '');
-  const redditUser = u.match(/reddit\.com\/(?:user|u)\/([A-Za-z0-9_-]{2,32})/i);
-  if (redditUser?.[1]) return `u/${redditUser[1]}`;
-  const tiktokUser = u.match(/tiktok\.com\/@([A-Za-z0-9_.]{2,36})/i);
-  if (tiktokUser?.[1]) return `@${tiktokUser[1]}`;
-  const xUser = u.match(/(?:x\.com|twitter\.com)\/([A-Za-z0-9_]{2,24})\/status\//i);
-  if (xUser?.[1] && !/^(?:i|home|explore|search)$/i.test(xUser[1])) return `@${xUser[1]}`;
-  const igUser = u.match(/instagram\.com\/([A-Za-z0-9_.]{2,32})(?:\/|$|\?)/i);
-  if (igUser?.[1] && !/^(?:p|reel|reels|tv|explore|stories)$/i.test(igUser[1])) return `@${igUser[1]}`;
-  const textU = t.match(/(?:^|\s|\()(u\/[A-Za-z0-9_-]{3,28})\b/);
-  if (textU?.[1]) return textU[1];
-  const textAt = t.match(/(?:^|\s|\()(@[A-Za-z0-9_.]{3,30})\b/);
-  if (textAt?.[1]) return textAt[1];
-  const subMatch = u.match(/reddit\.com\/r\/([A-Za-z0-9_]{2,32})/i) || t.match(/(?:^|\s|\()(r\/[A-Za-z0-9_]{2,32})\b/);
-  if (subMatch?.[1]) return subMatch[1].startsWith('r/') ? subMatch[1] : `r/${subMatch[1]}`;
-  return null;
 }
 
 export interface ReverseImageSearchPanelProps {
@@ -448,6 +411,8 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
   const [imageProgressPercent, setImageProgressPercent] = useState<number>(0);
   const [imageRemainingSeconds, setImageRemainingSeconds] = useState<number>(0);
   const [imageGeminiReport, setImageGeminiReport] = useState<ExtendedImageForensicReport | null>(null);
+  const [isOriginDetailsExpanded, setIsOriginDetailsExpanded] = useState<boolean>(false);
+  const [isSubjectProfileExpanded, setIsSubjectProfileExpanded] = useState<boolean>(false);
   const [imageLensMatches, setImageLensMatches] = useState<AggregatedLensMatch[]>([]);
   const [imageGeminiError, setImageGeminiError] = useState<string | null>(null);
   const [imageLensError, setImageLensError] = useState<string | null>(null);
@@ -756,26 +721,6 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
     }
   };
 
-  const handleImportFromVideoKeyframe = (frame: ExtractedFrame, index: number) => {
-    setLoadedImage({
-      filename: `video_keyframe_${String(index + 1).padStart(2, '0')}_${frame.formattedTime.replace(/[:.]/g, '-')}.jpg`,
-      dataUrl: frame.dataUrl,
-      originalDataUrl: frame.originalDataUrl || frame.dataUrl,
-      width: frame.width,
-      height: frame.height,
-      originalWidth: frame.originalWidth || frame.width,
-      originalHeight: frame.originalHeight || frame.height,
-      sizeBytes: frame.sizeBytes,
-      sharpnessScore: frame.sharpnessScore,
-      isCropped: Boolean(frame.isCropped),
-      activeRatio: 'original',
-    });
-    setImageGeminiError(null);
-    setImageLensError(null);
-    setImageLensMatches([]);
-    showNotice(`Imported Keyframe #${index + 1} (TC ${frame.formattedTime}) for standalone image search`);
-  };
-
   const handleRunStandaloneImageSearch = async (forceRefresh = false) => {
     if (!loadedImage) {
       setImageGeminiError('Please upload, paste, or load a photo before running a search.');
@@ -841,6 +786,8 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
           serpapiStatus?: ExtendedImageForensicReport['serpapiStatus'];
           cacheMeta?: CacheHitMetadata;
           rateLimited?: boolean;
+          fallbackUsed?: boolean;
+          fallbackReason?: string;
           error?: string;
           code?: string;
         } | null;
@@ -879,6 +826,8 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
           pixelLensStatus?: PixelLensDiagnosticStatus;
           serpapiStatus?: ExtendedImageForensicReport['serpapiStatus'];
           rateLimited?: boolean;
+          fallbackUsed?: boolean;
+          fallbackReason?: string;
           error?: string;
           code?: string;
         } | null = null;
@@ -907,7 +856,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
       };
 
       let originAttempt = await callImageOriginPipeline();
-      if (!originAttempt.ok && originAttempt.isRateLimit) {
+      if (!originAttempt.ok && originAttempt.isRateLimit && !originAttempt.data?.fallbackUsed) {
         setRateLimitRetryMessage('Rate limit reached — retrying in 2s...');
         setImageSearchStep('Rate limit reached — retrying in 2s...');
         await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -961,6 +910,14 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
           cacheMeta:
             originAttempt.data.cacheMeta ||
             originAttempt.data.report.cacheMeta,
+          ...(originAttempt.data.fallbackUsed || originAttempt.data.report.fallbackUsed
+            ? {
+                fallbackUsed: true,
+                fallbackReason:
+                  originAttempt.data.fallbackReason ||
+                  originAttempt.data.report.fallbackReason,
+              }
+            : {}),
         };
         nextReport = enrichedReport;
         setImageGeminiReport(enrichedReport);
@@ -2266,23 +2223,32 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
       </>
       )}
 
-      {/* Error Alerts if any */}
-      {imageGeminiError && (
-        <div className="p-4 bg-[#1A1917] border-b border-[#312F2B] space-y-2">
-          <div
-            role="alert"
-            className="p-3.5 rounded-md bg-rose-950/30 border border-rose-500/40 flex items-start gap-2.5 text-xs"
-          >
-            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-            <div className="space-y-0.5">
-              <p className="font-semibold text-rose-200">Image Search Notice</p>
-              <p className="text-rose-300/90">
-                {sanitizeFrameTraceErrorMessage(imageGeminiError)}
-              </p>
-            </div>
+      {/* Gemini Paused / Offline / Auto-Fallback Banner with One-Click Retry */}
+      {(() => {
+        const bannerMsg =
+          imageGeminiError ||
+          (imageGeminiReport?.fallbackUsed
+            ? imageGeminiReport.fallbackReason ||
+              'Gemini is temporarily paused; showing results from local and free web search.'
+            : null);
+        if (!bannerMsg) return null;
+        return (
+          <div className="p-4 bg-[#1A1917] border-b border-[#312F2B]">
+            <GeminiPausedFallbackBanner
+              message={bannerMsg}
+              fallbackActive={Boolean(
+                imageGeminiReport?.fallbackUsed ||
+                  (imageGeminiError && imageLensMatches.length > 0)
+              )}
+              fallbackSummary="Showing available visual and free web search matches while Gemini is paused or offline."
+              onRetry={() => void handleRunStandaloneImageSearch(true)}
+              isRetrying={isImageSearching}
+              contextLabel="Image Search Notice"
+              testId="image-gemini-paused-fallback-banner"
+            />
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Standalone Image Forensic Findings & Visual Matches Grid (hidden completely when loadedImage === null) */}
       {loadedImage && imageGeminiReport && (
@@ -2455,569 +2421,90 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
               {imageGeminiReport.executiveSummary}
             </p>
 
-            {/* Layer 3: Origin Platform & Environmental Background Forensics Bar */}
-            {imageGeminiReport.originAnalysis && (
-              <div
-                data-testid="image-origin-analysis-bar"
-                className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-1"
-              >
-                <div className="p-3 rounded-md bg-[#141311] border border-[#312F2B] space-y-1">
-                  <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider text-[#D97757]">
-                    <Layers className="w-3.5 h-3.5" />
-                    <span>Likely Original Platform &amp; Format</span>
-                  </div>
-                  <p className="text-xs font-medium text-[#ECEAE4]">
-                    {imageGeminiReport.originAnalysis.likelyOriginalPlatform}
-                  </p>
-                </div>
-                <div className="p-3 rounded-md bg-[#141311] border border-[#312F2B] space-y-1">
-                  <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider text-[#D97757]">
-                    <Eye className="w-3.5 h-3.5" />
-                    <span>Room, Framing &amp; Background Details</span>
-                  </div>
-                  <p className="text-xs text-[#C7C4BC] leading-relaxed">
-                    {imageGeminiReport.originAnalysis.roomAndBackgroundDetails}
-                  </p>
-                </div>
-              </div>
-            )}
+            {/* Collapsible Extra Origin Forensics & Authenticity Details */}
+            {(imageGeminiReport.originAnalysis || imageGeminiReport.authenticityAssessment) && (
+              <div className="pt-1 space-y-2.5">
+                <button
+                  type="button"
+                  data-testid="toggle-origin-details-btn"
+                  aria-expanded={isOriginDetailsExpanded}
+                  onClick={() => setIsOriginDetailsExpanded((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#141311] hover:bg-[#2C2A26] border border-[#312F2B] text-[11px] font-mono text-[#ECEAE4] cursor-pointer transition-colors"
+                >
+                  <span>
+                    {isOriginDetailsExpanded
+                      ? 'Hide Origin & Authenticity Details'
+                      : 'Show Origin & Authenticity Details'}
+                  </span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 text-[#D97757] transition-transform ${
+                      isOriginDetailsExpanded ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
 
-            {imageGeminiReport.authenticityAssessment && (
-              <div className="p-3 rounded bg-[#141311] border border-[#312F2B] flex items-start gap-2.5 text-xs">
-                <Sparkles className="w-4 h-4 text-[#D97757] shrink-0 mt-0.5" />
-                <div>
-                  <span className="font-semibold text-[#ECEAE4]">
-                    Image Authenticity &amp; Provenance Assessment:{' '}
-                  </span>
-                  <span className="text-[#A6A29A]">
-                    {imageGeminiReport.authenticityAssessment}
-                  </span>
-                </div>
+                {isOriginDetailsExpanded && (
+                  <div className="space-y-2.5">
+                    {imageGeminiReport.originAnalysis && (
+                      <div
+                        data-testid="image-origin-analysis-bar"
+                        className="grid grid-cols-1 md:grid-cols-2 gap-2.5"
+                      >
+                        <div className="p-3 rounded-md bg-[#141311] border border-[#312F2B] space-y-1">
+                          <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider text-[#D97757]">
+                            <Layers className="w-3.5 h-3.5" />
+                            <span>Likely Original Platform &amp; Format</span>
+                          </div>
+                          <p className="text-xs font-medium text-[#ECEAE4]">
+                            {imageGeminiReport.originAnalysis.likelyOriginalPlatform}
+                          </p>
+                        </div>
+                        <div className="p-3 rounded-md bg-[#141311] border border-[#312F2B] space-y-1">
+                          <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider text-[#D97757]">
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Room, Framing &amp; Background Details</span>
+                          </div>
+                          <p className="text-xs text-[#C7C4BC] leading-relaxed">
+                            {imageGeminiReport.originAnalysis.roomAndBackgroundDetails}
+                          </p>
+                        </div>
+                      </div>
+                    )}
+
+                    {imageGeminiReport.authenticityAssessment && (
+                      <div className="p-3 rounded bg-[#141311] border border-[#312F2B] flex items-start gap-2.5 text-xs">
+                        <Sparkles className="w-4 h-4 text-[#D97757] shrink-0 mt-0.5" />
+                        <div>
+                          <span className="font-semibold text-[#ECEAE4]">
+                            Image Authenticity &amp; Provenance Assessment:{' '}
+                          </span>
+                          <span className="text-[#A6A29A]">
+                            {imageGeminiReport.authenticityAssessment}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>
 
           {/* Layer 3: Subject Visual & Aesthetic Profile Card Grid (Rendered when 1+ people are detected) */}
-          {Array.isArray(imageGeminiReport.subjectProfiles) &&
-            imageGeminiReport.subjectProfiles.length > 0 && (
-              <div
-                data-testid="subject-visual-aesthetic-profile-section"
-                className="p-3.5 sm:p-6 bg-[#171614] space-y-3.5 sm:space-y-4"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <UserCheck className="w-4 h-4 text-[#E5A93C]" />
-                    <h4 className="text-xs sm:text-sm font-mono font-semibold text-[#ECEAE4] uppercase tracking-wider">
-                      Subject Visual &amp; Aesthetic Profile ({imageGeminiReport.subjectProfiles.length})
-                    </h4>
-                  </div>
-                  <span className="text-[11px] font-mono text-[#A6A29A]">
-                    Layer 3 Multimodal Anthropometric, Styling &amp; Composition Analysis
-                  </span>
-                </div>
+          <ImageSubjectProfilesSection
+            profiles={imageGeminiReport.subjectProfiles || []}
+            roomAndBackgroundDetails={imageGeminiReport.originAnalysis?.roomAndBackgroundDetails}
+            isExpanded={isSubjectProfileExpanded}
+            onToggleExpanded={() => setIsSubjectProfileExpanded((prev) => !prev)}
+          />
 
-                <div
-                  className={`grid grid-cols-1 ${
-                    imageGeminiReport.subjectProfiles.length > 1 ? 'xl:grid-cols-2' : ''
-                  } gap-4`}
-                >
-                  {imageGeminiReport.subjectProfiles.map((subj, sIdx) => {
-                    const overallNum = Number(subj.aestheticScore || 8.6);
-                    const formattedScore = overallNum.toFixed(1);
-                    const stylingNum = Number(subj.stylingScore || overallNum);
-                    const lightingNum = Number(
-                      subj.lightingAndCompositionScore || Math.max(7.5, overallNum - 0.1)
-                    );
-                    const clarityNum = Number(
-                      subj.imageClarityScore || Math.max(7.2, overallNum - 0.2)
-                    );
-                    const genderAndArchetype = subj.aestheticArchetype
-                      ? `${subj.genderPresentation} · ${subj.aestheticArchetype}`
-                      : subj.genderPresentation;
-                    const attireDetail =
-                      subj.attireAndAccessories || subj.attireAndCosplayIdentity;
-                    const envDetail =
-                      subj.environmentAndProps ||
-                      imageGeminiReport.originAnalysis?.roomAndBackgroundDetails;
-
-                    const subScores = [
-                      {
-                        key: 'styling',
-                        label: 'Styling & Outfit Cohesion',
-                        score: stylingNum,
-                      },
-                      {
-                        key: 'lighting',
-                        label: 'Lighting & Composition',
-                        score: lightingNum,
-                      },
-                      {
-                        key: 'clarity',
-                        label: 'Image Clarity & Optics',
-                        score: clarityNum,
-                      },
-                    ];
-
-                    return (
-                      <div
-                        key={`${subj.subjectLabel}_${sIdx}`}
-                        data-testid={`subject-profile-card-${sIdx}`}
-                        className="rounded-lg bg-[#141311] border border-[#383530] overflow-hidden shadow-lg"
-                      >
-                        {/* Card Header with Subject Label & Gold Aesthetic Rating Badge */}
-                        <div className="px-4 py-3 bg-[#1D1C19] border-b border-[#312F2B] flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span className="w-6 h-6 rounded-full bg-[#D97757]/15 border border-[#D97757]/40 flex items-center justify-center text-[11px] font-mono font-bold text-[#D97757] shrink-0">
-                              #{sIdx + 1}
-                            </span>
-                            <div className="min-w-0">
-                              <h5 className="text-sm font-serif-editorial font-semibold text-[#ECEAE4] truncate">
-                                {subj.subjectLabel}
-                              </h5>
-                              {subj.aestheticArchetype && (
-                                <p className="text-[11px] font-mono text-[#E5A93C] truncate">
-                                  {subj.aestheticArchetype}
-                                </p>
-                              )}
-                            </div>
-                          </div>
-
-                          <div
-                            data-testid={`subject-aesthetic-score-badge-${sIdx}`}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-gradient-to-r from-[#E5A93C]/20 via-[#D4A853]/25 to-[#E5A93C]/15 border border-[#E5A93C]/60 text-[#F4D078] text-xs font-mono font-semibold shadow-[0_0_14px_rgba(229,169,60,0.18)]"
-                          >
-                            <Award className="w-3.5 h-3.5 text-[#E5A93C] shrink-0" />
-                            <span>Aesthetic Rating: {formattedScore} / 10</span>
-                          </div>
-                        </div>
-
-                        {/* 3 Sub-Score Forensic Rating Bars */}
-                        <div
-                          data-testid={`subject-subscores-bar-${sIdx}`}
-                          className="px-4 py-3 bg-[#181715] border-b border-[#2C2A26] grid grid-cols-1 sm:grid-cols-3 gap-3"
-                        >
-                          {subScores.map((sub) => {
-                            const pct = Math.max(10, Math.min(100, Math.round(sub.score * 10)));
-                            return (
-                              <div key={sub.key} className="space-y-1">
-                                <div className="flex items-center justify-between text-[10px] font-mono">
-                                  <span className="text-[#A6A29A] uppercase tracking-wider">
-                                    {sub.label}
-                                  </span>
-                                  <span className="text-[#F4D078] font-semibold">
-                                    {sub.score.toFixed(1)} / 10
-                                  </span>
-                                </div>
-                                <div className="w-full h-1.5 rounded-full bg-[#262421] overflow-hidden">
-                                  <div
-                                    className="h-full rounded-full bg-gradient-to-r from-[#D97757] to-[#E5A93C]"
-                                    style={{ width: `${pct}%` }}
-                                  />
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-
-                        {/* Expanded Granular Visual, Anthropometric, Attire & Environment Grid */}
-                        <div className="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                          <div className="p-2.5 rounded bg-[#1A1917] border border-[#2C2A26] space-y-1">
-                            <span className="block text-[10px] font-mono uppercase tracking-wider text-[#A6A29A]">
-                              Estimated Age Range
-                            </span>
-                            <p className="text-xs font-semibold text-[#ECEAE4]">
-                              {subj.estimatedAgeRange}
-                            </p>
-                          </div>
-
-                          <div className="p-2.5 rounded bg-[#1A1917] border border-[#2C2A26] space-y-1">
-                            <span className="block text-[10px] font-mono uppercase tracking-wider text-[#A6A29A]">
-                              Gender &amp; Aesthetic Archetype
-                            </span>
-                            <p className="text-xs font-semibold text-[#ECEAE4]">
-                              {genderAndArchetype}
-                            </p>
-                          </div>
-
-                          <div className="p-2.5 rounded bg-[#1A1917] border border-[#2C2A26] space-y-1">
-                            <div className="flex items-center justify-between gap-1.5">
-                              <span className="block text-[10px] font-mono uppercase tracking-wider text-[#A6A29A]">
-                                Height Estimate (ft/in &amp; cm)
-                              </span>
-                              {/partial[\s-]*frame|crop/i.test(subj.estimatedHeightAndBuild) && (
-                                <span className="px-1.5 py-0.5 rounded bg-[#262421] border border-[#3A3731] text-[9px] font-mono text-[#E5A93C]">
-                                  Partial-Frame Crop
-                                </span>
-                              )}
-                            </div>
-                            <p className="text-xs font-medium text-[#ECEAE4]">
-                              {subj.estimatedHeightAndBuild}
-                            </p>
-                          </div>
-
-                          <div className="p-2.5 rounded bg-[#1A1917] border border-[#2C2A26] space-y-1">
-                            <span className="block text-[10px] font-mono uppercase tracking-wider text-[#A6A29A]">
-                              Weight &amp; Frame
-                            </span>
-                            <p className="text-xs font-medium text-[#ECEAE4]">
-                              {subj.estimatedWeightAndFrame ||
-                                'Approx. 115–130 lbs / 52–59 kg · Slender / Proportional Frame'}
-                            </p>
-                          </div>
-
-                          <div className="p-2.5 rounded bg-[#1A1917] border border-[#2C2A26] space-y-1">
-                            <span className="block text-[10px] font-mono uppercase tracking-wider text-[#A6A29A]">
-                              Complexion &amp; Heritage Traits
-                            </span>
-                            <p className="text-xs text-[#ECEAE4]/95 leading-relaxed">
-                              {subj.complexionAndHeritageTraits}
-                            </p>
-                          </div>
-
-                          <div className="p-2.5 rounded bg-[#1A1917] border border-[#2C2A26] space-y-1">
-                            <span className="block text-[10px] font-mono uppercase tracking-wider text-[#D97757]">
-                              Eye Color &amp; Shape
-                            </span>
-                            <p className="text-xs text-[#ECEAE4]/95 leading-relaxed">
-                              {subj.eyeColorAndShape ||
-                                'Almond / Proportional eye geometry · Natural iris tone'}
-                            </p>
-                          </div>
-
-                          <div className="p-2.5 rounded bg-[#1A1917] border border-[#2C2A26] space-y-1 sm:col-span-2">
-                            <span className="block text-[10px] font-mono uppercase tracking-wider text-[#D97757]">
-                              Hair, Makeup, Piercings &amp; Facial Features
-                            </span>
-                            <p className="text-xs text-[#ECEAE4]/95 leading-relaxed">
-                              {subj.hairAndFacialFeatures}
-                            </p>
-                          </div>
-
-                          {subj.figureAndSilhouette && (
-                            <div className="p-2.5 rounded bg-[#1A1917] border border-[#D97757]/35 space-y-1 sm:col-span-2 lg:col-span-1">
-                              <span className="block text-[10px] font-mono uppercase tracking-wider text-[#F4D078]">
-                                Figure &amp; Silhouette
-                              </span>
-                              <p className="text-xs text-[#ECEAE4]/95 leading-relaxed">
-                                {subj.figureAndSilhouette}
-                              </p>
-                            </div>
-                          )}
-
-                          <div className="p-2.5 rounded bg-[#1A1917] border border-[#2C2A26] space-y-1 sm:col-span-2">
-                            <span className="block text-[10px] font-mono uppercase tracking-wider text-[#E5A93C]">
-                              Attire, Accessories, Footwear &amp; Phone / Case Breakdown
-                            </span>
-                            <p className="text-xs text-[#ECEAE4]/95 leading-relaxed">
-                              {attireDetail}
-                            </p>
-                          </div>
-
-                          {envDetail && (
-                            <div className="p-2.5 rounded bg-[#1A1917] border border-[#2C2A26] space-y-1 sm:col-span-2 lg:col-span-1">
-                              <span className="block text-[10px] font-mono uppercase tracking-wider text-[#A6A29A]">
-                                Environment, Lighting &amp; Props
-                              </span>
-                              <p className="text-xs text-[#C7C4BC] leading-relaxed">
-                                {envDetail}
-                              </p>
-                            </div>
-                          )}
-                        </div>
-
-                        {subj.aestheticBreakdown && (
-                          <div className="px-4 py-3 bg-[#191816] border-t border-[#2C2A26] flex items-start gap-2.5 text-xs text-[#ECEAE4]/90 leading-relaxed">
-                            <Sparkles className="w-4 h-4 text-[#E5A93C] shrink-0 mt-0.5" />
-                            <div>
-                              <span className="font-mono text-[10px] uppercase tracking-wider text-[#E5A93C] block mb-0.5">
-                                Forensic &amp; Aesthetic Analysis
-                              </span>
-                              <p className="text-xs text-[#C7C4BC] leading-relaxed">
-                                {subj.aestheticBreakdown}
-                              </p>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-          {/* 3-Column Evidence Breakdown: OCR Text, Visual Entities, Grounded Web Sources & Verified Visual/Web Matches */}
-          <div className="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-[#312F2B]">
-            {/* Col 1: OCR & Visual Clues */}
-            <div className="p-3.5 sm:p-5 space-y-3">
-              <h4 className="text-xs font-mono font-medium text-[#A6A29A]">
-                DETECTED WATERMARKS, OCR &amp; VISUAL CLUES
-              </h4>
-              {imageGeminiReport.visibleTextAndLogos.length > 0 && (
-                <div className="space-y-1">
-                  <span className="text-[11px] font-mono text-[#D97757] block">
-                    On-Image Text / Watermarks:
-                  </span>
-                  <ul className="space-y-1 text-xs font-mono text-[#ECEAE4]">
-                    {imageGeminiReport.visibleTextAndLogos.map((txt, idx) => (
-                      <li key={idx}>{txt}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              <div className="space-y-1.5 text-xs text-[#ECEAE4] leading-relaxed">
-                {imageGeminiReport.visualClues.peopleOrCharacters.length > 0 && (
-                  <p>
-                    <span className="text-[#A6A29A]">Subjects: </span>
-                    {imageGeminiReport.visualClues.peopleOrCharacters.join(' · ')}
-                  </p>
-                )}
-                {imageGeminiReport.visualClues.locationsOrSettings.length > 0 && (
-                  <p>
-                    <span className="text-[#A6A29A]">Environment: </span>
-                    {imageGeminiReport.visualClues.locationsOrSettings.join(' · ')}
-                  </p>
-                )}
-                {imageGeminiReport.visualClues.mediaOrGameElements.length > 0 && (
-                  <p>
-                    <span className="text-[#A6A29A]">Platform / Format: </span>
-                    {imageGeminiReport.visualClues.mediaOrGameElements.join(' · ')}
-                  </p>
-                )}
-              </div>
-            </div>
-
-            {/* Col 2: Grounded Web Sources & Search Queries */}
-            <div className="p-3.5 sm:p-5 space-y-3">
-              <h4 className="text-xs font-mono font-medium text-[#A6A29A]">
-                VERIFIED WEB ORIGINS &amp; SLUG QUERIES
-              </h4>
-              {(() => {
-                const verifiedGrounded = imageGeminiReport.groundedLinks.filter(
-                  (l) => !isFakeGenericSearchUrl(l.uri)
-                );
-                return verifiedGrounded.length > 0 ? (
-                  <div className="divide-y divide-[#312F2B]">
-                    {verifiedGrounded.slice(0, 6).map((link, idx) => (
-                      <a
-                        key={idx}
-                        href={link.uri}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-2 group"
-                      >
-                        <div className="min-w-0">
-                          <p className="text-xs font-medium text-[#ECEAE4] group-hover:text-[#D97757] truncate transition-colors">
-                            {link.title}
-                          </p>
-                          <p className="text-[11px] font-mono text-[#A6A29A] truncate">
-                            {link.domain}
-                          </p>
-                        </div>
-                        <ExternalLink className="w-3.5 h-3.5 text-[#A6A29A] group-hover:text-[#D97757] shrink-0" />
-                      </a>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-xs text-[#6E6A63]">
-                    No direct indexed web page links returned for this still. Use the 1-click slug &amp; visual queries below.
-                  </p>
-                );
-              })()}
-
-              {imageGeminiReport.searchQueriesSuggested.length > 0 && (
-                <div className="pt-2 space-y-1.5">
-                  <span className="text-[11px] font-mono text-[#A6A29A] block">
-                    1-Click Verification Searches:
-                  </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {imageGeminiReport.searchQueriesSuggested.map((q, idx) => (
-                      <a
-                        key={idx}
-                        href={`https://www.google.com/search?q=${encodeURIComponent(q)}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-mono text-[#ECEAE4] hover:text-white bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] rounded transition-colors"
-                      >
-                        <Search className="w-2.5 h-2.5 text-[#D97757] shrink-0" />
-                        <span className="truncate max-w-[210px]">{q}</span>
-                      </a>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Col 3: Ranked Real Verified Visual & Web Matches for Still Image */}
-            <div className="p-3.5 sm:p-5 space-y-3">
-              {(() => {
-                const verifiedMatches = imageLensMatches.filter(
-                  (m) =>
-                    m &&
-                    m.url &&
-                    !isFakeGenericSearchUrl(m.url) &&
-                    evaluateSafeModeContent(
-                      {
-                        title: m.title,
-                        url: m.url,
-                        domain: m.domain,
-                        thumbnail: m.thumbnail,
-                      },
-                      globalSafeMode
-                    ).action !== 'hide'
-                );
-                return (
-                  <>
-                    <div className="flex items-center justify-between gap-2">
-                      <h4 className="text-xs font-mono font-medium text-[#A6A29A]">
-                        VISUAL &amp; WEB MATCHES ({verifiedMatches.length})
-                      </h4>
-                    </div>
-                    {verifiedMatches.length > 0 ? (
-                      <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
-                        {verifiedMatches.slice(0, 24).map((rawMatch, idx) => {
-                          const match = rawMatch as RankedStillLensMatch;
-                          const thumbSrc = resolveLensMatchThumbnail(
-                            match,
-                            [
-                              {
-                                id: 'standalone_image',
-                                formattedTime: 'Still Image',
-                                dataUrl: loadedImage.dataUrl,
-                              },
-                            ],
-                            idx
-                          );
-                          const handleBadge = extractSocialHandleBadge(match.url, match.title);
-                          const isVisuallyIdentical =
-                            Boolean(match.isVisuallyIdenticalMatch) ||
-                            match.matchBadgeLabel === '★ Identical Visual Match' ||
-                            match.matchRankTier === 1 ||
-                            (match.matchClassification === 'Complete Match' &&
-                              (match.similarityScore ?? 0) >= 94);
-                          const isExactQuotedPost =
-                            !isVisuallyIdentical &&
-                            (Boolean(match.isExactQuotedSlugMatch) ||
-                              match.matchBadgeLabel === 'Exact Quoted Post Match' ||
-                              match.matchRankTier === 2);
-                          const isSocialHighlight =
-                            /reddit\.com|redd\.it|pinterest\.|tiktok\.com|instagram\.com|x\.com|twitter\.com|tumblr\.com|deviantart\.com|artstation\.com/i.test(
-                              match.domain
-                            );
-                          const safeVerdict = evaluateSafeModeContent(
-                            {
-                              title: match.title,
-                              url: match.url,
-                              domain: match.domain,
-                              thumbnail: thumbSrc,
-                            },
-                            globalSafeMode
-                          );
-                          const shouldBlurMatchThumb = safeVerdict.action === 'blur';
-                          return (
-                            <a
-                              key={match.normalizedUrl || `${match.url}_${idx}`}
-                              href={match.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              data-testid={`standalone-lens-match-card-${idx}`}
-                              className={`flex items-center gap-3 p-2.5 rounded bg-[#141311] border transition-colors group ${
-                                isVisuallyIdentical
-                                  ? 'border-[#E5A93C]/70 hover:border-[#F4D078] shadow-[0_0_12px_rgba(229,169,60,0.12)]'
-                                  : isExactQuotedPost || isSocialHighlight
-                                  ? 'border-[#D97757]/45 hover:border-[#E5A93C]'
-                                  : 'border-[#312F2B] hover:border-[#D97757]/60'
-                              }`}
-                            >
-                              <div className="relative w-16 h-11 rounded-xs bg-[#1A1917] border border-[#312F2B] overflow-hidden shrink-0">
-                                <img
-                                  src={thumbSrc}
-                                  alt={`Visual match preview for ${match.title}`}
-                                  data-testid={`standalone-lens-match-thumbnail-${idx}`}
-                                  referrerPolicy="no-referrer"
-                                  onError={(e) => {
-                                    const imgEl = e.currentTarget;
-                                    if (imgEl.src !== loadedImage.dataUrl) {
-                                      imgEl.src = loadedImage.dataUrl;
-                                    }
-                                  }}
-                                  className={`w-full h-full object-cover transition-all duration-200 ${
-                                    shouldBlurMatchThumb
-                                      ? 'blur-md scale-110 brightness-75 group-hover:blur-none group-hover:brightness-100'
-                                      : ''
-                                  }`}
-                                />
-                                {shouldBlurMatchThumb && (
-                                  <span className="absolute inset-0 flex items-center justify-center bg-[#141311]/70 text-[8px] font-mono text-emerald-300 group-hover:opacity-0 transition-opacity">
-                                    🛡️ Blurred
-                                  </span>
-                                )}
-                              </div>
-                              <div className="min-w-0 flex-1 space-y-1">
-                                <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] font-mono">
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    {isVisuallyIdentical && (
-                                      <span
-                                        data-testid={`identical-visual-match-badge-${idx}`}
-                                        className="px-1.5 py-0.5 rounded bg-gradient-to-r from-[#E5A93C]/25 to-[#D4A853]/20 border border-[#E5A93C]/70 text-[#F4D078] text-[10px] font-semibold tracking-tight"
-                                      >
-                                        ★ Identical Visual Match
-                                      </span>
-                                    )}
-                                    {isExactQuotedPost && (
-                                      <span
-                                        data-testid={`exact-quoted-post-badge-${idx}`}
-                                        className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[10px] font-semibold tracking-tight"
-                                      >
-                                        Exact Quoted Post Match
-                                      </span>
-                                    )}
-                                    <span className="text-[#D97757] font-semibold">
-                                      {match.similarityScore ?? 96}% · {match.platform}
-                                    </span>
-                                    {handleBadge && (
-                                      <span className="px-1.5 py-0.2 rounded bg-[#E5A93C]/15 border border-[#E5A93C]/45 text-[#F4D078] text-[10px] font-semibold">
-                                        {handleBadge}
-                                      </span>
-                                    )}
-                                    {(match.cacheMeta || imageGeminiReport?.cacheMeta)?.cached && (
-                                      <span className="px-1.5 py-0.2 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-[10px] font-semibold">
-                                        Cached · {formatRelativeCacheAge((match.cacheMeta || imageGeminiReport?.cacheMeta)?.cachedAt)}
-                                      </span>
-                                    )}
-                                    {(match.cacheMeta || imageGeminiReport?.cacheMeta)?.isLegacyBuild && (
-                                      <span
-                                        title={`Cached on older build v${(match.cacheMeta || imageGeminiReport?.cacheMeta)?.sourceBuildVersion}`}
-                                        className="px-1.5 py-0.2 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[10px] font-semibold"
-                                      >
-                                        Older Build (v{(match.cacheMeta || imageGeminiReport?.cacheMeta)?.sourceBuildVersion})
-                                      </span>
-                                    )}
-                                  </div>
-                                  <span className="text-[#A6A29A] truncate">{match.domain}</span>
-                                </div>
-                                <p className="text-xs font-medium text-[#ECEAE4] group-hover:text-[#D97757] line-clamp-1 transition-colors">
-                                  {match.title}
-                                </p>
-                              </div>
-                            </a>
-                          );
-                        })}
-                      </div>
-                    ) : (
-                      <div className="p-3 rounded bg-[#141311] border border-[#2C2A26] text-xs text-[#A6A29A] space-y-1">
-                        <p className="font-medium text-[#ECEAE4]">
-                          No Direct Social / Web Post Indexed Yet
-                        </p>
-                        <p className="text-[11px] text-[#8E8A82] leading-relaxed">
-                          Zero fake search placeholders generated. Use the 1-click verification queries or external reverse image lookup tools to inspect unindexed archives.
-                        </p>
-                      </div>
-                    )}
-                  </>
-                );
-              })()}
-            </div>
-          </div>
+          {/* 3-Column Evidence Breakdown & Verified-First Visual/Web Matches Grid */}
+          <ImageMatchesEvidenceGrid
+            report={imageGeminiReport}
+            matches={imageLensMatches}
+            fallbackImageDataUrl={loadedImage.dataUrl}
+            globalSafeMode={globalSafeMode}
+          />
 
           {/* Expanded Web Intelligence & Cross-Platform Footprint for Still Image */}
           {(() => {

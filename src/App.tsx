@@ -10,7 +10,6 @@ import {
   FileJson,
   Check,
   Settings,
-  Wrench,
   Zap,
   ShieldCheck,
   Layers,
@@ -21,21 +20,13 @@ import {
   Wand2,
   ZoomIn,
   X,
-  Code2,
   Scissors,
   Clock,
-  Image as ImageIcon,
   Download,
-  HelpCircle,
   FileSpreadsheet,
-  Activity,
   AlertTriangle,
-  ChevronLeft,
-  ChevronRight,
   ChevronDown,
   Tag,
-  Compass,
-  Globe,
 } from 'lucide-react';
 import {
   AggregatedLensMatch,
@@ -47,7 +38,6 @@ import {
   FilmstripFilterMode,
   ForensicZoomSnapshot,
   FrameCountOption,
-  FrameMatchPayload,
   FrameRegionAnnotation,
   GeminiDetectiveReport,
   HistoryRetentionPolicy,
@@ -62,12 +52,10 @@ import {
   VideoBookmark,
 } from './types/frametrace';
 import {
-  aggregateAndRankLensMatches,
   buildForensicMetadataCsv,
   buildForensicMetadataJson,
   buildMarkdownReport,
   buildSessionExportJson,
-  computeExponentialBackoffDelayMs,
   computeGeminiQuotaTelemetry,
   computeMagnifierLensTransform,
   computeMagnifierSnapshotCropRect,
@@ -83,10 +71,8 @@ import {
   findNearestKeyframeForScrubber,
   formatSourceMonitorResolutionDisplay,
   formatTimestamp,
-  formatVideoMetadataSummary,
   getHighContrastVideoFilter,
   inferVideoMimeType,
-  isGeminiRateLimitResponse,
   LoadedVideoMetadata,
   normalizeVideoTrimRange,
   resolveBookmarkTooltipPreview,
@@ -137,6 +123,22 @@ import { Filmstrip } from './components/Filmstrip';
 import { CropModal } from './components/CropModal';
 import { ResultsDashboard } from './components/ResultsDashboard';
 import { SettingsDrawer } from './components/SettingsDrawer';
+import { UpdateReadyBanner } from './components/UpdateReadyBanner';
+import { HeaderVersionPill } from './components/HeaderVersionPill';
+import { StudioFooter } from './components/workspace/StudioFooter';
+import { SecretAccessModal } from './components/workspace/SecretAccessModal';
+import { WorkstationHeaderStrip } from './components/workspace/WorkstationHeaderStrip';
+import { ZoomSnapshotsStrip } from './components/workspace/ZoomSnapshotsStrip';
+import { useViewport } from './hooks/useViewport';
+import {
+  DEFAULT_SAMPLE_VIDEO_URL,
+  DEFAULT_SAMPLE_FILENAME,
+  DEFAULT_SAMPLE_SIZE_BYTES,
+  INITIAL_SAMPLE_BOOKMARKS,
+  getSamplePosterForTime,
+  INITIAL_SAMPLE_REPORT,
+  INITIAL_SAMPLE_LENS_MATCHES,
+} from './data/sampleDemoData';
 import { HistorySidebar } from './components/HistorySidebar';
 import { D3ScrubberHeatmap } from './components/D3ScrubberHeatmap';
 import { CodebaseDetailsView } from './components/CodebaseDetailsView';
@@ -167,327 +169,6 @@ const LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY = 'frametrace_devtools_unlocked_v1';
 const LOCAL_STORAGE_SONGS_UNLOCKED_KEY = 'frametrace_songs_unlocked_v1';
 const AUTOSAVE_INTERVAL_MS = 15_000;
 const MAX_GEMINI_BACKOFF_RETRIES = 3;
-
-const DEFAULT_SAMPLE_VIDEO_URL = '/sample/marvel_doomsday_trailer.mp4';
-const DEFAULT_SAMPLE_FILENAME = 'marvel_doomsday_trailer.mp4';
-const DEFAULT_SAMPLE_SIZE_BYTES = 14908571;
-
-const INITIAL_SAMPLE_BOOKMARKS: VideoBookmark[] = [
-  {
-    id: 'bm_sample_1',
-    timestamp: 48.0,
-    formattedTime: '00:48.0',
-    label: 'Doctor Doom Mask Reveal',
-    thumbnailDataUrl: '/sample/frames/doomsday_5.jpg',
-    createdAt: '2026-11-28T05:00:00.000Z',
-  },
-  {
-    id: 'bm_sample_2',
-    timestamp: 110.0,
-    formattedTime: '01:50.0',
-    label: 'X-Mansion Incursion Sequence',
-    thumbnailDataUrl: '/sample/frames/doomsday_3.jpg',
-    createdAt: '2026-11-28T05:01:00.000Z',
-  },
-];
-
-function getSamplePosterForTime(timestamp: number): string {
-  if (timestamp < 38) return '/sample/frames/doomsday_1.jpg';
-  if (timestamp < 56) return '/sample/frames/doomsday_5.jpg';
-  if (timestamp < 75) return '/sample/frames/doomsday_2.jpg';
-  if (timestamp < 98) return '/sample/frames/doomsday_6.jpg';
-  if (timestamp < 124) return '/sample/frames/doomsday_3.jpg';
-  return '/sample/frames/doomsday_4.jpg';
-}
-
-const INITIAL_SAMPLE_REPORT: GeminiDetectiveReport = {
-  likelyTitle: 'Avengers: Doomsday — Official Theatrical Trailer (Marvel Studios, Dec 2026)',
-  likelyCreatorOrSource: 'Marvel Studios / Directed by Anthony & Joe Russo',
-  confidenceLevel: 'High',
-  executiveSummary:
-    'The extracted live-action keyframes match the official theatrical trailer for Marvel Studios\' "Avengers: Doomsday" (releasing December 2026), featuring Doctor Doom (Victor von Doom) in his emerald hooded cloak and brushed steel armor, the X-Mansion courtyard battle, Thor wielding Mjolnir amid atmospheric lightning, and the emerald-and-silver Avengers: Doomsday title card.',
-  visibleTextAndLogos: [
-    'MARVEL STUDIOS · AVENGERS: DOOMSDAY',
-    'DECEMBER 2026',
-    'MARVEL © 2026 MARVEL',
-  ],
-  spokenQuotesOrLyrics: [
-    'Every timeline you fought to save leads to the same throne.',
-    'New mask. Same task. The incursion has already begun.',
-    'There is no multiverse without order — only Doomsday.',
-  ],
-  visualClues: {
-    peopleOrCharacters: [
-      'Victor von Doom / Doctor Doom (emerald hooded cloak & metallic gauntlets)',
-      'Thor Odinson summoning Mjolnir in lightning storm',
-      'X-Men & Avengers defenders at the X-Mansion courtyard',
-    ],
-    locationsOrSettings: [
-      'Citadel throne room with Doctor Doom in emerald cloak',
-      'X-Mansion estate courtyard under fiery incursion sky',
-      'Storm-lit battleground with Mjolnir lightning',
-    ],
-    mediaOrGameElements: [
-      '2.39:1 Cinemascope live-action theatrical master (1146×480, 24 fps)',
-      'Emerald-and-silver Avengers emblem & DECEMBER 2026 title card',
-    ],
-  },
-  searchQueriesSuggested: [
-    'Marvel Studios Avengers Doomsday official trailer December 2026',
-    'Doctor Doom Robert Downey Jr Russo Brothers Avengers Doomsday trailer',
-    'Avengers Doomsday 4K ProRes theatrical trailer breakdown',
-  ],
-    groundedLinks: [
-    {
-      title: 'Avengers: Doomsday — Official Marvel Studios Movie Page',
-      uri: 'https://www.marvel.com/movies/avengers-doomsday',
-      domain: 'marvel.com',
-    },
-    {
-      title: 'Marvel Studios\' Avengers: Doomsday | Official Trailer on YouTube',
-      uri: 'https://www.youtube.com/watch?v=Wb8Tq_HD4E8',
-      domain: 'youtube.com',
-    },
-    {
-      title: 'Avengers: Doomsday | Theatrical Trailer [4K ProRes Archive]',
-      uri: 'https://archive.org/details/avengers-doomsday-trailer-5-4k-prores',
-      domain: 'archive.org',
-    },
-  ],
-  analyzedWithVideoAudio: true,
-  searchMode: 'deepsearch',
-  hybridSearchMode: 'auto',
-  confidenceScore: 96,
-  detectedContentCategory: 'live-action',
-  extractedHandles: ['@MarvelStudios', '@Russo_Brothers', '@Avengers'],
-  earlyExitTriggered: true,
-  earlyExitReason:
-    'Tier 1 achieved 96% confidence & 4 mathematically verified thumbnail matches (0 extra quota spent)',
-  authenticityAssessment:
-    'Verified authentic 2.39:1 Cinemascope theatrical trailer master (24 fps) from Marvel Studios with unmodified color grading, original spatial audio track, and zero synthetic frame interpolation.',
-  matchVariants: [
-    {
-      title: 'Marvel Studios\' Avengers: Doomsday — Official Theatrical Trailer (4K Master)',
-      matchType: 'Complete Match',
-      sourceOrPlatform: 'YouTube / Marvel Entertainment',
-      notes: '100% full-video frame sequence match across all 3,622 frames (00:00.0 – 02:30.9).',
-    },
-    {
-      title: 'Avengers: Doomsday — Doctor Doom & X-Mansion Courtyard Scene Clips',
-      matchType: 'Partial Match',
-      sourceOrPlatform: 'Marvel.com / Entertainment Press',
-      notes: 'Matches isolated mid-trailer dramatic sequences (00:26.4 – 01:34.3) used in press syndication.',
-    },
-    {
-      title: 'Avengers: Doomsday Frame-by-Frame Easter Eggs, Breakdown & Vertical Cuts',
-      matchType: 'Edited / Remixed Version',
-      sourceOrPlatform: 'Reddit / TikTok / Film Commentary',
-      notes: 'Edited commentary cuts, 9:16 social crops, and annotated freeze-frame breakdowns.',
-    },
-  ],
-  deepSearchMetrics: {
-    totalFramesScanned: 3622,
-    timelineCoverage: 'Full Timeline (1%–99%)',
-    sceneTransitionsDetected: 6,
-    authenticityScore: 99,
-    processingTimeMs: 640,
-    completeMatchesFound: 2,
-    partialMatchesFound: 1,
-    editedVersionsFound: 1,
-  },
-  webIntelligence: {
-    firstSeenOrReleaseDate: 'December 2026 (Theatrical Release) · Official Trailer Premiered 2026',
-    mediaFormatAndGenre: 'Sci-Fi / Superhero Action Feature Film (2.39:1 Cinemascope, 24 fps)',
-    officialDistributorOrNetwork: 'Marvel Studios / Walt Disney Studios Motion Pictures',
-    castAndKeyCredits: [
-      'Robert Downey Jr. (Victor von Doom / Doctor Doom)',
-      'Chris Hemsworth (Thor Odinson)',
-      'Anthony & Joe Russo (Directors)',
-      'Stephen McFeely (Screenplay)',
-      'Kevin Feige (Producer)',
-    ],
-    publicReceptionOrViralContext:
-      'Surpassed 140M+ cross-platform trailer views in 24 hours across YouTube, X, and TikTok, sparking widespread entertainment press coverage and r/marvelstudios frame-by-frame breakdowns of the Doctor Doom mask reveal and X-Mansion incursion sequence.',
-    webMentions: [
-      {
-        title: 'Avengers: Doomsday — Official Movie Page, Synopsis & Theatrical Release Details',
-        sourceName: 'Marvel.com',
-        category: 'Official Release',
-        publishedOrSeenDate: 'December 2026 Release',
-        snippet:
-          'Official Marvel Studios theatrical portal featuring full trailer stream, cast credits, and December 2026 theatrical release schedule.',
-        url: 'https://www.marvel.com/movies/avengers-doomsday',
-      },
-      {
-        title: "Marvel Studios' Avengers: Doomsday | Official Theatrical Trailer (4K Master)",
-        sourceName: 'YouTube · Marvel Entertainment',
-        category: 'Official Release',
-        publishedOrSeenDate: '2026 Trailer Premiere',
-        snippet:
-          'Verified 2.39:1 4K theatrical trailer broadcast showing Victor von Doom, the X-Mansion incursion battle, and the December 2026 title slate.',
-        url: 'https://www.youtube.com/watch?v=Wb8Tq_HD4E8',
-      },
-      {
-        title: "Avengers: Doomsday Trailer Breakdown — Russo Brothers & Doctor Doom's Multiverse Incursion",
-        sourceName: 'Variety / Entertainment Press',
-        category: 'News & Press',
-        publishedOrSeenDate: '2026 Press Coverage',
-        snippet:
-          'Industry coverage analyzing Anthony and Joe Russo’s return to Marvel Studios, Robert Downey Jr.’s Doctor Doom armor design, and X-Mansion visual clues.',
-        url: 'https://news.google.com/search?q=Avengers%20Doomsday%20Marvel%20Studios%20Trailer',
-      },
-      {
-        title: '[Megathread] Avengers: Doomsday Official Trailer — Frame-by-Frame Easter Eggs & Timestamps',
-        sourceName: 'Reddit · r/marvelstudios',
-        category: 'Social & Community',
-        publishedOrSeenDate: 'Active Community Thread',
-        snippet:
-          'Community discussion thread cataloging all 6 major scene transitions, Citadel throne architecture, and Mjolnir lightning keyframes.',
-        url: 'https://www.reddit.com/search/?q=Avengers%20Doomsday%20Official%20Trailer',
-      },
-      {
-        title: 'Avengers: Doomsday (2026) — Full Cast, Crew, Technical Specs & Production Trivia',
-        sourceName: 'IMDb & Wikipedia Index',
-        category: 'Database & Wiki',
-        publishedOrSeenDate: 'Updated 2026',
-        snippet:
-          'Comprehensive production database listing cast credits, 2.39:1 Dolby Vision / IMAX aspect ratio specifications, and filming locations.',
-        url: 'https://www.imdb.com/find/?q=Avengers%20Doomsday',
-      },
-      {
-        title: 'Avengers: Doomsday Trailer [4K ProRes Theatrical Master Preservation]',
-        sourceName: 'Internet Archive',
-        category: 'Official Release',
-        publishedOrSeenDate: 'Archival Master',
-        snippet:
-          'Uncompressed preservation mirror of the 24 fps theatrical preview trailer used for frame-accurate keyframe forensics.',
-        url: 'https://archive.org/details/avengers-doomsday-trailer-5-4k-prores',
-      },
-    ],
-    crossPlatformFootprint: [
-      {
-        platform: 'YouTube',
-        status: 'Official Trailer & Breakdowns',
-        matchCountEstimate: 'Full & Clipped Videos',
-        searchUrl: 'https://www.youtube.com/results?search_query=Avengers+Doomsday+Official+Trailer',
-      },
-      {
-        platform: 'Google News',
-        status: 'Entertainment Press & Reviews',
-        matchCountEstimate: 'News Articles',
-        searchUrl: 'https://news.google.com/search?q=Avengers+Doomsday+Marvel+Studios',
-      },
-      {
-        platform: 'Reddit',
-        status: 'r/marvelstudios Threads',
-        matchCountEstimate: 'Community Posts',
-        searchUrl: 'https://www.reddit.com/search/?q=Avengers+Doomsday+Trailer',
-      },
-      {
-        platform: 'X / Twitter',
-        status: 'Viral Clips & Reactions',
-        matchCountEstimate: 'Social Reposts',
-        searchUrl: 'https://x.com/search?q=Avengers%20Doomsday',
-      },
-      {
-        platform: 'TikTok',
-        status: '9:16 Edits & Easter Eggs',
-        matchCountEstimate: 'Short-Form Cuts',
-        searchUrl: 'https://www.tiktok.com/search?q=Avengers%20Doomsday%20trailer',
-      },
-      {
-        platform: 'IMDb / Wiki',
-        status: 'Cast & Production Specs',
-        matchCountEstimate: 'Database Entry',
-        searchUrl: 'https://www.imdb.com/find/?q=Avengers%20Doomsday',
-      },
-      {
-        platform: 'Internet Archive',
-        status: '4K ProRes Masters',
-        matchCountEstimate: 'Archival Media',
-        searchUrl: 'https://archive.org/search?query=Avengers+Doomsday',
-      },
-    ],
-  },
-};
-
-const INITIAL_SAMPLE_LENS_MATCHES: AggregatedLensMatch[] = [
-  {
-    url: 'https://www.youtube.com/watch?v=Wb8Tq_HD4E8',
-    normalizedUrl: 'youtube.com/watch?v=Wb8Tq_HD4E8',
-    title: 'Marvel Studios\' Avengers: Doomsday — Official Trailer (December 2026)',
-    domain: 'youtube.com',
-    platform: 'YouTube',
-    thumbnail: '/sample/frames/doomsday_1.jpg',
-    hits: 6,
-    totalFrames: 6,
-    matchedTimestamps: ['00:28.0', '00:48.0', '01:05.0', '01:26.0', '01:50.0', '02:18.0'],
-    matchedFrameIds: [],
-    bestPosition: 1,
-    matchClassification: 'Complete Match',
-    similarityScore: 99,
-    verifiedVisualMatchPercent: 98,
-    thumbnailHammingDistance: 1,
-    publishedDate: '2026-07-26',
-    isEarliestKnownSource: true,
-    isMostFramesMatched: true,
-  },
-  {
-    url: 'https://archive.org/details/avengers-doomsday-trailer-5-4k-prores',
-    normalizedUrl: 'archive.org/details/avengers-doomsday-trailer-5-4k-prores',
-    title: 'Avengers: Doomsday | Trailer #5 [4K ProRes 7.1 Atmos Master] — Internet Archive',
-    domain: 'archive.org',
-    platform: 'News & Web',
-    thumbnail: '/sample/frames/doomsday_5.jpg',
-    hits: 6,
-    totalFrames: 6,
-    matchedTimestamps: ['00:28.0', '00:48.0', '01:05.0', '01:26.0', '01:50.0', '02:18.0'],
-    matchedFrameIds: [],
-    bestPosition: 1,
-    matchClassification: 'Complete Match',
-    similarityScore: 98,
-    verifiedVisualMatchPercent: 96,
-    thumbnailHammingDistance: 2,
-    publishedDate: '2026-07-27',
-    isMostFramesMatched: true,
-  },
-  {
-    url: 'https://www.reddit.com/r/MarvelStudios/comments/avengers_doomsday_trailer_breakdown/',
-    normalizedUrl: 'reddit.com/r/marvelstudios/comments/avengers_doomsday_trailer_breakdown',
-    title: 'Avengers: Doomsday Trailer Frame-by-Frame Easter Eggs & Doctor Doom Breakdown — r/MarvelStudios',
-    domain: 'reddit.com',
-    platform: 'Reddit',
-    thumbnail: '/sample/frames/doomsday_3.jpg',
-    hits: 4,
-    totalFrames: 6,
-    matchedTimestamps: ['00:28.0', '01:05.0', '01:26.0', '01:50.0'],
-    matchedFrameIds: [],
-    bestPosition: 2,
-    matchClassification: 'Edited / Remixed Version',
-    similarityScore: 86,
-    verifiedVisualMatchPercent: 91,
-    thumbnailHammingDistance: 6,
-    publishedDate: '2026-07-28',
-  },
-  {
-    url: 'https://www.marvel.com/movies/avengers-doomsday',
-    normalizedUrl: 'marvel.com/movies/avengers-doomsday',
-    title: 'Avengers: Doomsday (December 2026) — Cast, Russo Brothers Direction & Official Stills | Marvel.com',
-    domain: 'marvel.com',
-    platform: 'News & Web',
-    thumbnail: '/sample/frames/doomsday_6.jpg',
-    hits: 3,
-    totalFrames: 6,
-    matchedTimestamps: ['00:28.0', '01:05.0', '02:18.0'],
-    matchedFrameIds: [],
-    bestPosition: 3,
-    matchClassification: 'Partial Match',
-    similarityScore: 79,
-    verifiedVisualMatchPercent: 88,
-    thumbnailHammingDistance: 8,
-    publishedDate: '2026-07-26',
-  },
-];
 
 export default function App() {
   // Video & Upload State (starts empty with a clean dropzone; demo trailer loads on demand)
@@ -614,9 +295,16 @@ export default function App() {
   const [hasGeminiKey, setHasGeminiKey] = useState<boolean>(true);
   const [history, setHistory] = useState<SearchHistoryItem[]>([]);
   const [retentionPolicy, setRetentionPolicy] = useState<HistoryRetentionPolicy>('keep_all');
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth < 1024 : false
-  );
+  const viewport = useViewport();
+  const prevIsCompactRef = useRef<boolean>(viewport.isCompact);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => viewport.isCompact);
+
+  useEffect(() => {
+    if (prevIsCompactRef.current !== viewport.isCompact) {
+      prevIsCompactRef.current = viewport.isCompact;
+      setIsSidebarCollapsed(viewport.isCompact);
+    }
+  }, [viewport.isCompact]);
   const [activeHistoryId, setActiveHistoryId] = useState<string | null>(null);
   const [restoredHistoryNotice, setRestoredHistoryNotice] = useState<string | null>(null);
   const [restoredHistoryTrace, setRestoredHistoryTrace] = useState<{
@@ -3658,8 +3346,7 @@ export default function App() {
   };
 
   const isCompactMagnifierViewport =
-    magnifierPointer.viewportWidth < 500 ||
-    (typeof window !== 'undefined' && window.innerWidth < 640);
+    magnifierPointer.viewportWidth < 500 || viewport.isPhone || viewport.isCoarsePointer;
   const activeMonitorLensSize = isCompactMagnifierViewport ? 116 : 184;
 
   const magnifierTransform = computeMagnifierLensTransform({
@@ -3692,8 +3379,7 @@ export default function App() {
 
       const ptr = pointerOverride || magnifierPointerRef.current;
       const isCompactPtr =
-        ptr.viewportWidth < 500 ||
-        (typeof window !== 'undefined' && window.innerWidth < 640);
+        ptr.viewportWidth < 500 || viewport.isPhone || viewport.isCoarsePointer;
       const transform = computeMagnifierLensTransform({
         normX: ptr.normX,
         normY: ptr.normY,
@@ -3874,7 +3560,11 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-screen max-w-full overflow-x-hidden bg-[#1A1917] text-[#ECEAE4] flex flex-col">
+    <div
+      data-device-class={viewport.deviceClass}
+      data-orientation={viewport.orientation}
+      className="min-h-[100dvh] max-w-full overflow-x-clip bg-[#1A1917] text-[#ECEAE4] flex flex-col"
+    >
       {/* Professional Startup Screen Tailored to FrameTrace Forensics Engine */}
       <StartupSplashScreen
         isVisible={showStartupScreen}
@@ -3882,7 +3572,7 @@ export default function App() {
       />
 
       {/* Top Bar Contract: 3 Zones separated by responsive gap */}
-      <header className="h-14 px-3 sm:px-6 border-b border-[#2A2824] bg-[#141311] flex items-center justify-between gap-2 sm:gap-8 shrink-0">
+      <header className="sticky top-0 z-30 h-14 safe-area-px sm:px-6 border-b border-[#2A2824] bg-[#141311] flex items-center justify-between gap-2 sm:gap-8 shrink-0">
         {/* Zone 1: Brand Emblem + Single text element wordmark (2s Long-Press Easter Egg unlocks Developer & Pro Studio) */}
         <div className="flex items-center gap-2 shrink-0">
           <a
@@ -3918,6 +3608,8 @@ export default function App() {
             />
             <span>FrameTrace</span>
           </a>
+
+          <HeaderVersionPill />
 
           {(isSongsUnlocked || isDevUnlocked) && (
             <button
@@ -3991,7 +3683,7 @@ export default function App() {
             onClick={() => setIsSidebarCollapsed((prev) => !prev)}
             data-testid="topbar-mobile-history-btn"
             aria-label="Toggle Past Traces History Drawer"
-            className="md:hidden inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-[#A6A29A] hover:text-[#ECEAE4] bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap shrink-0"
+            className="lg:hidden inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-[#A6A29A] hover:text-[#ECEAE4] bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Clock className="w-3.5 h-3.5 text-[#D97757]" />
             <span className="text-[11px] font-mono">{history.length}</span>
@@ -4107,6 +3799,8 @@ export default function App() {
         </div>
       </header>
 
+      <UpdateReadyBanner />
+
       {/* Mobile Quick-Jump Workspace Navigation Bar */}
       <nav
         aria-label="Mobile Section Quick Jump"
@@ -4180,6 +3874,41 @@ export default function App() {
               return next;
             });
           }}
+          onTogglePinHistoryItem={(idToToggle) => {
+            setHistory((prev) => {
+              const next = prev.map((item) =>
+                item.id === idToToggle ? { ...item, pinned: !item.pinned } : item
+              );
+              try {
+                localStorage.setItem(LOCAL_STORAGE_HISTORY_KEY, JSON.stringify(next));
+              } catch {
+                // ignore storage errors
+              }
+              return next;
+            });
+          }}
+          onClearUnpinnedHistory={() => {
+            setHistory((prev) => {
+              const kept = prev.filter((item) => Boolean(item.pinned));
+              if (activeHistoryId && !kept.some((item) => item.id === activeHistoryId)) {
+                setActiveHistoryId(kept[0]?.id || null);
+              }
+              try {
+                localStorage.setItem(LOCAL_STORAGE_HISTORY_KEY, JSON.stringify(kept));
+              } catch {
+                // ignore storage errors
+              }
+              return kept;
+            });
+          }}
+          onImportHistoryItems={(mergedItems) => {
+            setHistory(mergedItems);
+            try {
+              localStorage.setItem(LOCAL_STORAGE_HISTORY_KEY, JSON.stringify(mergedItems));
+            } catch {
+              // ignore storage errors
+            }
+          }}
           onClearHistory={() => {
             void clearAllHdFileScanSnapshots();
             setHistory([]);
@@ -4201,7 +3930,7 @@ export default function App() {
           ref={mainWorkspaceRef}
           tabIndex={-1}
           data-testid="main-workspace"
-          className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden px-3 sm:px-6 lg:px-8 py-3.5 sm:py-7 space-y-4 sm:space-y-6 max-w-[1220px] mx-auto w-full focus:outline-none"
+          className="flex-1 min-w-0 overflow-y-auto overflow-x-clip px-3 sm:px-6 lg:px-8 py-3.5 sm:py-7 space-y-4 sm:space-y-6 max-w-[1220px] 2xl:max-w-[1440px] mx-auto w-full focus:outline-none"
         >
           {/* Read-Only Shared Forensic Trace Banner when viewing a shared URL */}
           {isReadOnlySharedView && (
@@ -4249,341 +3978,31 @@ export default function App() {
             </div>
           )}
 
-           {/* Editorial Workspace Header, 3-Step Quick Guide & Modality Switcher */}
-          <div className="space-y-4 pb-4 border-b border-[#2A2824]">
-            <div className="flex flex-wrap items-start justify-between gap-4">
-              <div className="space-y-1.5">
-                <div className="flex items-center gap-2">
-                  <BrandLogoMark size={15} />
-                  <p className="text-[11px] sm:text-xs font-mono uppercase tracking-wider text-[#D97757] font-semibold">
-                    {studioWorkstationMode === 'describe'
-                      ? 'Search Engine'
-                      : studioWorkstationMode === 'image'
-                        ? 'Reverse Image Search Engine'
-                        : studioWorkstationMode === 'google'
-                          ? 'FrameTrace Search'
-                          : studioWorkstationMode === 'filetools'
-                            ? 'Local File & Media Tools'
-                            : studioWorkstationMode === 'codebase'
-                              ? 'Developer Source Architecture & Telemetry'
-                              : 'Reverse Video & Image Search Engine'}
-                  </p>
-                </div>
-                <h1 className="text-xl sm:text-3xl font-serif-editorial font-semibold text-[#ECEAE4] tracking-tight">
-                  {studioWorkstationMode === 'describe'
-                    ? 'Search Engine'
-                    : studioWorkstationMode === 'image'
-                      ? 'Find the Original Source of Any Image'
-                      : studioWorkstationMode === 'google'
-                        ? 'FrameTrace Search'
-                        : studioWorkstationMode === 'filetools'
-                          ? 'Local File & Media Tools'
-                          : studioWorkstationMode === 'codebase'
-                            ? 'Source Diagnostics & Codebase Dossier'
-                            : 'Find the Original Source of Any Video Clip'}
-                </h1>
-                <p className="text-xs sm:text-sm text-[#A6A29A] max-w-2xl leading-relaxed">
-                  {studioWorkstationMode === 'describe'
-                    ? 'Describe what you are looking for in plain words — visual traits, clothing, objects, setting, quotes, or year — and get ranked matches and verified web links.'
-                    : studioWorkstationMode === 'image'
-                      ? 'Upload, paste, or crop any still image or screenshot to identify its original source, creator, and matching appearances across the web.'
-                      : studioWorkstationMode === 'google'
-                        ? 'FrameTrace Search — Powered by FrameTrace Engine with All, Images, Videos, and News tabs plus a live Google companion window.'
-                        : studioWorkstationMode === 'filetools'
-                          ? 'Batch-convert local images cleanly and detect visual duplicates across folders with safe Recycle Bin cleanup.'
-                          : studioWorkstationMode === 'codebase'
-                            ? 'Live source architecture introspection, subsystem telemetry, and exportable 7-section executive engineering dossier.'
-                            : 'Upload a video or inspect extracted keyframes to identify the movie, show, creator, spoken quotes, and exact matching links across YouTube, TikTok, Reddit, and the web.'}
-                </p>
-              </div>
-              <div className="flex flex-col items-start sm:items-end gap-1.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  {(studioWorkstationMode === 'video' || studioWorkstationMode === 'dual') && hasLoadedVideo && (
-                    <div
-                      data-testid="active-clip-status-pill"
-                      className="px-2.5 py-1 rounded-md bg-[#22211E] border border-[#312F2B] text-xs font-mono text-[#A6A29A] inline-flex flex-wrap items-center gap-1.5"
-                    >
-                      <span>
-                        Active Clip: <span className="text-[#ECEAE4] font-semibold">{videoFilename}</span> ·{' '}
-                        {(videoSizeBytes / (1024 * 1024)).toFixed(1)} MB
-                      </span>
-                      <span
-                        title={videoAutoTags.rationale}
-                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#D97757]/15 border border-[#D97757]/45 text-[10px] font-mono font-semibold text-[#D97757]"
-                      >
-                        <Tag className="w-2.5 h-2.5 shrink-0" />
-                        <span>{videoAutoTags.primaryCategory}</span>
-                      </span>
-                    </div>
-                  )}
-                  <button
-                    type="button"
-                    data-testid="autosave-status-indicator"
-                    onClick={() => {
-                      setSettingsInitialTab('general');
-                      setIsSettingsOpen(true);
-                    }}
-                    title="Click to configure periodic session auto-save in Studio Settings"
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#141311] hover:bg-[#22211E] border border-[#2A2824] text-[11px] font-mono text-[#A6A29A] transition-colors cursor-pointer"
-                  >
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full ${
-                        isAutoSaveEnabled && retentionPolicy !== 'clear_on_close'
-                          ? 'bg-emerald-400'
-                          : 'bg-[#7E7A72]'
-                      }`}
-                    />
-                    <span>
-                      {isAutoSaveEnabled && retentionPolicy !== 'clear_on_close'
-                        ? lastAutoSavedAt
-                          ? `Saved ${new Date(lastAutoSavedAt).toLocaleTimeString([], {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}`
-                          : 'Auto-save ON'
-                        : 'Auto-save OFF'}
-                    </span>
-                  </button>
-                  {lastShortcutTriggered && (
-                    <span
-                      data-testid="shortcut-feedback-badge"
-                      className="px-2 py-0.5 rounded bg-[#D97757]/15 border border-[#D97757]/40 text-[11px] font-mono text-[#D97757] font-semibold"
-                    >
-                      {lastShortcutTriggered}
-                    </span>
-                  )}
-                </div>
-                {showDevTelemetry && (
-                  <div
-                    data-testid="studio-keyboard-shortcuts"
-                    className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-[#A6A29A]"
-                  >
-                    <span className="inline-flex items-center gap-1">
-                      <kbd className="px-1.5 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-[#ECEAE4]">
-                        Space
-                      </kbd>
-                      <span>Play/Pause</span>
-                    </span>
-                    <span aria-hidden="true" className="text-[#3E3B36]">
-                      ·
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <kbd className="px-1.5 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-[#ECEAE4]">
-                        C
-                      </kbd>
-                      <span>Capture Frame</span>
-                    </span>
-                    <span aria-hidden="true" className="text-[#3E3B36]">
-                      ·
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <kbd className="px-1.5 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-[#ECEAE4]">
-                        Enter
-                      </kbd>
-                      <span>Run Search</span>
-                    </span>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* 3-Step Visual Workflow Strip: Only rendered in Reverse Video Search mode */}
-            {(studioWorkstationMode === 'video' || studioWorkstationMode === 'dual') && (
-              <div
-                data-testid="reverse-video-quick-guide"
-                className="grid grid-cols-1 md:grid-cols-3 gap-2.5 p-3 rounded-lg bg-[#22211E]/90 border border-[#312F2B]"
-              >
-                <a
-                  href="#workspace"
-                  className="flex items-start gap-3 p-2.5 rounded-md bg-[#1A1917] hover:bg-[#262420] border border-[#2A2824] transition-colors"
-                >
-                  <span className="w-6 h-6 rounded-full bg-[#D97757]/20 border border-[#D97757]/50 text-[#D97757] font-mono text-xs font-bold inline-flex items-center justify-center shrink-0 mt-0.5">
-                    1
-                  </span>
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-[#ECEAE4]">Load or Preview Video</p>
-                    <p className="text-[11px] text-[#A6A29A] leading-snug mt-0.5">
-                      Upload an <code className="font-mono text-[#ECEAE4]">.mp4/.mov/.webm</code> clip or try the demo trailer below.
-                    </p>
-                  </div>
-                </a>
-
-                <a
-                  href="#filmstrip"
-                  className="flex items-start gap-3 p-2.5 rounded-md bg-[#1A1917] hover:bg-[#262420] border border-[#2A2824] transition-colors"
-                >
-                  <span className="w-6 h-6 rounded-full bg-[#D97757]/20 border border-[#D97757]/50 text-[#D97757] font-mono text-xs font-bold inline-flex items-center justify-center shrink-0 mt-0.5">
-                    2
-                  </span>
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-[#ECEAE4]">
-                      Review Keyframes ({selectedFramesCount} of {frames.length} Selected)
-                    </p>
-                    <p className="text-[11px] text-[#A6A29A] leading-snug mt-0.5">
-                      Smart extraction picks the clearest frames automatically, or click <strong>Capture Frame</strong> at any timestamp.
-                    </p>
-                  </div>
-                </a>
-
-                <a
-                  href="#results-dashboard"
-                  className="flex items-start gap-3 p-2.5 rounded-md bg-[#1A1917] hover:bg-[#262420] border border-[#2A2824] transition-colors"
-                >
-                  <span className="w-6 h-6 rounded-full bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 font-mono text-xs font-bold inline-flex items-center justify-center shrink-0 mt-0.5">
-                    3
-                  </span>
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-[#ECEAE4]">
-                      Run Search &amp; Read Findings
-                    </p>
-                    <p className="text-[11px] text-[#A6A29A] leading-snug mt-0.5">
-                      See the identified title, creator, verified links, and visual matches ({lensMatches.length} found).
-                    </p>
-                  </div>
-                </a>
-              </div>
-            )}
-
-            {/* Simple Workstation Mode Switcher: Reverse Video Search, Reverse Image Search, Describe & Match, or Songs */}
-            <div
-              data-testid="workstation-modality-switcher"
-              className="flex flex-wrap items-center justify-between gap-2"
-            >
-              <div
-                role="tablist"
-                aria-label="Select search mode"
-                className="grid grid-cols-2 sm:inline-flex sm:flex-wrap items-center w-full sm:w-auto gap-1 p-1 bg-[#141311] border border-[#312F2B] rounded-md"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  data-testid="workstation-mode-video-btn"
-                  aria-selected={studioWorkstationMode === 'video' || studioWorkstationMode === 'dual'}
-                  onClick={() => setStudioWorkstationMode('video')}
-                  className={`inline-flex items-center justify-center sm:justify-start gap-1.5 px-2.5 sm:px-3.5 py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
-                    studioWorkstationMode === 'video' || studioWorkstationMode === 'dual'
-                      ? 'bg-[#D97757] text-[#141311] font-semibold'
-                      : 'text-[#A6A29A] hover:text-[#ECEAE4]'
-                  }`}
-                >
-                  <Film className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">Reverse Video Search</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  data-testid="workstation-mode-image-btn"
-                  aria-selected={studioWorkstationMode === 'image'}
-                  onClick={() => setStudioWorkstationMode('image')}
-                  className={`inline-flex items-center justify-center sm:justify-start gap-1.5 px-2.5 sm:px-3.5 py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
-                    studioWorkstationMode === 'image'
-                      ? 'bg-[#D97757] text-[#141311] font-semibold'
-                      : 'text-[#A6A29A] hover:text-[#ECEAE4]'
-                  }`}
-                >
-                  <ImageIcon className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">Reverse Image Search</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  data-testid="workstation-mode-describe-btn"
-                  aria-selected={studioWorkstationMode === 'describe'}
-                  onClick={() => setStudioWorkstationMode('describe')}
-                  className={`inline-flex items-center justify-center sm:justify-start gap-1.5 px-2.5 sm:px-3.5 py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
-                    studioWorkstationMode === 'describe'
-                      ? 'bg-[#D97757] text-[#141311] font-semibold'
-                      : 'text-[#A6A29A] hover:text-[#ECEAE4]'
-                  }`}
-                >
-                  <Compass className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">Search Engine</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  data-testid="workstation-mode-google-btn"
-                  aria-selected={studioWorkstationMode === 'google'}
-                  onClick={() => setStudioWorkstationMode('google')}
-                  className={`inline-flex items-center justify-center sm:justify-start gap-1.5 px-2.5 sm:px-3.5 py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
-                    studioWorkstationMode === 'google'
-                      ? 'bg-[#C8A44A] text-[#141311] font-semibold'
-                      : 'text-[#A6A29A] hover:text-[#C8A44A]'
-                  }`}
-                >
-                  <Globe className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">Search</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  data-testid="workstation-mode-filetools-btn"
-                  aria-selected={studioWorkstationMode === 'filetools'}
-                  onClick={() => setStudioWorkstationMode('filetools')}
-                  className={`inline-flex items-center justify-center sm:justify-start gap-1.5 px-2.5 sm:px-3.5 py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
-                    studioWorkstationMode === 'filetools'
-                      ? 'bg-[#D4A853] text-[#141311] font-semibold'
-                      : 'text-[#A6A29A] hover:text-[#D4A853]'
-                  }`}
-                >
-                  <Wrench className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">File Tools</span>
-                </button>
-                {isSongsUnlocked && (
-                  <button
-                    type="button"
-                    role="tab"
-                    data-testid="workstation-mode-songs-btn"
-                    aria-selected={studioWorkstationMode === 'songs'}
-                    onClick={() => setStudioWorkstationMode('songs')}
-                    className={`col-span-2 sm:col-span-1 inline-flex items-center justify-center sm:justify-start gap-1.5 px-2.5 sm:px-3.5 py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
-                      studioWorkstationMode === 'songs'
-                        ? 'bg-[#1DB954] text-[#0b0e0c] font-bold shadow-[0_0_15px_rgba(29,185,84,0.35)]'
-                        : 'text-[#A6A29A] hover:text-[#1ed760]'
-                    }`}
-                  >
-                    <span>🎵 Songs</span>
-                  </button>
-                )}
-                {isDevUnlocked && (
-                  <button
-                    type="button"
-                    role="tab"
-                    data-testid="workstation-mode-codebase-btn"
-                    aria-selected={studioWorkstationMode === 'codebase'}
-                    onClick={() => {
-                      setStudioWorkstationMode('codebase');
-                      setIsCodebaseViewOpen(true);
-                    }}
-                    className={`col-span-2 sm:col-span-1 inline-flex items-center justify-center sm:justify-start gap-1.5 px-2.5 sm:px-3.5 py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
-                      studioWorkstationMode === 'codebase'
-                        ? 'bg-[#D4A853] text-[#141311] font-semibold'
-                        : 'text-[#A6A29A] hover:text-[#D4A853]'
-                    }`}
-                  >
-                    <span>&lt;/&gt; Source Diagnostics</span>
-                  </button>
-                )}
-              </div>
-
-              {showSearchResultsSection &&
-                studioWorkstationMode !== 'image' &&
-                studioWorkstationMode !== 'describe' &&
-                studioWorkstationMode !== 'songs' &&
-                studioWorkstationMode !== 'google' &&
-                studioWorkstationMode !== 'filetools' &&
-                studioWorkstationMode !== 'codebase' && (
-                  <div className="flex items-center gap-3">
-                    <a
-                      href="#results-dashboard"
-                      className="inline-flex items-center gap-1.5 text-xs font-mono text-emerald-400 hover:text-emerald-300 underline underline-offset-4"
-                    >
-                      <span>Jump to Search Results ↓</span>
-                    </a>
-                  </div>
-                )}
-            </div>
-          </div>
+          {/* Editorial Workspace Header, 3-Step Quick Guide & Modality Switcher */}
+          <WorkstationHeaderStrip
+            studioWorkstationMode={studioWorkstationMode}
+            hasLoadedVideo={hasLoadedVideo}
+            videoFilename={videoFilename}
+            videoSizeBytes={videoSizeBytes}
+            videoAutoTags={videoAutoTags}
+            isAutoSaveEnabled={isAutoSaveEnabled}
+            retentionPolicy={retentionPolicy}
+            lastAutoSavedAt={lastAutoSavedAt}
+            lastShortcutTriggered={lastShortcutTriggered}
+            showDevTelemetry={showDevTelemetry}
+            selectedFramesCount={selectedFramesCount}
+            totalFramesCount={frames.length}
+            lensMatchesCount={lensMatches.length}
+            isSongsUnlocked={isSongsUnlocked}
+            isDevUnlocked={isDevUnlocked}
+            showSearchResultsSection={showSearchResultsSection}
+            onOpenAutoSaveSettings={() => {
+              setSettingsInitialTab('general');
+              setIsSettingsOpen(true);
+            }}
+            onChangeMode={setStudioWorkstationMode}
+            onOpenCodebaseView={() => setIsCodebaseViewOpen(true)}
+          />
 
           {/* Hi-Fi Studio Music Player — kept mounted when Songs unlocked so selecting a new video or performing a reverse image search never resets playlist state */}
           {isSongsUnlocked && (
@@ -5790,86 +5209,18 @@ export default function App() {
               )}
 
               {/* Persistent Saved Forensic Zoom Snapshots Strip below Source Monitor Viewport */}
-              {frames.some((f) => Array.isArray(f.zoomSnapshots) && f.zoomSnapshots.length > 0) && (
-                <div
-                  data-testid="source-monitor-zoom-snapshots-strip"
-                  className="px-3.5 sm:px-5 py-2.5 bg-[#141311] border-t border-sky-500/35 space-y-2"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
-                    <span className="inline-flex items-center gap-1.5 text-sky-300 font-semibold">
-                      <ZoomIn className="w-3.5 h-3.5 text-sky-400" />
-                      <span>
-                        SAVED FORENSIC ZOOM SNAPSHOTS (
-                        {frames.reduce((acc, f) => acc + (f.zoomSnapshots?.length || 0), 0)})
-                      </span>
-                    </span>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[#A6A29A] text-[10px] hidden sm:inline">
-                        Included in multi-page PDF dossier · Click any snapshot to jump to frame
-                      </span>
-                      <button
-                        type="button"
-                        onClick={handleExportPdfReport}
-                        data-testid="zoom-snapshots-export-forensic-report-btn"
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#D97757]/20 hover:bg-[#D97757]/30 border border-[#D97757]/60 text-[10px] font-mono font-semibold text-[#F4E3DC] transition-colors cursor-pointer"
-                      >
-                        <Download className="w-3 h-3 text-[#D97757]" />
-                        <span>Export Forensic Report (PDF)</span>
-                      </button>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2.5 overflow-x-auto pb-1">
-                    {frames.flatMap((f, fIdx) =>
-                      (f.zoomSnapshots || []).map((snap) => (
-                        <div
-                          key={snap.id}
-                          data-testid={`source-monitor-zoom-snapshot-card-${snap.id}`}
-                          className="shrink-0 w-44 rounded bg-[#1A1917] border border-[#312F2B] hover:border-sky-400/60 overflow-hidden flex items-center gap-2 p-1.5 transition-colors"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setCurrentPlayerTime(f.timestamp);
-                              if (videoRef.current) {
-                                videoRef.current.currentTime = f.timestamp;
-                              }
-                              setHighlightedKeyframeId(f.id);
-                            }}
-                            className="w-14 h-10 rounded bg-black border border-[#2A2824] overflow-hidden shrink-0 cursor-pointer"
-                          >
-                            <img
-                              src={snap.dataUrl}
-                              alt={snap.label}
-                              referrerPolicy="no-referrer"
-                              className="w-full h-full object-cover"
-                            />
-                          </button>
-                          <div className="min-w-0 flex-1 space-y-0.5 text-[10px] font-mono">
-                            <p className="text-sky-300 font-semibold truncate">
-                              Frame #{String(fIdx + 1).padStart(2, '0')} · {f.formattedTime}
-                            </p>
-                            <p className="text-[#ECEAE4] truncate">
-                              {snap.zoomFactor}× @ X:{Math.round(snap.normX * 100)}% Y:
-                              {Math.round(snap.normY * 100)}%
-                            </p>
-                            <p className="text-[#A6A29A] text-[9px]">
-                              {snap.width}×{snap.height} px
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteZoomSnapshot(f.id, snap.id)}
-                            aria-label={`Remove saved zoom snapshot ${snap.label}`}
-                            className="p-1 text-[#A6A29A] hover:text-rose-400 self-start cursor-pointer"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-              )}
+              <ZoomSnapshotsStrip
+                frames={frames}
+                onExportPdfReport={handleExportPdfReport}
+                onJumpToFrame={(f) => {
+                  setCurrentPlayerTime(f.timestamp);
+                  if (videoRef.current) {
+                    videoRef.current.currentTime = f.timestamp;
+                  }
+                  setHighlightedKeyframeId(f.id);
+                }}
+                onDeleteZoomSnapshot={handleDeleteZoomSnapshot}
+              />
 
               {/* Scrubber Timeline Slider + Visual Bookmark Indicators + Bookmark & Capture Buttons */}
               {hasLoadedVideo && (
@@ -6560,16 +5911,16 @@ export default function App() {
                 data-testid="search-mode-panel"
                 className="p-3.5 sm:p-5 space-y-3 bg-[#1A1917]/60"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="px-1.5 py-0.5 rounded bg-[#D97757]/15 border border-[#D97757]/40 text-[10px] font-mono font-bold text-[#D97757]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="px-1.5 py-0.5 rounded bg-[#D97757]/15 border border-[#D97757]/40 text-[10px] font-mono font-bold text-[#D97757] whitespace-nowrap shrink-0">
                       STEP 1
                     </span>
                     <span className="text-xs font-semibold text-[#ECEAE4]">
                       Choose Search Depth
                     </span>
                   </div>
-                  <span className="text-[11px] font-mono text-[#A6A29A]">
+                  <span className="text-[11px] font-mono text-[#A6A29A] whitespace-nowrap">
                     {searchMode === 'deepsearch'
                       ? 'Full 1%–99% Video Sweep'
                       : 'Fast 5%–95% Keyframe Scan'}
@@ -6634,9 +5985,9 @@ export default function App() {
 
               {/* Step 2: Auto-Extract Keyframe Count */}
               <div className="p-3.5 sm:p-5 space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <span className="px-1.5 py-0.5 rounded bg-[#D97757]/15 border border-[#D97757]/40 text-[10px] font-mono font-bold text-[#D97757]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="px-1.5 py-0.5 rounded bg-[#D97757]/15 border border-[#D97757]/40 text-[10px] font-mono font-bold text-[#D97757] whitespace-nowrap shrink-0">
                       STEP 2
                     </span>
                     <span className="text-xs font-semibold text-[#ECEAE4]">
@@ -6684,9 +6035,9 @@ export default function App() {
 
               {/* Step 3: Search Options (or Full Engine A/B Controls when DevTools is unlocked) */}
               <div className="p-3.5 sm:p-5 flex-1 space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <span className="px-1.5 py-0.5 rounded bg-[#D97757]/15 border border-[#D97757]/40 text-[10px] font-mono font-bold text-[#D97757]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="px-1.5 py-0.5 rounded bg-[#D97757]/15 border border-[#D97757]/40 text-[10px] font-mono font-bold text-[#D97757] whitespace-nowrap shrink-0">
                       STEP 3
                     </span>
                     <span className="text-xs font-semibold text-[#ECEAE4]">
@@ -7079,6 +6430,7 @@ export default function App() {
             localCacheMatch={localCacheMatch}
             onViewCachedResults={handleApplyLocalCachedMatch}
             onForceFreshTrace={() => handleRunSearchPipeline({ forceFresh: true })}
+            onRetryWithGemini={() => handleRunSearchPipeline({ forceFresh: true })}
             onGoDeeperEscalation={() =>
               handleRunSearchPipeline({
                 forceFresh: true,
@@ -7098,67 +6450,14 @@ export default function App() {
         </main>
       </div>
 
-      {/* Persistent Studio Footer with '?' Keyboard Shortcuts Help Icon */}
-      <footer
-        data-testid="studio-footer"
-        className="px-3 sm:px-6 py-2 sm:py-2.5 bg-[#141311] border-t border-[#2A2824] flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 text-xs text-[#A6A29A] shrink-0"
-      >
-        <div className="flex flex-wrap items-center gap-2.5">
-          <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[#ECEAE4]">
-            <BrandLogoMark size={13} />
-            <span>FrameTrace Forensic Studio</span>
-          </span>
-          <span aria-hidden="true" className="text-[#3E3B36]">
-            ·
-          </span>
-          {studioWorkstationMode === 'describe' ? (
-            <span className="font-mono text-[11px]">
-              Search Engine · Natural-Language Identification
-            </span>
-          ) : studioWorkstationMode === 'image' ? (
-            <span className="font-mono text-[11px]">
-              Reverse Image Search · Isolated Still-Image Workspace
-            </span>
-          ) : videoObjectUrl || frames.length > 0 ? (
-            <>
-              <span className="font-mono text-[11px]">
-                {loadedVideoMetadata.width}×{loadedVideoMetadata.height} px · {loadedVideoMetadata.frameRate} fps ·{' '}
-                {loadedVideoMetadata.mimeType}
-              </span>
-              <span aria-hidden="true" className="hidden sm:inline text-[#3E3B36]">
-                ·
-              </span>
-              <span className="hidden sm:inline font-mono text-[11px]">
-                {frames.length} Keyframes ({selectedFramesCount} Selected)
-              </span>
-            </>
-          ) : (
-            <span className="font-mono text-[11px]">
-              Ready · Drop a video or image to begin
-            </span>
-          )}
-        </div>
-
-        <div className="flex items-center gap-2.5">
-          <span className="hidden md:inline text-[11px] font-mono text-[#A6A29A]">
-            Press <kbd className="px-1.5 py-0.5 rounded bg-[#1A1917] border border-[#312F2B] text-[#ECEAE4]">?</kbd> for hotkeys
-          </span>
-          <button
-            type="button"
-            data-testid="footer-shortcuts-help-btn"
-            onClick={() => setIsShortcutsModalOpen(true)}
-            aria-label="Open Studio Keyboard Shortcuts Help (?)"
-            title="Keyboard Shortcuts Reference (?)"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#22211E] hover:bg-[#2C2A26] border border-[#D97757]/60 text-[#ECEAE4] hover:text-white text-xs font-mono transition-colors cursor-pointer shadow-sm"
-          >
-            <span className="w-4 h-4 rounded-full bg-[#D97757] text-[#141311] font-bold text-[11px] inline-flex items-center justify-center">
-              ?
-            </span>
-            <HelpCircle className="w-3.5 h-3.5 text-[#D97757] hidden sm:inline" />
-            <span>Keyboard Shortcuts</span>
-          </button>
-        </div>
-      </footer>
+      <StudioFooter
+        studioWorkstationMode={studioWorkstationMode}
+        hasVideo={Boolean(videoObjectUrl || frames.length > 0)}
+        loadedVideoMetadata={loadedVideoMetadata}
+        totalFramesCount={frames.length}
+        selectedFramesCount={selectedFramesCount}
+        onOpenShortcuts={() => setIsShortcutsModalOpen(true)}
+      />
 
       {/* Persistent Bottom-Right Mini-Player Overlay when Songs is unlocked and 'Songs' tab is not active */}
       {isSongsUnlocked && (
@@ -7246,145 +6545,58 @@ export default function App() {
         </div>
       )}
 
-      {/* Secret Access Passcode Modal (2-second logo-hold unlock) */}
-      {isDevToolsPasswordModalOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="devtools-password-modal-title"
-          data-testid="devtools-password-modal"
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
-        >
-          <div className="w-full max-w-md rounded-lg bg-[#22211E] border border-[#D4A853]/60 shadow-2xl overflow-hidden">
-            <div className="px-4 sm:px-5 py-3 sm:py-4 bg-[#1A1917] border-b border-[#312F2B] flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <Lock className="w-4 h-4 text-[#D4A853]" />
-                <h2
-                  id="devtools-password-modal-title"
-                  className="text-sm font-serif-editorial font-semibold text-[#ECEAE4]"
-                >
-                  Enter Access Passcode
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsDevToolsPasswordModalOpen(false)}
-                aria-label="Close access passcode prompt"
-                className="p-1 text-[#A6A29A] hover:text-[#ECEAE4] rounded cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                const enteredPasscode = devToolsPasswordInput.trim();
-                if (enteredPasscode === 'Near') {
-                  setIsSongsUnlocked(true);
-                  try {
-                    sessionStorage.setItem(LOCAL_STORAGE_SONGS_UNLOCKED_KEY, 'true');
-                    if (rememberDevToolsUnlock) {
-                      localStorage.setItem(LOCAL_STORAGE_SONGS_UNLOCKED_KEY, 'true');
-                    } else {
-                      localStorage.removeItem(LOCAL_STORAGE_SONGS_UNLOCKED_KEY);
-                    }
-                  } catch {
-                    // ignore storage errors
-                  }
-                  setIsDevToolsPasswordModalOpen(false);
-                  setDevToolsPasswordError(null);
-                  setDevToolsPasswordInput('');
-                  showUnlockToast('Music Studio Unlocked');
-                } else if (enteredPasscode === developerPassword) {
-                  setIsDevToolsUnlocked(true);
-                  setShowDevTelemetry(true);
-                  try {
-                    sessionStorage.setItem(LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY, 'true');
-                    if (rememberDevToolsUnlock) {
-                      localStorage.setItem(LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY, 'true');
-                    } else {
-                      localStorage.removeItem(LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY);
-                    }
-                  } catch {
-                    // ignore storage errors
-                  }
-                  setIsDevToolsPasswordModalOpen(false);
-                  setDevToolsPasswordError(null);
-                  setDevToolsPasswordInput('');
-                  showUnlockToast('Developer Tools Unlocked');
-                } else {
-                  setDevToolsPasswordError('Invalid passcode');
-                }
-              }}
-              className="p-4 sm:p-5 space-y-4"
-            >
-              <p className="text-xs text-[#A6A29A] leading-relaxed">
-                Enter your access passcode to unlock studio diagnostics or hidden audio workspace features.
-              </p>
-
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="devtools-password-input"
-                  className="block text-xs font-mono text-[#ECEAE4]"
-                >
-                  ACCESS PASSCODE
-                </label>
-                <input
-                  id="devtools-password-input"
-                  data-testid="devtools-password-input"
-                  type="password"
-                  autoFocus
-                  value={devToolsPasswordInput}
-                  onChange={(e) => {
-                    setDevToolsPasswordInput(e.target.value);
-                    if (devToolsPasswordError) setDevToolsPasswordError(null);
-                  }}
-                  placeholder="Enter passcode..."
-                  className="w-full px-3 py-2 rounded-md bg-[#141311] border border-[#312F2B] focus:border-[#D4A853] text-xs font-mono text-[#ECEAE4] focus:outline-none"
-                />
-                {devToolsPasswordError && (
-                  <p
-                    data-testid="devtools-password-error"
-                    className="text-xs text-rose-400 font-medium"
-                  >
-                    {devToolsPasswordError}
-                  </p>
-                )}
-              </div>
-
-              <label className="flex items-center gap-2 text-xs text-[#ECEAE4] cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={rememberDevToolsUnlock}
-                  onChange={(e) => setRememberDevToolsUnlock(e.target.checked)}
-                  data-testid="devtools-remember-me-checkbox"
-                  className="rounded border-[#312F2B] bg-[#141311] accent-[#D4A853] cursor-pointer"
-                />
-                <span>Remember access on this device</span>
-              </label>
-
-              <div className="flex items-center justify-end gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setIsDevToolsPasswordModalOpen(false)}
-                  className="px-3 py-1.5 rounded-md bg-[#141311] hover:bg-[#2C2A26] border border-[#312F2B] text-xs font-medium text-[#A6A29A] hover:text-[#ECEAE4] transition-colors cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  data-testid="devtools-password-submit-btn"
-                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-[#D4A853] hover:bg-[#E0B765] text-xs font-semibold text-[#0B0C0E] transition-colors cursor-pointer"
-                >
-                  <Unlock className="w-3.5 h-3.5" />
-                  <span>Unlock</span>
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <SecretAccessModal
+        isOpen={isDevToolsPasswordModalOpen}
+        passwordInput={devToolsPasswordInput}
+        passwordError={devToolsPasswordError}
+        rememberUnlock={rememberDevToolsUnlock}
+        onChangePassword={(value) => {
+          setDevToolsPasswordInput(value);
+          if (devToolsPasswordError) setDevToolsPasswordError(null);
+        }}
+        onChangeRememberUnlock={setRememberDevToolsUnlock}
+        onClose={() => setIsDevToolsPasswordModalOpen(false)}
+        onSubmit={(e) => {
+          e.preventDefault();
+          const enteredPasscode = devToolsPasswordInput.trim();
+          if (enteredPasscode === 'Near') {
+            setIsSongsUnlocked(true);
+            try {
+              sessionStorage.setItem(LOCAL_STORAGE_SONGS_UNLOCKED_KEY, 'true');
+              if (rememberDevToolsUnlock) {
+                localStorage.setItem(LOCAL_STORAGE_SONGS_UNLOCKED_KEY, 'true');
+              } else {
+                localStorage.removeItem(LOCAL_STORAGE_SONGS_UNLOCKED_KEY);
+              }
+            } catch {
+              // ignore storage errors
+            }
+            setIsDevToolsPasswordModalOpen(false);
+            setDevToolsPasswordError(null);
+            setDevToolsPasswordInput('');
+            showUnlockToast('Music Studio Unlocked');
+          } else if (enteredPasscode === developerPassword) {
+            setIsDevToolsUnlocked(true);
+            setShowDevTelemetry(true);
+            try {
+              sessionStorage.setItem(LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY, 'true');
+              if (rememberDevToolsUnlock) {
+                localStorage.setItem(LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY, 'true');
+              } else {
+                localStorage.removeItem(LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY);
+              }
+            } catch {
+              // ignore storage errors
+            }
+            setIsDevToolsPasswordModalOpen(false);
+            setDevToolsPasswordError(null);
+            setDevToolsPasswordInput('');
+            showUnlockToast('Developer Tools Unlocked');
+          } else {
+            setDevToolsPasswordError('Invalid passcode');
+          }
+        }}
+      />
     </div>
   );
 }

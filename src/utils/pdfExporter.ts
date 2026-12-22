@@ -10,7 +10,6 @@ import {
   buildMarkdownReport,
   computeLensMatchTypeDistribution,
   computeSyntheticAnomalyScan,
-  computeVideoContentAutoTags,
   resolveBookmarkTooltipPreview,
 } from './frameMath';
 
@@ -53,10 +52,6 @@ export function exportInvestigationToPdf(params: {
   });
 
   const markdownText = buildMarkdownReport(params);
-  const autoTags = computeVideoContentAutoTags({
-    geminiReport: params.geminiReport,
-    videoFilename: params.videoFilename,
-  });
   const anomalyScan = computeSyntheticAnomalyScan({
     frames,
     geminiReport: params.geminiReport,

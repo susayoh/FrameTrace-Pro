@@ -6,6 +6,7 @@
  * 3. YouTube Data API v3 Search + Video Details Batch Enricher (10k free units/day + 10-min cache)
  */
 
+import { decodeHtmlEntities } from './readerView';
 import {
   extractCleanUrlHostname,
   extractRegistrableDomain,
@@ -46,20 +47,6 @@ const BROWSER_USER_AGENT =
   '(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36';
 
 const REDDIT_USER_AGENT = 'FrameTrace/1.0 (Forensic Media Search Engine)';
-
-function decodeHtmlEntities(raw: string): string {
-  return String(raw || '')
-    .replace(/&amp;/g, '&')
-    .replace(/&quot;/g, '"')
-    .replace(/&#x27;|&#39;|&apos;/g, "'")
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&#(\d+);/g, (_m, code) => {
-      const n = Number(code);
-      return Number.isFinite(n) ? String.fromCharCode(n) : '';
-    });
-}
 
 function stripHtmlTags(raw: string): string {
   return decodeHtmlEntities(String(raw || '').replace(/<[^>]+>/g, ' '))

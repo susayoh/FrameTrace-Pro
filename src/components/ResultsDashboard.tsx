@@ -5,7 +5,6 @@ import {
   Check,
   Search,
   AlertTriangle,
-  KeyRound,
   FileDown,
   Zap,
   ShieldCheck,
@@ -16,8 +15,6 @@ import {
   Eye,
   X,
   Bookmark,
-  GitCompare,
-  Activity,
   Globe,
   Calendar,
   Users,
@@ -25,9 +22,23 @@ import {
   Tag,
   ChevronDown,
   ChevronUp,
-  RefreshCw,
 } from 'lucide-react';
-import { formatRelativeCacheAge } from '../types/cache';
+import { GeminiPausedFallbackBanner } from './results/GeminiPausedFallbackBanner';
+import { ResultsRawMatchesSection } from './results/ResultsRawMatchesSection';
+import { ResultsEngineComparisonSection } from './results/ResultsEngineComparisonSection';
+import { ResultsAiDetectionCard } from './results/ResultsAiDetectionCard';
+import { ResultsPipelineBanners } from './results/ResultsPipelineBanners';
+import { ResultsGroundedClustersSection } from './results/ResultsGroundedClustersSection';
+import { ResultsMatchCard } from './results/ResultsMatchCard';
+import { ResultsMatchToolbar } from './results/ResultsMatchToolbar';
+import {
+  extractMatchDomainOptions,
+  filterAndSortMatchedSources,
+  ResultSortMode,
+  upgradeClientMatchThumbnailToHighRes,
+} from '../utils/resultsHelpers';
+
+export { upgradeClientMatchThumbnailToHighRes };
 import {
   AggregatedLensMatch,
   ExponentialBackoffRetryState,
@@ -64,7 +75,6 @@ import {
   computeSyntheticAnomalyScan,
   computeVideoContentAutoTags,
   computeExecutiveSummaryDisplayState,
-  resolveLensMatchThumbnail,
 } from '../utils/frameMath';
 import {
   createInitialStreamingPipelineTelemetry,
@@ -73,7 +83,6 @@ import {
 import { D3TimelineChart } from './D3TimelineChart';
 import { GeminiQuotaStatusCard } from './GeminiQuotaStatusCard';
 import { MatchTypeDistributionCard } from './MatchTypeDistributionCard';
-import { BrandLogoMark } from './StartupSplashScreen';
 
 interface ResultsDashboardProps {
   geminiReport: GeminiDetectiveReport | null;
@@ -126,6 +135,7 @@ interface ResultsDashboardProps {
   onForceFreshTrace?: () => void;
   onGoDeeperEscalation?: () => void;
   onTriggerCluePivotSearch?: (clueQuery: string) => void;
+  onRetryWithGemini?: () => void;
 }
 
 const PLATFORM_TABS: PlatformCategory[] = [
@@ -160,67 +170,6 @@ export interface SerpApiStatusTelemetryView {
   yandexHostProvider?: 'imgbb' | 'litterbox' | 'skipped';
   yandexError?: string;
   error?: string;
-}
-
-function upgradeClientMatchThumbnailToHighRes(
-  rawThumbUrl: string,
-  targetLink?: string
-): string {
-  const thumb = (rawThumbUrl || '').trim();
-  const link = (targetLink || '').trim();
-
-  const extractYtId = (u: string): string | null => {
-    if (!u) return null;
-    const m =
-      u.match(
-        /(?:youtube\.com\/(?:watch\?.*v=|shorts\/|embed\/|live\/)|youtu\.be\/)([a-zA-Z0-9_-]{6,})/i
-      ) || u.match(/ytimg\.com\/vi(?:_webp)?\/([a-zA-Z0-9_-]{6,})\//i);
-    return m ? m[1] : null;
-  };
-
-  const ytId = extractYtId(link) || extractYtId(thumb);
-  const isLowResEncrypted = thumb.toLowerCase().includes('encrypted-tbn');
-
-  if (ytId) {
-    // Always strip ?sqp=...&rs=... downscaling parameters and promote YouTube thumbnails to 1920x1080 Full HD
-    if (
-      !thumb ||
-      isLowResEncrypted ||
-      thumb.includes('ytimg.com/')
-    ) {
-      return `https://i.ytimg.com/vi/${ytId}/maxresdefault.jpg`;
-    }
-  }
-
-  const dmMatch =
-    link.match(/dailymotion\.com\/(?:embed\/)?video\/([a-zA-Z0-9]+)/i) ||
-    link.match(/dai\.ly\/([a-zA-Z0-9]+)/i);
-  if (dmMatch?.[1] && (!thumb || isLowResEncrypted)) {
-    return `https://www.dailymotion.com/thumbnail/video/${dmMatch[1]}`;
-  }
-
-  if (thumb.includes('i.vimeocdn.com/video/')) {
-    return thumb
-      .replace(/_\d+x\d+(\.(?:jpg|webp|png))/i, '_1920x1080$1')
-      .replace(/_\d+(\.(?:jpg|webp|png))/i, '_1920$1');
-  }
-
-  if (
-    thumb.includes('googleusercontent.com/') ||
-    thumb.includes('ggpht.com/') ||
-    thumb.includes('lh3.google.com/') ||
-    thumb.includes('bp.blogspot.com/')
-  ) {
-    return thumb
-      .replace(/=w\d+(-h\d+)?(-[a-zA-Z0-9-]+)?$/i, '=w2048')
-      .replace(/=s\d+(-[a-zA-Z0-9-]+)?$/i, '=s2048');
-  }
-
-  if (/upload\.wikimedia\.org\/wikipedia\/commons\/thumb\//i.test(thumb)) {
-    return thumb.replace(/\/\d+px-([^/]+)$/i, '/2048px-$1');
-  }
-
-  return thumb;
 }
 
 export interface RawVisualMatchViewItem extends AggregatedLensMatch {
@@ -285,9 +234,13 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
   onForceFreshTrace,
   onGoDeeperEscalation,
   onTriggerCluePivotSearch,
+  onRetryWithGemini,
 }) => {
   const [activePlatform, setActivePlatform] = useState<PlatformCategory>('All');
   const [activeMatchType, setActiveMatchType] = useState<MatchFilterTab>('All Results');
+  const [matchSearchQuery, setMatchSearchQuery] = useState<string>('');
+  const [activeMatchDomain, setActiveMatchDomain] = useState<string>('All');
+  const [matchSortMode, setMatchSortMode] = useState<ResultSortMode>('default');
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
   const [pdfExportedNotice, setPdfExportedNotice] = useState<boolean>(false);
   const [shareTraceUrl, setShareTraceUrl] = useState<string | null>(null);
@@ -741,7 +694,8 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
       })
     : null;
 
-  const [activeResultsSubTab, setActiveResultsSubTab] = useState<'overview' | 'clues' | 'devtools'>('clues');
+  const [activeResultsSubTab, setActiveResultsSubTab] = useState<'overview' | 'clues' | 'devtools'>('overview');
+  const [isWebIntelExpanded, setIsWebIntelExpanded] = useState<boolean>(false);
 
   const getMatchClassification = (match: AggregatedLensMatch): MatchClassification => {
     if (match.matchClassification) return match.matchClassification;
@@ -750,14 +704,40 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
 
   // Single deduplicated "Matched Sources" list combining Raw Visual Matches and Grounded Web Sources by canonical URL
   const unifiedDeduplicatedMatches = React.useMemo<RawVisualMatchViewItem[]>(() => {
-    const normalizeUrlKey = (raw: string): string =>
-      (raw || '')
+    const extractYtId = (raw: string): string | null => {
+      try {
+        const u = new URL(raw);
+        const h = u.hostname.toLowerCase();
+        if (h.includes('youtu.be')) {
+          const id = u.pathname.replace(/^\/+/, '').split('/')[0];
+          return id && id.length === 11 ? id : null;
+        }
+        if (h.includes('youtube.com')) {
+          const v = u.searchParams.get('v');
+          if (v && v.length === 11) return v;
+          const parts = u.pathname.split('/').filter(Boolean);
+          const sIdx = parts.indexOf('shorts');
+          if (sIdx !== -1 && parts[sIdx + 1]?.length === 11) return parts[sIdx + 1];
+          const eIdx = parts.indexOf('embed');
+          if (eIdx !== -1 && parts[eIdx + 1]?.length === 11) return parts[eIdx + 1];
+        }
+      } catch {
+        // ignore invalid URL
+      }
+      return null;
+    };
+
+    const normalizeUrlKey = (raw: string): string => {
+      const ytId = extractYtId(raw);
+      if (ytId) return `yt:${ytId}`;
+      return (raw || '')
         .trim()
         .toLowerCase()
         .replace(/^https?:\/\//, '')
         .replace(/^(www\.|m\.)/, '')
         .replace(/#.*$/, '')
         .replace(/\/+$/, '');
+    };
 
     const inferPlatformFromUrl = (domain: string, url: string): AggregatedLensMatch['platform'] => {
       const combined = `${domain} ${url}`.toLowerCase();
@@ -815,8 +795,7 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
       });
     }
 
-    const allMerged = Array.from(byKey.values());
-    return allMerged.filter(
+    const allMerged = Array.from(byKey.values()).filter(
       (m) =>
         evaluateSafeModeContent(
           {
@@ -828,6 +807,29 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
           globalSafeMode
         ).action !== 'hide'
     );
+
+    // Sort verified & exact & multi-frame matches ahead of unverified single-hit entries
+    allMerged.sort((a, b) => {
+      const aExtra = a as RawVisualMatchViewItem & { isLiveThumbnailVerified?: boolean };
+      const bExtra = b as RawVisualMatchViewItem & { isLiveThumbnailVerified?: boolean };
+      const aExact = Boolean(
+        a.isExactMatch || a.rawMatchType === 'exact_match' || a.matchSubtype === 'exact_match'
+      );
+      const bExact = Boolean(
+        b.isExactMatch || b.rawMatchType === 'exact_match' || b.matchSubtype === 'exact_match'
+      );
+      if (aExact !== bExact) return aExact ? -1 : 1;
+      const aLive = Boolean(aExtra.isLiveThumbnailVerified);
+      const bLive = Boolean(bExtra.isLiveThumbnailVerified);
+      if (aLive !== bLive) return aLive ? -1 : 1;
+      if ((b.hits || 0) !== (a.hits || 0)) return (b.hits || 0) - (a.hits || 0);
+      const scoreA = a.verifiedVisualMatchPercent || a.similarityScore || 0;
+      const scoreB = b.verifiedVisualMatchPercent || b.similarityScore || 0;
+      if (scoreB !== scoreA) return scoreB - scoreA;
+      return (a.bestPosition || 99) - (b.bestPosition || 99);
+    });
+
+    return allMerged;
   }, [rawVisualMatchesRanked, lensMatches, geminiReport?.groundedLinks, totalSelectedFrames, frames, globalSafeMode]);
 
   const platformFilteredMatches =
@@ -839,6 +841,26 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
     activeMatchType === 'All Results'
       ? platformFilteredMatches
       : platformFilteredMatches.filter((m) => getMatchClassification(m) === activeMatchType);
+
+  const matchDomainOptions = React.useMemo(
+    () => extractMatchDomainOptions(filteredMatches),
+    [filteredMatches]
+  );
+
+  const displayedMatches = React.useMemo(
+    () =>
+      filterAndSortMatchedSources(filteredMatches, {
+        query: matchSearchQuery,
+        domain: activeMatchDomain,
+        sortMode: matchSortMode,
+      }),
+    [filteredMatches, matchSearchQuery, activeMatchDomain, matchSortMode]
+  );
+
+  const hasActiveQuickFilters =
+    matchSearchQuery.trim().length > 0 ||
+    activeMatchDomain !== 'All' ||
+    matchSortMode !== 'default';
 
   const countForPlatform = (cat: PlatformCategory) =>
     cat === 'All'
@@ -1023,338 +1045,27 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
 
   return (
     <div id="results-dashboard" className="space-y-4 sm:space-y-6">
-      {/* Tier 0 — Local Instant Fingerprint Index Match Banner (Hidden by default unless in AI Check & DevTools or DevTools toggled ON) */}
-      {(activeResultsSubTab === 'devtools' || Boolean(showDevToolsMode)) && localCacheMatch?.hit && localCacheMatch.entry && (
-        <div
-          data-testid="tier0-local-cache-hit-banner"
-          className="px-3.5 sm:px-5 py-3 sm:py-3.5 rounded-lg bg-[#1A231E] border border-emerald-500/60 flex flex-wrap items-center justify-between gap-3 shadow-md"
-        >
-          <div className="flex items-start sm:items-center gap-3 min-w-0 max-w-full">
-            <span className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 shrink-0">
-              <Zap className="w-4 h-4" />
-            </span>
-            <div className="space-y-0.5 min-w-0 max-w-full">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-[10px] font-mono font-bold text-emerald-200">
-                  TIER 0 · PREVIOUSLY TRACED MATCH (0 QUOTA USED)
-                </span>
-                <span className="text-xs font-mono text-emerald-300 font-semibold">
-                  {localCacheMatch.similarityPercent}% 64-Bit dHash Match (Hamming Distance:{' '}
-                  {localCacheMatch.minHammingDistance ?? localCacheMatch.bestHammingDistance ?? 0} ·{' '}
-                  {localCacheMatch.matchedFramesCount} Frame
-                  {localCacheMatch.matchedFramesCount === 1 ? '' : 's'})
-                </span>
-              </div>
-              <p className="text-xs text-[#ECEAE4] break-words sm:truncate">
-                Matched local IndexedDB fingerprint:{' '}
-                <strong className="font-semibold text-white">
-                  {localCacheMatch.entry.geminiReport?.likelyTitle ||
-                    localCacheMatch.entry.likelyTitle ||
-                    localCacheMatch.entry.videoFilename}
-                </strong>{' '}
-                <span className="text-[#A6A29A] font-mono break-all">
-                  ({localCacheMatch.entry.videoFilename})
-                </span>
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 max-w-full">
-            {onViewCachedResults && (
-              <button
-                type="button"
-                data-testid="tier0-view-cached-results-btn"
-                onClick={onViewCachedResults}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-emerald-500 hover:bg-emerald-400 text-[#141311] text-xs font-semibold transition-colors cursor-pointer"
-              >
-                <Check className="w-3.5 h-3.5" />
-                <span>View Cached Results (0 Quota)</span>
-              </button>
-            )}
-            {onForceFreshTrace && (
-              <button
-                type="button"
-                data-testid="tier0-force-fresh-trace-btn"
-                onClick={onForceFreshTrace}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#141311] hover:bg-[#2C2A26] border border-[#312F2B] hover:border-[#D97757] text-[#ECEAE4] text-xs font-mono transition-colors cursor-pointer"
-              >
-                <Search className="w-3.5 h-3.5 text-[#D97757]" />
-                <span>Force Fresh Web Trace</span>
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Live Streaming 4-Stage Hybrid Pipeline Stepper & Telemetry (Hidden by default unless in AI Check & DevTools or DevTools toggled ON) */}
-      {(activeResultsSubTab === 'devtools' || Boolean(showDevToolsMode)) && (
-        <div
-          data-testid="live-streaming-pipeline-stepper"
-          className="bg-[#22211E] border border-[#312F2B] rounded-lg p-4 sm:px-5 sm:py-4 space-y-3"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <span className="px-2 py-0.5 rounded bg-[#D97757]/20 border border-[#D97757]/50 text-[10px] font-mono font-bold text-[#D97757]">
-                HYBRID STREAMING ENGINE
-              </span>
-              <h3 className="text-xs sm:text-sm font-semibold text-[#ECEAE4]">
-                Fast-First, Deep-on-Demand Search Pipeline
-              </h3>
-              <span
-                data-testid="pipeline-stepper-elapsed-badge"
-                className="px-2 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-[11px] font-mono text-[#ECEAE4]"
-              >
-                Elapsed: <strong>{(effectivePipelineTelemetry.elapsedMs / 1000).toFixed(2)}s</strong>
-              </span>
-              <span
-                data-testid="pipeline-stepper-quota-badge"
-                className="px-2 py-0.5 rounded bg-[#141311] border border-emerald-500/40 text-[11px] font-mono text-emerald-300 font-semibold"
-              >
-                API Calls Consumed: {effectivePipelineTelemetry.apiCallsConsumed}
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {onChangeHybridSearchMode && (
-                <div
-                  role="group"
-                  aria-label="Hybrid search mode selector"
-                  data-testid="dashboard-hybrid-mode-selector"
-                  className="inline-flex items-center gap-0.5 p-0.5 rounded-md bg-[#141311] border border-[#312F2B]"
-                >
-                  {(
-                    [
-                      { id: 'auto', label: 'Auto', title: 'Fast Pass + Auto-Escalate if confidence < 80%' },
-                      { id: 'fast', label: 'Fast', title: 'Tier 1 Fast Pass only (lowest quota)' },
-                      { id: 'deep', label: 'Deep', title: 'Full multi-engine forensic escalation immediately' },
-                    ] as const
-                  ).map((m) => {
-                    const active = hybridSearchMode === m.id;
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        title={m.title}
-                        data-testid={`dashboard-hybrid-mode-${m.id}-btn`}
-                        onClick={() => onChangeHybridSearchMode(m.id)}
-                        className={`px-2.5 py-1 rounded-xs text-[11px] font-mono transition-colors cursor-pointer ${
-                          active
-                            ? 'bg-[#D97757] text-[#141311] font-bold'
-                            : 'text-[#A6A29A] hover:text-[#ECEAE4]'
-                        }`}
-                      >
-                        {m.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              {(effectivePipelineTelemetry.earlyExitTriggered ||
-                geminiReport?.earlyExitTriggered ||
-                hybridSearchMode === 'fast') &&
-                onGoDeeperEscalation && (
-                  <button
-                    type="button"
-                    disabled={isSearching}
-                    data-testid="go-deeper-anyway-btn"
-                    onClick={onGoDeeperEscalation}
-                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-[#141311] hover:bg-[#D97757] text-[#D97757] hover:text-[#141311] border border-[#D97757] text-xs font-mono font-semibold transition-colors cursor-pointer disabled:opacity-40"
-                  >
-                    <Zap className="w-3.5 h-3.5" />
-                    <span>Go Deeper Anyway (Tier 2 Escalation)</span>
-                  </button>
-                )}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-            {effectivePipelineTelemetry.stages.map((stage, sIdx) => {
-              const isCompleted = stage.status === 'completed';
-              const isRunning = stage.status === 'active' || (stage.status as string) === 'running';
-              const isSkipped = stage.status === 'skipped';
-              const stageElapsed = stage.elapsedMs ?? stage.durationMs ?? 0;
-              const stageApiCalls = stage.apiCallsUsed ?? 0;
-              return (
-                <div
-                  key={stage.id}
-                  data-testid={`pipeline-stage-card-${stage.id}`}
-                  className={`p-3 rounded-md border flex flex-col justify-between gap-1.5 ${
-                    isRunning
-                      ? 'bg-[#D97757]/15 border-[#D97757] text-[#ECEAE4]'
-                      : isCompleted
-                        ? 'bg-[#141311] border-emerald-500/45 text-[#ECEAE4]'
-                        : isSkipped
-                          ? 'bg-[#141311]/70 border-[#2A2824] text-[#A6A29A]'
-                          : 'bg-[#141311] border-[#2A2824] text-[#6E6A63]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="text-[10px] font-mono text-[#D97757] font-bold">
-                        0{sIdx + 1}
-                      </span>
-                      <span className="text-xs font-semibold truncate">
-                        {stage.shortLabel || stage.label}
-                      </span>
-                    </div>
-                    <span
-                      className={`px-1.5 py-0.2 rounded text-[9px] font-mono font-bold uppercase shrink-0 ${
-                        isRunning
-                          ? 'bg-[#D97757] text-[#141311]'
-                          : isCompleted
-                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35'
-                            : isSkipped
-                              ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-                              : 'bg-[#22211E] text-[#6E6A63]'
-                      }`}
-                    >
-                      {stage.status}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-[#A6A29A] leading-snug line-clamp-2">
-                    {stage.detailText || stage.detail}
-                  </p>
-                  <div className="pt-1 border-t border-[#2A2824] flex items-center justify-between text-[10px] font-mono text-[#A6A29A]">
-                    <span>{stageElapsed > 0 ? `${stageElapsed}ms` : '0ms'}</span>
-                    <span className={stageApiCalls > 0 ? 'text-[#D97757] font-semibold' : 'text-emerald-400'}>
-                      {stageApiCalls} API call{stageApiCalls === 1 ? '' : 's'}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          <div
-            data-testid="serpapi-status-badge"
-            className={`p-3.5 rounded-md border flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
-              activeSerpApiStatus.error
-                ? 'bg-rose-950/30 border-rose-500/50'
-                : activeSerpApiStatus.called
-                  ? 'bg-emerald-950/25 border-emerald-500/45'
-                  : 'bg-[#141311] border-[#312F2B]'
-            }`}
-          >
-            <div className="space-y-1.5 min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <span
-                  data-testid="serpapi-status-state-pill"
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded text-[11px] font-mono font-bold border ${
-                    activeSerpApiStatus.error
-                      ? 'bg-rose-500/20 border-rose-400 text-rose-200'
-                      : activeSerpApiStatus.called
-                        ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
-                        : 'bg-sky-500/20 border-sky-400/50 text-sky-200'
-                  }`}
-                >
-                  <ShieldCheck className="w-3 h-3 shrink-0" />
-                  <span>
-                    {activeSerpApiStatus.error
-                      ? 'FrameTrace Visual Engine · Notice'
-                      : activeSerpApiStatus.called
-                        ? `FrameTrace Visual Engine · ${rawVisualMatchesRanked.length || lensMatches.length} visual matches`
-                        : 'FrameTrace Visual Engine · Ready'}
-                  </span>
-                </span>
-
-                {(showDevToolsMode || activeResultsSubTab === 'devtools') && (
-                  <span
-                    data-testid="serpapi-status-telemetry-metrics"
-                    className="text-xs font-mono text-[#ECEAE4] flex flex-wrap items-center gap-2"
-                  >
-                    <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
-                      providerUsed:{' '}
-                      <strong className="text-emerald-300">
-                        {activeSerpApiStatus.providerUsed || searchProviderPref}
-                      </strong>
-                    </span>
-                    <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
-                      configured: <strong>{String(activeSerpApiStatus.configured)}</strong>
-                    </span>
-                    <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
-                      called: <strong>{String(activeSerpApiStatus.called)}</strong>
-                    </span>
-                    <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
-                      callsMade: <strong className="text-[#D97757]">{activeSerpApiStatus.callsMade}</strong>
-                    </span>
-                    <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
-                      lensMatchesCount:{' '}
-                      <strong className="text-emerald-300">{activeSerpApiStatus.lensMatchesCount}</strong>
-                    </span>
-                    <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
-                      yandexMatchesCount:{' '}
-                      <strong className="text-sky-300">{activeSerpApiStatus.yandexMatchesCount}</strong>
-                    </span>
-                    <span className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B]">
-                      yandexEnabled:{' '}
-                      <strong className={activeSerpApiStatus.enableYandex ? 'text-sky-300' : 'text-[#A6A29A]'}>
-                        {String(Boolean(activeSerpApiStatus.enableYandex))}
-                      </strong>
-                    </span>
-                  </span>
-                )}
-              </div>
-
-              {(showDevToolsMode || activeResultsSubTab === 'devtools') && activeSerpApiStatus.yandexError && (
-                <div
-                  data-testid="serpapi-status-yandex-error"
-                  className="px-2.5 py-1.5 rounded bg-amber-950/40 border border-amber-500/50 text-xs font-mono text-amber-200 flex items-center gap-2"
-                >
-                  <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  <span>
-                    <strong>Global Index Notice:</strong> {activeSerpApiStatus.yandexError}
-                  </span>
-                </div>
-              )}
-
-              {activeSerpApiStatus.error ? (
-                <p
-                  data-testid="serpapi-status-error-text"
-                  className="text-xs font-mono text-rose-300 leading-snug"
-                >
-                  Visual Engine Notice: {activeSerpApiStatus.error}
-                </p>
-              ) : (
-                <p className="text-[11px] font-mono text-[#A6A29A]">
-                  FrameTrace Visual Engine · Multi-frame exact &amp; visual keyframe matching
-                  {enableYandex ? ' · Deep Global Index enabled' : ''}
-                </p>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <button
-                type="button"
-                role="switch"
-                aria-checked={enableYandex}
-                data-testid="serpapi-enable-yandex-toggle"
-                onClick={handleToggleEnableYandex}
-                title="Enable Deep Global Visual Index matching alongside primary visual lookup"
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-mono border transition-colors cursor-pointer ${
-                  enableYandex
-                    ? 'bg-sky-500 border-sky-300 text-[#141311] font-bold'
-                    : 'bg-[#1A1917] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
-                }`}
-              >
-                <span>
-                  Global Visual Index: {enableYandex ? 'ON' : 'OFF'}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                data-testid="serpapi-open-settings-btn"
-                onClick={onOpenSettings}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] text-xs font-mono text-[#ECEAE4] transition-colors cursor-pointer"
-              >
-                <KeyRound className="w-3.5 h-3.5 text-[#D97757]" />
-                <span>Engine Settings</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ResultsPipelineBanners
+        visible={activeResultsSubTab === 'devtools' || Boolean(showDevToolsMode)}
+        showDevToolsMode={Boolean(showDevToolsMode)}
+        activeResultsSubTab={activeResultsSubTab}
+        localCacheMatch={localCacheMatch}
+        onViewCachedResults={onViewCachedResults}
+        onForceFreshTrace={onForceFreshTrace}
+        effectivePipelineTelemetry={effectivePipelineTelemetry}
+        hybridSearchMode={hybridSearchMode}
+        onChangeHybridSearchMode={onChangeHybridSearchMode}
+        geminiReport={geminiReport}
+        isSearching={isSearching}
+        onGoDeeperEscalation={onGoDeeperEscalation}
+        activeSerpApiStatus={activeSerpApiStatus}
+        searchProviderPref={searchProviderPref}
+        rawVisualMatchesCount={rawVisualMatchesRanked.length}
+        lensMatchesCount={lensMatches.length}
+        enableYandex={enableYandex}
+        onToggleEnableYandex={handleToggleEnableYandex}
+        onOpenSettings={onOpenSettings}
+      />
 
       {/* Restored Past Trace Confirmation Banner & Active Media Preview when a user clicks a past trace in HistorySidebar */}
       {restoredHistoryNotice && (
@@ -1531,21 +1242,6 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
               <button
                 type="button"
                 role="tab"
-                aria-selected={activeResultsSubTab === 'clues'}
-                data-testid="results-subtab-clues"
-                onClick={() => setActiveResultsSubTab('clues')}
-                className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                  activeResultsSubTab === 'clues'
-                    ? 'bg-[#D97757] text-[#141311] font-semibold shadow-sm'
-                    : 'text-[#A6A29A] hover:text-[#ECEAE4]'
-                }`}
-              >
-                Clues &amp; Charts ({clickableClueChips.length})
-              </button>
-
-              <button
-                type="button"
-                role="tab"
                 aria-selected={activeResultsSubTab === 'overview'}
                 data-testid="results-subtab-overview"
                 onClick={() => setActiveResultsSubTab('overview')}
@@ -1556,6 +1252,21 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                 }`}
               >
                 Overview &amp; Matches ({unifiedDeduplicatedMatches.length})
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeResultsSubTab === 'clues'}
+                data-testid="results-subtab-clues"
+                onClick={() => setActiveResultsSubTab('clues')}
+                className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  activeResultsSubTab === 'clues'
+                    ? 'bg-[#D97757] text-[#141311] font-semibold shadow-sm'
+                    : 'text-[#A6A29A] hover:text-[#ECEAE4]'
+                }`}
+              >
+                Clues &amp; Charts ({clickableClueChips.length})
               </button>
 
               <button
@@ -1815,233 +1526,43 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
         </div>
       )}
 
-      {/* Search Error Banner */}
-      {geminiError && (
-        <div
-          role="alert"
-          className="p-4 rounded-lg bg-rose-950/30 border border-rose-500/40 flex items-start gap-3"
-        >
-          <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-          <div className="space-y-1 text-xs">
-            <p className="font-semibold text-rose-200">
-              Video Search Notice
-            </p>
-            <p className="text-rose-300/90 leading-relaxed">
-              {sanitizeFrameTraceErrorMessage(geminiError)}
-            </p>
-          </div>
-        </div>
-      )}
+      {/* Gemini Paused / Offline / Auto-Fallback Banner with One-Click Retry */}
+      {(() => {
+        const reportAny = geminiReport as (GeminiDetectiveReport & {
+          fallbackUsed?: boolean;
+          fallbackReason?: string;
+        }) | null;
+        const bannerMsg =
+          geminiError || (reportAny?.fallbackUsed ? reportAny.fallbackReason || 'Gemini is temporarily paused; showing free web search results.' : null);
+        if (!bannerMsg) return null;
+        return (
+          <GeminiPausedFallbackBanner
+            message={bannerMsg}
+            fallbackActive={Boolean(reportAny?.fallbackUsed || (geminiError && unifiedDeduplicatedMatches.length > 0))}
+            fallbackSummary="Showing verified results from local fingerprint cache and free web search while Gemini is paused or offline."
+            onRetry={onRetryWithGemini || onForceFreshTrace}
+            isRetrying={isSearching}
+            contextLabel="Video Search Notice"
+            testId="video-gemini-paused-fallback-banner"
+          />
+        );
+      })()}
 
       {/* Dedicated, Unfiltered Section: Raw Visual Matches (DevTools Debug View Only — main Overview shows unified deduplicated Matched Sources grid) */}
       {showDevToolsMode && activeResultsSubTab === 'devtools' && (
-      <section
-        id="raw-visual-matches-section"
-        data-testid="raw-visual-matches-section"
-        aria-label="Raw Visual Matches from Google Lens and Yandex Ranked by Frame Hit Count"
-        className="bg-[#22211E] border border-[#D97757]/60 rounded-lg overflow-hidden shadow-md"
-      >
-        <div className="px-3.5 sm:px-6 py-3 sm:py-4 bg-[#141311] border-b border-[#312F2B] flex flex-wrap items-center justify-between gap-3 sm:gap-4">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="px-2 py-0.5 rounded bg-[#D97757]/20 border border-[#D97757]/60 text-[10px] font-mono font-bold text-[#D97757]">
-                UNFILTERED VISUAL ENGINE OUTPUT · RANKED BY FRAME HIT COUNT
-              </span>
-              <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-[10px] font-mono font-semibold text-emerald-300">
-                NEVER OVERWRITTEN BY GEMINI OR WIKIPEDIA BIOS
-              </span>
-            </div>
-            <h2 className="text-base sm:text-lg font-serif-editorial font-semibold text-[#ECEAE4] tracking-tight">
-              Raw Visual Matches (Google Lens &amp; Yandex Images)
-            </h2>
-            <p className="text-xs font-mono text-[#A6A29A]">
-              Direct frame-by-frame visual matches from Google Lens (<code className="text-[#ECEAE4]">exact_matches</code> + <code className="text-[#ECEAE4]">visual_matches</code>) and Yandex Images (<code className="text-[#ECEAE4]">image_results</code> + <code className="text-[#ECEAE4]">similar_images</code>), ranked strictly by how many keyframes matched each source.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
-            <span
-              data-testid="raw-visual-matches-count-badge"
-              className="px-2.5 py-1 rounded bg-[#1A1917] border border-[#312F2B] text-[#ECEAE4] font-semibold"
-            >
-              {rawVisualMatchesRanked.length} Ranked Visual Source{rawVisualMatchesRanked.length === 1 ? '' : 's'}
-            </span>
-            <span className="px-2.5 py-1 rounded bg-[#1A1917] border border-emerald-500/40 text-emerald-300">
-              Lens Hits: {activeSerpApiStatus.lensMatchesCount}
-            </span>
-            <span className="px-2.5 py-1 rounded bg-[#1A1917] border border-sky-500/40 text-sky-300">
-              Yandex Hits: {activeSerpApiStatus.yandexMatchesCount}
-            </span>
-          </div>
-        </div>
-
-        <div className="p-3.5 sm:p-6">
-          {rawVisualMatchesRanked.length > 0 ? (
-            <div
-              data-testid="raw-visual-matches-grid"
-              className="grid grid-cols-1 md:grid-cols-2 gap-4"
-            >
-              {rawVisualMatchesRanked.map((match, idx) => {
-                const matchKey = `${match.normalizedUrl || match.url}_${idx}`;
-                const baseThumbUrl = brokenImages[matchKey]
-                  ? resolveLensMatchThumbnail({ ...match, thumbnail: '' }, frames, idx)
-                  : resolveLensMatchThumbnail(match, frames, idx);
-                const resolvedThumbUrl = upgradeClientMatchThumbnailToHighRes(
-                  baseThumbUrl,
-                  match.url
-                );
-                const isExact = Boolean(
-                  match.isExactMatch ||
-                    match.rawMatchType === 'exact_match' ||
-                    match.matchSubtype === 'exact_match'
-                );
-                const engineLabel =
-                  match.engineSource === 'multi_engine'
-                    ? 'Google Lens + Yandex'
-                    : match.engineSource === 'yandex_images'
-                      ? match.matchSubtype === 'yandex_site' || match.rawMatchType === 'yandex_site'
-                        ? 'Yandex · Site Match'
-                        : 'Yandex Images'
-                      : isExact
-                        ? 'Google Lens · Exact Match'
-                        : 'Google Lens · Visual Match';
-                const engineBadgeStyle =
-                  match.engineSource === 'multi_engine'
-                    ? 'bg-purple-500/20 border-purple-400/50 text-purple-200'
-                    : match.engineSource === 'yandex_images'
-                      ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
-                      : isExact
-                        ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
-                        : 'bg-[#D97757]/20 border-[#D97757]/50 text-[#F2A88D]';
-                const totalChecked = Math.max(match.totalFrames || totalSelectedFrames || 1, match.hits || 1);
-                const rankScore =
-                  typeof match.weightedRankScore === 'number'
-                    ? match.weightedRankScore
-                    : isExact
-                      ? (match.hits || 1) * 3
-                      : (match.hits || 1) * 1;
-
-                return (
-                  <article
-                    key={matchKey}
-                    data-testid={`raw-visual-match-card-${idx}`}
-                    className={`flex flex-col justify-between rounded-md bg-[#1A1917] border p-4 transition-colors gap-3 ${
-                      isExact
-                        ? 'border-emerald-500/60 hover:border-emerald-400'
-                        : 'border-[#312F2B] hover:border-[#D97757]/60'
-                    }`}
-                  >
-                    <div className="flex items-start gap-4">
-                      <div className="relative w-32 h-20 sm:w-36 sm:h-22 rounded-xs bg-[#141311] border border-[#312F2B] overflow-hidden shrink-0 flex flex-col items-center justify-center">
-                        <img
-                          src={resolvedThumbUrl}
-                          alt={`Raw visual match preview for ${match.title}`}
-                          referrerPolicy="no-referrer"
-                          loading="lazy"
-                          decoding="async"
-                          onLoad={(e) => {
-                            const curSrc = e.currentTarget.src || '';
-                            if (
-                              e.currentTarget.naturalWidth > 0 &&
-                              e.currentTarget.naturalWidth <= 120 &&
-                              curSrc.includes('ytimg.com/') &&
-                              !curSrc.includes('/hqdefault.jpg')
-                            ) {
-                              e.currentTarget.src = curSrc.replace(
-                                /\/(maxresdefault|hq720|sddefault)\.jpg$/i,
-                                '/hqdefault.jpg'
-                              );
-                            }
-                          }}
-                          onError={(e) => {
-                            const curSrc = e.currentTarget.src || '';
-                            if (curSrc.includes('ytimg.com/') && !curSrc.includes('/hqdefault.jpg')) {
-                              e.currentTarget.src = curSrc.replace(
-                                /\/(maxresdefault|hq720|sddefault)\.jpg$/i,
-                                '/hqdefault.jpg'
-                              );
-                              return;
-                            }
-                            if (!brokenImages[matchKey]) {
-                              setBrokenImages((prev) => ({
-                                ...prev,
-                                [matchKey]: true,
-                              }));
-                            }
-                          }}
-                          className="w-full h-full object-cover"
-                        />
-                        <span className="absolute top-1 left-1 px-1.5 py-0.2 rounded bg-[#141311]/90 border border-[#D97757]/60 text-[10px] font-mono font-bold text-[#D97757]">
-                          #{idx + 1}
-                        </span>
-                      </div>
-
-                      <div className="min-w-0 flex-1 space-y-1.5">
-                        <div className="flex flex-wrap items-center gap-1.5 text-xs font-mono">
-                          <span
-                            data-testid={`raw-visual-match-hits-badge-${idx}`}
-                            className="px-2 py-0.5 rounded bg-[#D97757] text-[#141311] text-[10px] font-bold"
-                          >
-                            {match.hits}/{totalChecked} Frame{match.hits === 1 ? '' : 's'} Matched
-                          </span>
-                          {isExact && (
-                            <span
-                              data-testid={`raw-exact-match-badge-${idx}`}
-                              title="Google Lens exact_matches are weighted 3× higher than visual_matches when ranking top results"
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500 text-[#141311] text-[10px] font-mono font-bold"
-                            >
-                              <ShieldCheck className="w-3 h-3 shrink-0" />
-                              <span>EXACT MATCH (3× RANK BOOST · Score {rankScore})</span>
-                            </span>
-                          )}
-                          <span
-                            className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${engineBadgeStyle}`}
-                          >
-                            {engineLabel}
-                          </span>
-                          <span className="text-[#ECEAE4] font-semibold truncate">
-                            {match.domain}
-                          </span>
-                        </div>
-
-                        <h3 className="text-sm font-medium text-[#ECEAE4] line-clamp-2 leading-snug">
-                          {match.title}
-                        </h3>
-                      </div>
-                    </div>
-
-                    <div className="pt-2.5 border-t border-[#2A2824] flex items-center justify-between gap-3">
-                      <span className="text-xs font-mono text-[#A6A29A] truncate">
-                        Matched Frame Timecodes: {(match.matchedTimestamps || []).join(', ') || 'TC 00:00.0'}
-                      </span>
-
-                      <a
-                        href={match.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        data-testid={`raw-visual-match-open-link-${idx}`}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded transition-colors whitespace-nowrap shrink-0"
-                      >
-                        <span>Open Visual Match</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="py-8 px-4 rounded-md bg-[#1A1917] border border-[#312F2B] text-center space-y-2">
-              <p className="text-sm font-medium text-[#ECEAE4]">
-                Run a Reverse Trace to Populate Live Visual Matches
-              </p>
-              <p className="text-xs text-[#A6A29A] max-w-xl mx-auto">
-                FrameTrace Visual Engine will scan your selected keyframes for exact and visual web matches on your next trace.
-              </p>
-            </div>
-          )}
-        </div>
-      </section>
+        <ResultsRawMatchesSection
+          rawVisualMatchesRanked={rawVisualMatchesRanked}
+          activeSerpApiStatus={activeSerpApiStatus}
+          frames={frames}
+          totalSelectedFrames={totalSelectedFrames}
+          brokenImages={brokenImages}
+          onMarkBrokenImage={(matchKey) =>
+            setBrokenImages((prev) => ({
+              ...prev,
+              [matchKey]: true,
+            }))
+          }
+        />
       )}
 
       {/* Top Panel: Primary Identified Video Source (Overview shows concise source card; Clues shows forensic clues & bookmarks) */}
@@ -2551,11 +2072,29 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                   Expanded Web Intelligence &amp; Online Footprint
                 </h3>
               </div>
-              <span className="text-[11px] font-mono text-[#A6A29A]">
-                Release Metadata · Cast &amp; Credits · Press &amp; Community Coverage · {enrichedWebIntelligence.crossPlatformFootprint.length} Web Platforms
-              </span>
+              <div className="flex items-center gap-3">
+                <span className="hidden sm:inline text-[11px] font-mono text-[#A6A29A]">
+                  {enrichedWebIntelligence.crossPlatformFootprint.length} Web Platforms · Credits &amp; Mentions
+                </span>
+                <button
+                  type="button"
+                  data-testid="toggle-web-intel-btn"
+                  aria-expanded={isWebIntelExpanded}
+                  onClick={() => setIsWebIntelExpanded((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#141311] hover:bg-[#2C2A26] border border-[#312F2B] text-[11px] font-mono text-[#ECEAE4] cursor-pointer transition-colors"
+                >
+                  <span>{isWebIntelExpanded ? 'Hide Details' : 'Show Details'}</span>
+                  {isWebIntelExpanded ? (
+                    <ChevronUp className="w-3.5 h-3.5 text-[#D97757]" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5 text-[#D97757]" />
+                  )}
+                </button>
+              </div>
             </div>
 
+            {isWebIntelExpanded && (
+              <>
             {/* 3-Column Release Date, Format/Genre & Official Distributor Strip */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               <div className="p-3 rounded-md bg-[#141311] border border-[#312F2B] space-y-1">
@@ -2767,159 +2306,18 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
                 })}
               </div>
             </div>
+              </>
+            )}
           </div>
 
-          {/* Automated Domain Clustering of Grounded Web Sources & Verification Queries */}
-          <div className="border-t border-[#312F2B]">
-            <div className="p-3.5 sm:p-5 space-y-3.5 sm:space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h3 className="text-xs font-mono font-semibold text-[#ECEAE4] uppercase">
-                    Verified Web Sources — Automated Domain Clustering ({totalClusteredLinksCount})
-                  </h3>
-                  <p className="text-[11px] font-mono text-[#A6A29A]">
-                    Grounded web links automatically organized by forensic domain analysis into{' '}
-                    <span className="text-[#ECEAE4]">Official Media</span>,{' '}
-                    <span className="text-[#ECEAE4]">Social Commentary</span>,{' '}
-                    <span className="text-[#ECEAE4]">News/Press</span>, and{' '}
-                    <span className="text-[#ECEAE4]">Deepfake/Synthetic Analysis</span>.
-                  </p>
-                </div>
-
-                {/* Category Filter Pills */}
-                <div
-                  data-testid="grounded-cluster-filter-tabs"
-                  className="flex flex-wrap items-center gap-1 p-1 rounded-md bg-[#141311] border border-[#312F2B]"
-                >
-                  {(
-                    [
-                      'All',
-                      'Official Media',
-                      'Social Commentary',
-                      'News/Press',
-                      'Deepfake/Synthetic Analysis',
-                    ] as const
-                  ).map((cat) => {
-                    const isActive = activeClusterFilter === cat;
-                    const count =
-                      cat === 'All'
-                        ? totalClusteredLinksCount
-                        : clusteredGroundedGroups.find((g) => g.category === cat)?.links.length || 0;
-                    return (
-                      <button
-                        key={cat}
-                        type="button"
-                        data-testid={`cluster-filter-tab-${cat
-                          .toLowerCase()
-                          .replace(/[^a-z0-9]+/g, '-')}`}
-                        onClick={() => setActiveClusterFilter(cat)}
-                        className={`px-2.5 py-1 rounded-xs text-[11px] font-mono transition-colors cursor-pointer whitespace-nowrap ${
-                          isActive
-                            ? 'bg-[#D97757] text-[#141311] font-semibold'
-                            : 'text-[#A6A29A] hover:text-[#ECEAE4]'
-                        }`}
-                      >
-                        {cat} ({count})
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* 4-Category Automated Cluster Grid */}
-              <div
-                data-testid="grounded-links-cluster-grid"
-                className="grid grid-cols-1 md:grid-cols-2 gap-3.5"
-              >
-                {visibleClusterGroups.map((group) => {
-                  const slug = group.category.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-                  const badgeStyle =
-                    group.category === 'Official Media'
-                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
-                      : group.category === 'Social Commentary'
-                        ? 'bg-sky-500/15 text-sky-300 border-sky-500/35'
-                        : group.category === 'Deepfake/Synthetic Analysis'
-                          ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
-                          : 'bg-[#D97757]/15 text-[#D97757] border-[#D97757]/35';
-
-                  return (
-                    <div
-                      key={group.category}
-                      data-testid={`grounded-cluster-card-${slug}`}
-                      className="p-3.5 rounded-md bg-[#1A1917] border border-[#312F2B] space-y-2.5 flex flex-col justify-between"
-                    >
-                      <div className="space-y-2">
-                        <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#2A2824]">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span
-                              className={`px-2 py-0.5 rounded border text-[11px] font-mono font-semibold whitespace-nowrap ${badgeStyle}`}
-                            >
-                              {group.category}
-                            </span>
-                            <span className="text-[11px] font-mono text-[#A6A29A]">
-                              {group.links.length} source{group.links.length === 1 ? '' : 's'}
-                            </span>
-                          </div>
-                        </div>
-                        <p className="text-[11px] text-[#A6A29A] leading-relaxed">
-                          {group.description}
-                        </p>
-
-                        <div className="divide-y divide-[#2A2824]">
-                          {group.links.map((link, lIdx) => (
-                            <a
-                              key={`${link.uri}_${lIdx}`}
-                              href={link.uri}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              data-testid={`clustered-link-${slug}-${lIdx}`}
-                              className="py-2 first:pt-1 last:pb-0 flex items-start justify-between gap-2.5 group"
-                            >
-                              <div className="min-w-0 space-y-0.5">
-                                <p className="text-xs font-medium text-[#ECEAE4] group-hover:text-[#D97757] line-clamp-1 transition-colors">
-                                  {link.title}
-                                </p>
-                                <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-[#A6A29A]">
-                                  <span className="text-[#D97757] font-semibold">
-                                    {link.domain}
-                                  </span>
-                                  <span aria-hidden="true">·</span>
-                                  <span className="truncate">{link.domainRationale}</span>
-                                </div>
-                              </div>
-                              <ExternalLink className="w-3.5 h-3.5 text-[#A6A29A] group-hover:text-[#D97757] shrink-0 mt-0.5" />
-                            </a>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {geminiReport.searchQueriesSuggested.length > 0 && (
-                <div className="pt-3 border-t border-[#2A2824] space-y-2">
-                  <h3 className="text-xs font-mono font-medium text-[#A6A29A]">
-                    1-CLICK VERIFICATION QUERIES
-                  </h3>
-                  <div className="flex flex-wrap gap-2">
-                    {geminiReport.searchQueriesSuggested.map((q, idx) => (
-                      <a
-                        key={idx}
-                        href={`https://www.google.com/search?q=${encodeURIComponent(q)}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-mono text-[#ECEAE4] hover:text-white bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors"
-                      >
-                        <Search className="w-3 h-3 text-[#D97757] shrink-0" />
-                        <span>{q}</span>
-                      </a>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
+          <ResultsGroundedClustersSection
+            clusteredGroundedGroups={clusteredGroundedGroups}
+            visibleClusterGroups={visibleClusterGroups}
+            totalClusteredLinksCount={totalClusteredLinksCount}
+            activeClusterFilter={activeClusterFilter}
+            onChangeClusterFilter={setActiveClusterFilter}
+            searchQueriesSuggested={geminiReport.searchQueriesSuggested}
+          />
 
           {/* Bookmarked Video Timestamps in Forensic Report */}
           <div
@@ -3017,76 +2415,31 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
           data-testid="unified-matched-sources-section"
           className="bg-[#22211E] border border-[#312F2B] rounded-lg overflow-hidden"
         >
-          <div className="px-3.5 sm:px-6 py-3 sm:py-4 border-b border-[#312F2B] flex flex-col gap-3">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div>
-                <h2 className="text-base font-serif-editorial font-semibold text-[#ECEAE4] tracking-tight">
-                  Matched Sources ({filteredMatches.length})
-                </h2>
-                <p className="text-xs font-mono text-[#A6A29A]">
-                  Deduplicated visual &amp; web matches across platforms ({totalSelectedFrames} keyframes searched)
-                </p>
-              </div>
-
-              {/* Interactive Platform Filter Segmented Controls */}
-              <div
-                role="tablist"
-                aria-label="Filter matches by platform"
-                className="flex flex-wrap items-center gap-1 p-1 bg-[#141311] border border-[#312F2B] rounded-md"
-              >
-                {PLATFORM_TABS.map((tab) => {
-                  const isActive = activePlatform === tab;
-                  const count = countForPlatform(tab);
-                  return (
-                    <button
-                      key={tab}
-                      type="button"
-                      role="tab"
-                      aria-selected={isActive}
-                      onClick={() => setActivePlatform(tab)}
-                      className={`px-2.5 py-1 text-xs font-medium rounded-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        isActive
-                          ? 'bg-[#2C2A26] text-[#ECEAE4]'
-                          : 'text-[#A6A29A] hover:text-[#ECEAE4]'
-                      }`}
-                    >
-                      {tab} ({count})
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Match Classification Filter Row: All Results / Complete Match / Partial Match / Edited Version */}
-            <div
-              data-testid="match-type-filter"
-              className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#2A2824]"
-            >
-              <span className="text-[11px] font-mono text-[#A6A29A]">
-                Match Coverage Filter:
-              </span>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {MATCH_TYPE_TABS.map((mt) => {
-                  const active = activeMatchType === mt;
-                  const count = countForMatchType(mt);
-                  return (
-                    <button
-                      key={mt}
-                      type="button"
-                      onClick={() => setActiveMatchType(mt)}
-                      className={`px-2.5 py-1 rounded text-xs font-mono transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-[#D97757] text-[#141311] font-semibold'
-                          : 'bg-[#141311] hover:bg-[#2C2A26] text-[#A6A29A] hover:text-[#ECEAE4] border border-[#312F2B]'
-                      }`}
-                    >
-                      {mt} ({count})
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
+          <ResultsMatchToolbar
+            visibleCount={displayedMatches.length}
+            totalSelectedFrames={totalSelectedFrames}
+            platformTabs={PLATFORM_TABS}
+            activePlatform={activePlatform}
+            onChangePlatform={setActivePlatform}
+            countForPlatform={countForPlatform}
+            matchTypeTabs={MATCH_TYPE_TABS}
+            activeMatchType={activeMatchType}
+            onChangeMatchType={setActiveMatchType}
+            countForMatchType={countForMatchType}
+            searchQuery={matchSearchQuery}
+            onChangeSearchQuery={setMatchSearchQuery}
+            domainOptions={matchDomainOptions}
+            activeDomain={activeMatchDomain}
+            onChangeDomain={setActiveMatchDomain}
+            sortMode={matchSortMode}
+            onChangeSortMode={setMatchSortMode}
+            hasActiveQuickFilters={hasActiveQuickFilters}
+            onResetQuickFilters={() => {
+              setMatchSearchQuery('');
+              setActiveMatchDomain('All');
+              setMatchSortMode('default');
+            }}
+          />
 
           {/* Visual Match Notice if no matches yet */}
           {lensError && unifiedDeduplicatedMatches.length === 0 && (
@@ -3110,264 +2463,45 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
 
           {/* Match Rows / Grid */}
           <div className="p-3.5 sm:p-6">
-            {filteredMatches.length > 0 ? (
+            {displayedMatches.length > 0 ? (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {filteredMatches.map((match, idx) => {
-                  const baseThumbUrl = brokenImages[match.normalizedUrl]
-                    ? resolveLensMatchThumbnail({ ...match, thumbnail: '' }, frames, idx)
-                    : resolveLensMatchThumbnail(match, frames, idx);
-                  const resolvedThumbUrl = upgradeClientMatchThumbnailToHighRes(
-                    baseThumbUrl,
-                    match.url
-                  );
-                  const classification = getMatchClassification(match);
-                  const primaryTimecode = match.matchedTimestamps[0] || '00:28.0';
-                  const matchView = match as RawVisualMatchViewItem;
-                  const isExactMatchItem = Boolean(
-                    matchView.isExactMatch ||
-                      matchView.rawMatchType === 'exact_match' ||
-                      matchView.matchSubtype === 'exact_match' ||
-                      classification === 'Complete Match'
-                  );
-                  const safeModeVerdict = evaluateSafeModeContent(
-                    {
-                      title: match.title,
-                      url: match.url,
-                      domain: match.domain,
-                      thumbnail: resolvedThumbUrl,
-                    },
-                    globalSafeMode
-                  );
-                  const shouldBlurThumb = safeModeVerdict.action === 'blur';
-                  return (
-                    <article
-                      key={`${match.normalizedUrl}_${idx}`}
-                      data-testid={`lens-match-card-${idx}`}
-                      className="flex flex-col justify-between rounded-md bg-[#1A1917] border border-[#312F2B] p-4 hover:border-[#49463F] transition-colors gap-3"
-                    >
-                      <div className="flex items-start gap-4">
-                        {/* High-Resolution Visual Picture Thumbnail Next to Google Lens Visual Match */}
-                        <div className="relative w-32 h-20 sm:w-36 sm:h-22 rounded-xs bg-[#141311] border border-[#312F2B] overflow-hidden shrink-0 flex flex-col items-center justify-center group/thumb">
-                          <img
-                            src={resolvedThumbUrl}
-                            alt={`Visual match preview for ${match.title}`}
-                            data-testid={`lens-match-thumbnail-${idx}`}
-                            referrerPolicy="no-referrer"
-                            loading="lazy"
-                            decoding="async"
-                            onLoad={(e) => {
-                              const curSrc = e.currentTarget.src || '';
-                              if (
-                                e.currentTarget.naturalWidth > 0 &&
-                                e.currentTarget.naturalWidth <= 120 &&
-                                curSrc.includes('ytimg.com/') &&
-                                !curSrc.includes('/hqdefault.jpg')
-                              ) {
-                                e.currentTarget.src = curSrc.replace(
-                                  /\/(maxresdefault|hq720|sddefault)\.jpg$/i,
-                                  '/hqdefault.jpg'
-                                );
-                              }
-                            }}
-                            onError={(e) => {
-                              const curSrc = e.currentTarget.src || '';
-                              if (curSrc.includes('ytimg.com/') && !curSrc.includes('/hqdefault.jpg')) {
-                                e.currentTarget.src = curSrc.replace(
-                                  /\/(maxresdefault|hq720|sddefault)\.jpg$/i,
-                                  '/hqdefault.jpg'
-                                );
-                                return;
-                              }
-                              if (!brokenImages[match.normalizedUrl]) {
-                                setBrokenImages((prev) => ({
-                                  ...prev,
-                                  [match.normalizedUrl]: true,
-                                }));
-                              }
-                            }}
-                            className={`w-full h-full object-cover transition-all duration-200 ${
-                              shouldBlurThumb
-                                ? 'blur-xl scale-110 brightness-75 group-hover/thumb:blur-none group-hover/thumb:brightness-100'
-                                : 'group-hover/thumb:scale-105'
-                            }`}
-                          />
-                          {shouldBlurThumb && (
-                            <span
-                              data-testid={`safe-mode-blurred-badge-${idx}`}
-                              className="absolute inset-x-1 top-1 px-1.5 py-0.5 rounded bg-[#141311]/90 border border-emerald-500/40 text-[9px] font-mono text-emerald-300 text-center pointer-events-none group-hover/thumb:opacity-0 transition-opacity"
-                            >
-                              🛡️ Safe Mode · Blurred
-                            </span>
-                          )}
-                          <span className="absolute bottom-1 right-1 px-1.5 py-0.2 rounded bg-[#141311]/90 border border-[#312F2B] text-[9px] font-mono text-[#ECEAE4] shadow">
-                            {primaryTimecode}
-                          </span>
-                        </div>
-
-                        <div className="min-w-0 flex-1 space-y-1.5">
-                          {/* Match Classification Badge + Exact Match 3x Boost Badge + Frame Hit Metadata + Provenance & Verified Visual Match Badges */}
-                          <div className="flex flex-wrap items-center gap-1.5 text-xs font-mono text-[#A6A29A]">
-                            <span
-                              className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                                classification === 'Complete Match'
-                                  ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                                  : classification === 'Edited / Remixed Version'
-                                  ? 'bg-sky-500/15 text-sky-300 border border-sky-500/30'
-                                  : 'bg-[#D97757]/15 text-[#D97757] border border-[#D97757]/30'
-                              }`}
-                            >
-                              {classification}
-                            </span>
-
-                            {isExactMatchItem && (
-                              <span
-                                data-testid={`lens-exact-match-badge-${idx}`}
-                                title="Google Lens exact_matches weighted 3× higher than visual_matches"
-                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/25 border border-emerald-400/70 text-[10px] font-mono font-bold text-emerald-200"
-                              >
-                                <span>EXACT MATCH (3× BOOST)</span>
-                              </span>
-                            )}
-
-                            {typeof match.verifiedVisualMatchPercent === 'number' && (
-                              <span
-                                data-testid={`verified-visual-match-badge-${idx}`}
-                                title={
-                                  typeof match.thumbnailHammingDistance === 'number'
-                                    ? `64-bit dHash Hamming distance: ${match.thumbnailHammingDistance}/64`
-                                    : 'Mathematically verified via 64-bit dHash comparison against candidate OpenGraph thumbnail'
-                                }
-                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-[10px] font-mono font-bold text-emerald-200"
-                              >
-                                <ShieldCheck className="w-3 h-3 text-emerald-300 shrink-0" />
-                                <span>Verified Visual Match ({match.verifiedVisualMatchPercent}%)</span>
-                              </span>
-                            )}
-
-                            {match.isEarliestKnownSource && (
-                              <span
-                                data-testid={`earliest-known-source-badge-${idx}`}
-                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-[10px] font-mono font-bold text-amber-200"
-                              >
-                                <Calendar className="w-3 h-3 text-amber-300 shrink-0" />
-                                <span>
-                                  Earliest Known Source
-                                  {match.publishedDate ? ` (${match.publishedDate})` : ''}
-                                </span>
-                              </span>
-                            )}
-
-                            {match.isMostFramesMatched && (
-                              <span
-                                data-testid={`most-frames-matched-badge-${idx}`}
-                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#D97757]/20 border border-[#D97757]/60 text-[10px] font-mono font-bold text-[#F2A88D]"
-                              >
-                                <Layers className="w-3 h-3 text-[#D97757] shrink-0" />
-                                <span>Most Frames Matched ({match.hits}/{match.totalFrames})</span>
-                              </span>
-                            )}
-
-                            <span className="text-[#D97757] font-semibold">
-                              {match.hits}/{match.totalFrames} frames
-                            </span>
-                            <span aria-hidden="true">·</span>
-                            <span className="text-[#ECEAE4] truncate">{match.domain}</span>
-                            <span aria-hidden="true">·</span>
-                            <span>{match.platform}</span>
-
-                            {(() => {
-                              const itemCacheMeta =
-                                match.cacheMeta ||
-                                geminiReport?.cacheMeta ||
-                                (activeSerpApiStatus as unknown as { cacheMeta?: typeof match.cacheMeta })?.cacheMeta;
-                              if (!itemCacheMeta?.cached) return null;
-                              const currentVer =
-                                itemCacheMeta.currentBuildVersion ||
-                                (typeof import.meta !== 'undefined' &&
-                                  (import.meta as unknown as { env?: { VITE_APP_VERSION?: string } }).env
-                                    ?.VITE_APP_VERSION) ||
-                                '1.0.2';
-                              const isLegacy =
-                                Boolean(itemCacheMeta.isLegacyBuild) ||
-                                (Boolean(itemCacheMeta.sourceBuildVersion) &&
-                                  itemCacheMeta.sourceBuildVersion !== currentVer);
-                              return (
-                                <>
-                                  <span
-                                    data-testid={`result-card-cached-badge-${idx}`}
-                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-[10px] font-mono text-[#A6A29A]"
-                                  >
-                                    <span>Cached · {formatRelativeCacheAge(itemCacheMeta.cachedAt)}</span>
-                                  </span>
-                                  {isLegacy && itemCacheMeta.sourceBuildVersion && (
-                                    <span
-                                      data-testid={`result-card-legacy-build-badge-${idx}`}
-                                      title={`Generated on older build v${itemCacheMeta.sourceBuildVersion} (current build v${currentVer})`}
-                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/50 text-[10px] font-mono font-semibold text-amber-300"
-                                    >
-                                      <AlertTriangle className="w-2.5 h-2.5 text-amber-400 shrink-0" />
-                                      <span>Older Build (v{itemCacheMeta.sourceBuildVersion})</span>
-                                    </span>
-                                  )}
-                                </>
-                              );
-                            })()}
-                          </div>
-
-                          <h3 className="text-sm font-medium text-[#ECEAE4] line-clamp-2 leading-snug">
-                            {match.title}
-                          </h3>
-                        </div>
-                      </div>
-
-                      <div className="pt-2.5 border-t border-[#2A2824] flex items-center justify-between gap-3">
-                        <span className="text-xs font-mono text-[#A6A29A] truncate">
-                          Timestamps: {match.matchedTimestamps.join(', ')}
-                          {match.publishedDate && !match.isEarliestKnownSource
-                            ? ` · Published ${match.publishedDate}`
-                            : ''}
-                        </span>
-
-                        <div className="flex items-center gap-2 shrink-0">
-                          {onForceFreshTrace && (
-                            <button
-                              type="button"
-                              onClick={onForceFreshTrace}
-                              disabled={isSearching}
-                              data-testid={`result-card-force-refresh-btn-${idx}`}
-                              title="Bypass local dHash cache (forceRefresh: true, SerpApi no_cache=true) and overwrite with fresh build results"
-                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-mono text-[#A6A29A] hover:text-[#D4A853] bg-[#141311] hover:bg-[#22211E] border border-[#312F2B] hover:border-[#D4A853]/50 rounded transition-colors cursor-pointer disabled:opacity-40"
-                            >
-                              <RefreshCw className="w-3 h-3" />
-                              <span>Refresh</span>
-                            </button>
-                          )}
-                          <a
-                            href={match.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded transition-colors whitespace-nowrap shrink-0"
-                          >
-                            <span>Open Source</span>
-                            <ExternalLink className="w-3 h-3" />
-                          </a>
-                        </div>
-                      </div>
-                    </article>
-                  );
-                })}
+                {displayedMatches.map((match, idx) => (
+                  <ResultsMatchCard
+                    key={`${match.normalizedUrl}_${idx}`}
+                    match={match}
+                    index={idx}
+                    frames={frames}
+                    brokenImages={brokenImages}
+                    onMarkImageBroken={(normalizedUrl) =>
+                      setBrokenImages((prev) => ({
+                        ...prev,
+                        [normalizedUrl]: true,
+                      }))
+                    }
+                    classification={getMatchClassification(match)}
+                    globalSafeMode={globalSafeMode}
+                    geminiReport={geminiReport}
+                    activeSerpApiStatus={activeSerpApiStatus}
+                    isSearching={isSearching}
+                    onForceFreshTrace={onForceFreshTrace}
+                  />
+                ))}
               </div>
             ) : (
               <div className="py-10 px-4 rounded-md bg-[#1A1917] border border-[#312F2B] text-center space-y-1.5">
                 <p className="text-sm font-medium text-[#ECEAE4]">
                   {unifiedDeduplicatedMatches.length === 0
                     ? 'No Visual Matches Loaded Yet'
-                    : `No matches in "${activePlatform}" / "${activeMatchType}"`}
+                    : hasActiveQuickFilters
+                      ? 'No matches fit your current search or domain filter'
+                      : `No matches in "${activePlatform}" / "${activeMatchType}"`}
                 </p>
                 <p className="text-xs text-[#A6A29A] max-w-md mx-auto">
                   {unifiedDeduplicatedMatches.length === 0
                     ? 'Click Find Video Source above to search your selected keyframes across the web.'
-                    : 'Reset the platform or match coverage filter above to view all complete, partial, and edited matches.'}
+                    : hasActiveQuickFilters
+                      ? 'Clear the filter box, domain selector, or click Reset above to view matching sources.'
+                      : 'Reset the platform or match coverage filter above to view all complete, partial, and edited matches.'}
                 </p>
               </div>
             )}
@@ -3378,591 +2512,34 @@ export const ResultsDashboard: React.FC<ResultsDashboardProps> = ({
 
       {/* Tab 3 (🛡️ AI Check & DevTools): Side-by-Side Engine Comparison & Conflict Detection View */}
       {activeResultsSubTab === 'devtools' && engineComparison && activeComparisonFrame && (
-        <section
-          id="engine-comparison-section"
-          aria-label="Side-by-Side Engine Results Comparison and Conflict Detection"
-          data-testid="engine-comparison-conflict-panel"
-          className="bg-[#22211E] border border-[#D4A853]/50 rounded-lg overflow-hidden"
-        >
-          <div className="px-3.5 sm:px-6 py-3 sm:py-4 bg-[#1A1917] border-b border-[#312F2B] flex flex-wrap items-center justify-between gap-3 sm:gap-4">
-            <div className="flex items-center gap-2.5">
-              <GitCompare className="w-4 h-4 text-[#D97757] shrink-0" />
-              <div>
-                <h2 className="text-base font-serif-editorial font-semibold text-[#ECEAE4] tracking-tight">
-                  Side-by-Side Engine Comparison &amp; Conflict Detection (DevTools)
-                </h2>
-                <p className="text-xs font-mono text-[#A6A29A]">
-                  Concurrent comparison of Engine A (Gemini Multimodal Detective) vs. Engine B (Google Lens)
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5">
-              <label
-                htmlFor="engine-comparison-keyframe-select"
-                className="text-xs font-mono text-[#A6A29A]"
-              >
-                Inspect Keyframe:
-              </label>
-              <select
-                id="engine-comparison-keyframe-select"
-                data-testid="engine-comparison-keyframe-select"
-                value={activeComparisonFrame.id}
-                onChange={(e) => setSelectedComparisonFrameId(e.target.value)}
-                className="px-3 py-1.5 rounded-md bg-[#141311] border border-[#312F2B] focus:border-[#D97757] text-xs font-mono text-[#ECEAE4] focus:outline-none cursor-pointer"
-              >
-                {frames.map((f, idx) => (
-                  <option key={f.id} value={f.id}>
-                    #{String(idx + 1).padStart(2, '0')} · TC {f.formattedTime}
-                    {f.label ? ` · ${f.label}` : ''}
-                    {f.selected ? ' (Selected)' : ''}
-                  </option>
-                ))}
-              </select>
-
-              <button
-                type="button"
-                data-testid="engine-conflict-only-toggle"
-                aria-pressed={showConflictsOnly}
-                onClick={() => setShowConflictsOnly((prev) => !prev)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-mono border transition-colors cursor-pointer ${
-                  showConflictsOnly
-                    ? 'bg-amber-500/20 border-amber-400 text-amber-200 font-semibold'
-                    : 'bg-[#141311] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
-                }`}
-              >
-                <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
-                <span>
-                  {showConflictsOnly
-                    ? `Showing Conflicts Only (${engineComparison.conflictingUrlsCount})`
-                    : `Highlight Conflicts (${engineComparison.conflictingUrlsCount})`}
-                </span>
-              </button>
-            </div>
-          </div>
-
-          <div
-            data-testid="engine-conflict-detection-highlight"
-            className={`px-3.5 sm:px-6 py-3 sm:py-3.5 border-b flex flex-wrap items-center justify-between gap-3 ${
-              engineComparison.hasConflict
-                ? 'bg-amber-950/35 border-amber-500/40'
-                : 'bg-emerald-950/25 border-emerald-500/35'
-            }`}
-          >
-            <div className="flex items-start gap-2.5 text-xs">
-              {engineComparison.hasConflict ? (
-                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-              ) : (
-                <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-              )}
-              <div className="space-y-0.5">
-                <span
-                  className={`font-mono font-semibold block ${
-                    engineComparison.hasConflict ? 'text-amber-300' : 'text-emerald-300'
-                  }`}
-                >
-                  {engineComparison.hasConflict
-                    ? 'CONFLICT DETECTION ALERT — Divergent Engine URLs / Domains Found'
-                    : 'ENGINE CONSENSUS VERIFIED — Zero URL Conflicts'}
-                </span>
-                <p className="text-[#ECEAE4] leading-relaxed">
-                  {engineComparison.conflictSummary}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
-              <span className="px-2.5 py-1 rounded bg-[#141311] border border-emerald-500/40 text-emerald-300">
-                Corroborated URLs: <strong>{engineComparison.corroboratedUrlsCount}</strong>
-              </span>
-              <span className="px-2.5 py-1 rounded bg-[#141311] border border-amber-500/50 text-amber-300">
-                Conflicting URLs: <strong>{engineComparison.conflictingUrlsCount}</strong>
-              </span>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-[#312F2B]">
-            <div
-              data-testid="engine-comparison-gemini-col"
-              className="p-3.5 sm:p-5 space-y-3.5 bg-[#1A1917]/50"
-            >
-              <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[#2A2824]">
-                <div className="flex items-center gap-2">
-                  <span className="px-2 py-0.5 rounded bg-[#D97757] text-[#141311] text-[11px] font-mono font-bold">
-                    ENGINE A
-                  </span>
-                  <h3 className="text-xs font-mono font-semibold text-[#ECEAE4] uppercase">
-                    Gemini Multimodal Detective Output
-                  </h3>
-                </div>
-                <span className="text-[11px] font-mono text-[#A6A29A]">
-                  {engineComparison.geminiLinks.length} Grounded URL
-                  {engineComparison.geminiLinks.length === 1 ? '' : 's'}
-                </span>
-              </div>
-
-              <div className="p-3 rounded bg-[#141311] border border-[#312F2B] space-y-1.5 text-xs">
-                <p className="font-medium text-[#ECEAE4]">{engineComparison.geminiHeadline}</p>
-                <p className="text-[11px] font-mono text-[#A6A29A]">
-                  Scene Clue: <span className="text-[#ECEAE4]">{engineComparison.geminiSceneClue}</span>
-                </p>
-                <p className="text-[11px] font-mono text-[#A6A29A]">
-                  OCR / Logo: <span className="text-[#D97757]">{engineComparison.geminiDetectedText}</span>
-                </p>
-              </div>
-
-              <div className="space-y-2">
-                {engineComparison.geminiLinks
-                  .filter((l) => !showConflictsOnly || l.status !== 'corroborated')
-                  .map((item, idx) => {
-                    const isConflict = item.status !== 'corroborated';
-                    return (
-                      <div
-                        key={`${item.normalizedUrl}_${idx}`}
-                        data-testid={`engine-gemini-link-item-${idx}`}
-                        className={`p-3 rounded-md border space-y-1.5 ${
-                          isConflict
-                            ? 'bg-amber-950/25 border-amber-500/60'
-                            : 'bg-[#141311] border-[#312F2B]'
-                        }`}
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span
-                            className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
-                              item.status === 'corroborated'
-                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                                : 'bg-amber-500/20 text-amber-300 border border-amber-500/50'
-                            }`}
-                          >
-                            {item.status === 'corroborated'
-                              ? 'CORROBORATED BY BOTH ENGINES'
-                              : 'CONFLICT / UNIQUE URL'}
-                          </span>
-                          <span className="text-[11px] font-mono text-[#D97757] font-semibold">
-                            {item.domain}
-                          </span>
-                        </div>
-                        <a
-                          href={item.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-xs font-medium text-[#ECEAE4] hover:text-[#D97757] flex items-center justify-between gap-2 transition-colors"
-                        >
-                          <span className="truncate">{item.title}</span>
-                          <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                        </a>
-                      </div>
-                    );
-                  })}
-              </div>
-            </div>
-
-            <div
-              data-testid="engine-comparison-lens-col"
-              className="p-3.5 sm:p-5 space-y-3.5 bg-[#1A1917]/50"
-            >
-              <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[#2A2824]">
-                <div className="flex items-center gap-2">
-                  <span className="px-2 py-0.5 rounded bg-sky-400 text-[#141311] text-[11px] font-mono font-bold">
-                    ENGINE B
-                  </span>
-                  <h3 className="text-xs font-mono font-semibold text-[#ECEAE4] uppercase">
-                    Google Lens Visual Match Output
-                  </h3>
-                </div>
-                <span className="text-[11px] font-mono text-[#A6A29A]">
-                  {engineComparison.lensLinks.length} Visual Match
-                  {engineComparison.lensLinks.length === 1 ? '' : 'es'}
-                </span>
-              </div>
-
-              <div className="p-3 rounded bg-[#141311] border border-[#312F2B] space-y-1.5 text-xs">
-                <p className="font-medium text-[#ECEAE4]">{engineComparison.lensTopMatchTitle}</p>
-                <p className="text-[11px] font-mono text-[#A6A29A]">
-                  Similarity: <span className="text-sky-300">{engineComparison.lensTopSimilarityScore}%</span> · Timecode: <span className="text-[#ECEAE4]">TC {engineComparison.formattedTime}</span>
-                </p>
-              </div>
-
-              <div className="space-y-2">
-                {engineComparison.lensLinks
-                  .filter((l) => !showConflictsOnly || l.status !== 'corroborated')
-                  .map((item, idx) => {
-                    const isConflict = item.status !== 'corroborated';
-                    return (
-                      <div
-                        key={`${item.normalizedUrl}_${idx}`}
-                        data-testid={`engine-lens-link-item-${idx}`}
-                        className={`p-3 rounded-md border space-y-1.5 ${
-                          isConflict
-                            ? 'bg-amber-950/25 border-amber-500/60'
-                            : 'bg-[#141311] border-[#312F2B]'
-                        }`}
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span
-                            className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
-                              item.status === 'corroborated'
-                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                                : 'bg-amber-500/20 text-amber-300 border border-amber-500/50'
-                            }`}
-                          >
-                            {item.status === 'corroborated'
-                              ? 'CORROBORATED BY BOTH ENGINES'
-                              : 'CONFLICT / UNIQUE URL'}
-                          </span>
-                          <span className="text-[11px] font-mono text-[#D97757] font-semibold">
-                            {item.domain}
-                          </span>
-                        </div>
-                        <a
-                          href={item.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-xs font-medium text-[#ECEAE4] hover:text-[#D97757] flex items-center justify-between gap-2 transition-colors"
-                        >
-                          <span className="truncate">{item.title}</span>
-                          <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                        </a>
-                      </div>
-                    );
-                  })}
-              </div>
-            </div>
-          </div>
-        </section>
+        <ResultsEngineComparisonSection
+          engineComparison={engineComparison}
+          activeComparisonFrame={activeComparisonFrame}
+          frames={frames}
+          showConflictsOnly={showConflictsOnly}
+          onSelectFrameId={(frameId) => setSelectedComparisonFrameId(frameId)}
+          onToggleConflictsOnly={() => setShowConflictsOnly((prev) => !prev)}
+        />
       )}
 
       {/* Tab 3 (🛡️ AI Check & DevTools): Simple AI Detection Tool & Gemini API Quota Status */}
       {activeResultsSubTab === 'devtools' && (
       <div id="forensic-anomaly-section" className="space-y-4 sm:space-y-6 pt-2 border-t border-[#2A2824]">
-        {/* Unified Simple AI Detection Tool Card */}
-        <section
-          id="anomaly-gallery"
-          data-testid="results-dashboard-settings-bar"
-          aria-label="Simple AI Detection Tool"
-          className="bg-[#22211E] border border-[#312F2B] rounded-lg overflow-hidden divide-y divide-[#312F2B]"
-        >
-          {/* Part 1: Clear AI Detection Verdict Header & 1-Click Toggle */}
-          <div className="p-3.5 sm:p-5 bg-[#1A1917]/60 flex flex-wrap items-start justify-between gap-3 sm:gap-4">
-            <div className="flex items-start gap-3 min-w-0">
-              <div
-                className={`p-2.5 rounded-md border shrink-0 ${
-                  flaggedAnomalyAssessments.length === 0
-                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
-                    : 'bg-rose-500/20 border-rose-500/50 text-rose-300'
-                }`}
-              >
-                {flaggedAnomalyAssessments.length === 0 ? (
-                  <ShieldCheck className="w-5 h-5" />
-                ) : (
-                  <AlertTriangle className="w-5 h-5" />
-                )}
-              </div>
-              <div className="space-y-1 min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-base font-serif-editorial font-semibold text-[#ECEAE4]">
-                    AI Detection Tool — Is This Video Real or AI-Generated?
-                  </h3>
-                  <span
-                    data-testid="anomaly-overall-risk-badge"
-                    className={`px-2 py-0.5 rounded text-xs font-mono font-bold border ${
-                      flaggedAnomalyAssessments.length === 0
-                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                        : syntheticAnomalyScan.overallSequenceRisk === 'High Manipulation Risk'
-                          ? 'bg-rose-500/20 border-rose-400 text-rose-200'
-                          : 'bg-amber-500/20 border-amber-400 text-amber-200'
-                    }`}
-                  >
-                    {flaggedAnomalyAssessments.length === 0
-                      ? `Likely Real Video (${authenticityScore}% Authentic)`
-                      : `${flaggedAnomalyAssessments.length} of ${syntheticAnomalyScan.totalFramesScanned} Frames Flagged for AI / Edits`}
-                  </span>
-                  <span
-                    data-testid="ai-anomaly-background-job-status"
-                    className="px-2 py-0.5 rounded text-[11px] font-mono bg-[#141311] border border-[#312F2B] text-[#A6A29A]"
-                  >
-                    {isAnomalyFlaggingEnabled
-                      ? `Scanned ${aiAnomalyJobState.scannedFramesCount}/${aiAnomalyJobState.totalFramesCount} frames`
-                      : 'AI Badges Off'}
-                  </span>
-                </div>
-                <p className="text-xs text-[#A6A29A] leading-relaxed max-w-3xl">
-                  Automatically checks every extracted keyframe for signs of AI generation, deepfake face swaps, or heavy visual edits. Turn on <strong>Show AI Badges on Keyframes</strong> to highlight suspicious frames in the filmstrip above.
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {isAnomalyFlaggingEnabled && (
-                <button
-                  type="button"
-                  data-testid="rerun-ai-anomaly-job-btn"
-                  onClick={() => setBgJobRunNonce((n) => n + 1)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#ECEAE4] bg-[#141311] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors cursor-pointer"
-                >
-                  <Activity className="w-3.5 h-3.5 text-rose-400" />
-                  <span>Re-check Frames</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                aria-pressed={isAnomalyGalleryFilterActive}
-                data-testid="results-anomaly-gallery-toggle-btn"
-                onClick={() => handleToggleAnomalyGalleryFilter()}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors cursor-pointer ${
-                  isAnomalyGalleryFilterActive
-                    ? 'bg-rose-500/20 border-rose-500/70 text-rose-200 font-semibold'
-                    : 'bg-[#141311] hover:bg-[#2C2A26] border-[#312F2B] text-[#ECEAE4]'
-                }`}
-              >
-                <Film className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                <span>
-                  {isAnomalyGalleryFilterActive
-                    ? `Showing Flagged Frames Only (${flaggedAnomalyAssessments.length})`
-                    : `Show Flagged Frames in Filmstrip (${flaggedAnomalyAssessments.length})`}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                role="switch"
-                aria-checked={isAnomalyFlaggingEnabled}
-                data-testid="results-dashboard-settings-ai-anomaly-toggle"
-                onClick={handleToggleAnomalyScan}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md border transition-colors cursor-pointer ${
-                  isAnomalyFlaggingEnabled
-                    ? 'bg-rose-500/20 border-rose-500/70 text-rose-200 font-semibold'
-                    : 'bg-[#141311] hover:bg-[#2C2A26] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
-                }`}
-              >
-                <ShieldCheck className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                <span>
-                  {isAnomalyFlaggingEnabled
-                    ? 'AI Badges on Keyframes: ON'
-                    : 'Show AI Badges on Keyframes'}
-                </span>
-              </button>
-            </div>
-          </div>
-
-          {/* Part 2: Simple 3-Stat Overview + Sensitivity Slider */}
-          <div
-            data-testid="results-dashboard-confidence-threshold-panel"
-            className="p-3.5 sm:p-5 bg-[#1A1917]/30 grid grid-cols-1 lg:grid-cols-12 gap-3.5 sm:gap-4 items-center"
-          >
-            {/* 3 Plain-English Summary Metrics */}
-            <div className="lg:col-span-7 grid grid-cols-3 gap-3">
-              <div className="p-3 rounded-md bg-[#141311] border border-[#2A2824]">
-                <span className="block text-[11px] text-[#A6A29A]">Overall Authenticity</span>
-                <span className="text-lg font-mono font-bold text-emerald-400">
-                  {authenticityScore}% Real
-                </span>
-              </div>
-              <div className="p-3 rounded-md bg-[#141311] border border-[#2A2824]">
-                <span className="block text-[11px] text-[#A6A29A]">Clean / Real Frames</span>
-                <span className="text-lg font-mono font-bold text-[#ECEAE4]">
-                  {Math.max(0, syntheticAnomalyScan.totalFramesScanned - syntheticAnomalyScan.flaggedFramesCount)} of {syntheticAnomalyScan.totalFramesScanned}
-                </span>
-              </div>
-              <div className="p-3 rounded-md bg-[#141311] border border-[#2A2824]">
-                <span className="block text-[11px] text-[#A6A29A]">Flagged for AI / Edits</span>
-                <span
-                  data-testid="ai-anomaly-threshold-flagged-count"
-                  className={`text-lg font-mono font-bold ${
-                    syntheticAnomalyScan.flaggedFramesCount > 0 ? 'text-rose-400' : 'text-emerald-400'
-                  }`}
-                >
-                  {syntheticAnomalyScan.flaggedFramesCount} Flagged
-                </span>
-              </div>
-            </div>
-
-            {/* Simple Sensitivity Slider */}
-            <div className="lg:col-span-5 p-3.5 rounded-md bg-[#141311] border border-[#2A2824] space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <label
-                  htmlFor="ai-anomaly-confidence-threshold-input"
-                  className="text-xs font-semibold text-[#ECEAE4]"
-                >
-                  Detection Sensitivity
-                </label>
-                <span
-                  data-testid="ai-anomaly-confidence-threshold-value"
-                  className="px-2 py-0.5 rounded bg-[#22211E] border border-[#312F2B] text-[11px] font-mono text-rose-300 font-semibold"
-                >
-                  Flag if AI Risk ≥ {activeAnomalyThreshold}% (
-                  {activeAnomalyThreshold >= 75
-                    ? 'Strict'
-                    : activeAnomalyThreshold >= 54
-                      ? 'Balanced'
-                      : 'Sensitive'}
-                  )
-                </span>
-              </div>
-              <div className="flex items-center gap-2.5">
-                <span className="text-[11px] text-[#A6A29A]">More Sensitive</span>
-                <input
-                  id="ai-anomaly-confidence-threshold-input"
-                  type="range"
-                  min={30}
-                  max={95}
-                  step={1}
-                  value={activeAnomalyThreshold}
-                  aria-label="AI Detection Sensitivity Threshold"
-                  data-testid="ai-anomaly-confidence-threshold-slider"
-                  onChange={(e) => handleChangeAnomalyThreshold(Number(e.target.value))}
-                  className="flex-1 accent-rose-500 cursor-pointer h-1.5 bg-[#22211E] rounded-lg"
-                />
-                <span className="text-[11px] text-[#A6A29A]">Stricter</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Part 3: Simple Frame-by-Frame AI Check Results */}
-          <div data-testid="results-anomaly-gallery-view" className="p-3.5 sm:p-5 space-y-3.5 sm:space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <h4 className="text-xs font-mono uppercase tracking-wider text-[#ECEAE4] font-semibold">
-                  Frame-by-Frame AI Check ({syntheticAnomalyScan.assessments.length} Keyframes)
-                </h4>
-                <span
-                  data-testid="anomaly-gallery-status-badge"
-                  className="px-2 py-0.5 rounded bg-[#141311] border border-[#312F2B] text-[11px] font-mono text-[#A6A29A]"
-                >
-                  {flaggedAnomalyAssessments.length} Flagged ·{' '}
-                  {Math.max(0, syntheticAnomalyScan.totalFramesScanned - flaggedAnomalyAssessments.length)} Authentic
-                </span>
-              </div>
-
-              <button
-                type="button"
-                data-testid="anomaly-gallery-filter-filmstrip-btn"
-                aria-pressed={isAnomalyGalleryFilterActive}
-                onClick={() => handleToggleAnomalyGalleryFilter()}
-                className="text-xs font-mono text-[#D97757] hover:text-[#E28769] underline underline-offset-4 cursor-pointer"
-              >
-                {isAnomalyGalleryFilterActive
-                  ? `Show All ${frames.length} Frames in Filmstrip`
-                  : `Filter Filmstrip to Flagged Frames (${flaggedAnomalyAssessments.length})`}
-              </button>
-            </div>
-
-            {/* Frame Grid: Simple Cards showing Authentic vs Possible AI / Edit */}
-            <div
-              data-testid="anomaly-gallery-grid"
-              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5"
-            >
-              {syntheticAnomalyScan.assessments.map((assessment) => {
-                const frameObj = frames.find((f) => f.id === assessment.frameId);
-                if (!frameObj) return null;
-                const isFlagged = assessment.isFlaggedAnomaly;
-                const realScore = Math.max(5, 100 - assessment.combinedAnomalyRiskScore);
-
-                return (
-                  <div
-                    key={assessment.frameId}
-                    data-testid={
-                      isFlagged
-                        ? `anomaly-gallery-card-${assessment.frameIndex}`
-                        : `results-anomaly-frame-card-${assessment.frameIndex}`
-                    }
-                    data-flagged={isFlagged ? 'true' : 'false'}
-                    className={`rounded-md border p-3.5 flex flex-col justify-between gap-3 transition-colors ${
-                      isFlagged
-                        ? 'bg-[#191314] border-rose-500/70'
-                        : 'bg-[#161513] border-[#312F2B]'
-                    }`}
-                  >
-                    <div className="space-y-2.5">
-                      <div className="flex items-center gap-3">
-                        <button
-                          type="button"
-                          onClick={() => onSeekToTimestamp?.(assessment.timestamp)}
-                          title={`Jump video to ${assessment.formattedTime}`}
-                          className="relative w-24 h-14 rounded bg-black border border-[#312F2B] overflow-hidden shrink-0 cursor-pointer group"
-                        >
-                          <img
-                            src={frameObj.dataUrl}
-                            alt={`Frame #${assessment.frameIndex + 1} at ${assessment.formattedTime}`}
-                            referrerPolicy="no-referrer"
-                            className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                          />
-                          <span className="absolute bottom-1 right-1 px-1 py-0.2 rounded bg-black/80 text-[9px] font-mono text-[#ECEAE4]">
-                            {assessment.formattedTime}
-                          </span>
-                        </button>
-
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="flex items-center justify-between gap-1.5">
-                            <span className="text-xs font-mono font-bold text-[#ECEAE4]">
-                              Frame #{String(assessment.frameIndex + 1).padStart(2, '0')}
-                            </span>
-                            <span
-                              className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
-                                isFlagged
-                                  ? 'bg-rose-500/20 border border-rose-400/60 text-rose-200'
-                                  : 'bg-emerald-500/15 border border-emerald-500/35 text-emerald-300'
-                              }`}
-                            >
-                              {isFlagged ? 'Possible AI / Edit' : 'Looks Real'}
-                            </span>
-                          </div>
-
-                          <p className="text-xs font-medium text-[#ECEAE4] truncate">
-                            {frameObj.label || (isFlagged ? assessment.anomalyCategory : 'Consistent with original footage')}
-                          </p>
-
-                          <div className="flex items-center justify-between text-[11px] font-mono text-[#A6A29A]">
-                            <span>
-                              AI Risk:{' '}
-                              <strong className={isFlagged ? 'text-rose-300' : 'text-[#ECEAE4]'}>
-                                {assessment.combinedAnomalyRiskScore}%
-                              </strong>
-                            </span>
-                            <span>
-                              Real:{' '}
-                              <strong className="text-emerald-300">{realScore}%</strong>
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Simple Progress Bar for AI Risk vs Real */}
-                      <div className="w-full h-1.5 rounded-full bg-[#22211E] overflow-hidden">
-                        <div
-                          style={{ width: `${assessment.combinedAnomalyRiskScore}%` }}
-                          className={`h-full rounded-full ${
-                            isFlagged ? 'bg-rose-500' : 'bg-emerald-500'
-                          }`}
-                        />
-                      </div>
-
-                      <p className="text-[11px] text-[#A6A29A] leading-snug">
-                        {isFlagged
-                          ? `Why flagged: ${assessment.anomalyCategory} (${assessment.forensicIndicators[0] || 'Unusual visual edge or color pattern'}).`
-                          : 'No synthetic generation or splicing artifacts detected in this frame.'}
-                      </p>
-                    </div>
-
-                    <button
-                      type="button"
-                      data-testid={`anomaly-gallery-focus-frame-btn-${assessment.frameIndex}`}
-                      onClick={() => {
-                        onSeekToTimestamp?.(assessment.timestamp);
-                        const el = document.getElementById('filmstrip');
-                        el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                      }}
-                      className="w-full py-1.5 px-2.5 rounded bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] text-[#ECEAE4] text-xs font-medium transition-colors cursor-pointer"
-                    >
-                      Jump to {assessment.formattedTime} in Video ↑
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </section>
+        <ResultsAiDetectionCard
+          frames={frames}
+          syntheticAnomalyScan={syntheticAnomalyScan}
+          flaggedAnomalyAssessments={flaggedAnomalyAssessments}
+          authenticityScore={authenticityScore}
+          isAnomalyFlaggingEnabled={isAnomalyFlaggingEnabled}
+          isAnomalyGalleryFilterActive={isAnomalyGalleryFilterActive}
+          activeAnomalyThreshold={activeAnomalyThreshold}
+          aiAnomalyJobState={aiAnomalyJobState}
+          onRerunJob={() => setBgJobRunNonce((n) => n + 1)}
+          onToggleGalleryFilter={() => handleToggleAnomalyGalleryFilter()}
+          onToggleAnomalyScan={handleToggleAnomalyScan}
+          onChangeAnomalyThreshold={handleChangeAnomalyThreshold}
+          onSeekToTimestamp={onSeekToTimestamp}
+        />
 
         {/* Real-Time Gemini API Quota Status & Search Task Queue Dashboard Card */}
         <GeminiQuotaStatusCard
