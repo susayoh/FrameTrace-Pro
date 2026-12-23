@@ -9,3 +9,4 @@ coverage/
 dist-server/
 release/
 data/runtime-cache.json
+data/admin-passcode.hash.json

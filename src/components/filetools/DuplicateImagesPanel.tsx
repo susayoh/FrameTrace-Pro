@@ -160,14 +160,8 @@ export const DuplicateImagesPanel: React.FC<DuplicateImagesPanelProps> = ({
 
   // Cluster duplicate groups dynamically based on the 80% - 100% hybrid similarity slider
   const rawGroups: DuplicateImageGroup[] = useMemo(() => {
-    // When viewing a restored PAST TRACES snapshot with hydrated HD IndexedDB clusters, use those directly
-    if (
-      isRestoredSnapshotView &&
-      restoredClusters &&
-      restoredClusters.length > 0 &&
-      restoredClusters.some((c) => c.items.some((s) => Boolean(s.thumbnailDataUrl)))
-    ) {
-      return restoredClusters.map((c) => {
+    const mapRestoredClusters = () =>
+      (restoredClusters || []).map((c) => {
         const mappedItems: AnalyzedImageItem[] = c.items.map((s) => ({
           id: s.id,
           name: s.name,
@@ -200,48 +194,16 @@ export const DuplicateImagesPanel: React.FC<DuplicateImagesPanelProps> = ({
           savableBytes: c.savableBytes,
         };
       });
+
+    const hasRestored = isRestoredSnapshotView && Boolean(restoredClusters?.length);
+    if (hasRestored && restoredClusters!.some((c) => c.items.some((s) => Boolean(s.thumbnailDataUrl)))) {
+      return mapRestoredClusters();
     }
 
     const computed = groupSimilarImages(items, similarityThreshold);
     if (computed.length > 0) return computed;
 
-    if (isRestoredSnapshotView && restoredClusters && restoredClusters.length > 0) {
-      return restoredClusters.map((c) => {
-        const mappedItems: AnalyzedImageItem[] = c.items.map((s) => ({
-          id: s.id,
-          name: s.name,
-          relativePath: s.relativePath,
-          sizeBytes: s.sizeBytes,
-          width: s.width,
-          height: s.height,
-          megapixels: s.megapixels,
-          sha256: s.sha256,
-          dHashBinary: s.dHashBinary || '',
-          dHashHex: s.dHashHex,
-          dHash256: s.dHash256 || '',
-          centerDHash: s.centerDHash || '',
-          colorHist: s.colorHist || [],
-          sharpnessScore: s.sharpnessScore,
-          sharpnessTier: s.sharpnessTier,
-          previewUrl: s.thumbnailDataUrl || '/sample/frames/doomsday_1.jpg',
-          tinyThumbDataUrl: s.thumbnailDataUrl,
-          keep: s.keep,
-          isBestInGroup: s.isBest,
-          isRestoredSnapshot: true,
-        }));
-        const bestItem = mappedItems.find((it) => it.isBestInGroup) || mappedItems[0];
-        return {
-          groupId: c.groupId,
-          items: mappedItems,
-          bestItemId: bestItem?.id || '',
-          maxSimilarityPercent: c.maxSimilarityPercent,
-          isExactByteMatch: c.isExactByteMatch,
-          savableBytes: c.savableBytes,
-        };
-      });
-    }
-
-    return [];
+    return hasRestored ? mapRestoredClusters() : [];
   }, [items, similarityThreshold, isRestoredSnapshotView, restoredClusters]);
 
   // Apply user Keep/Discard overrides on top of the auto-recommended Best copy

@@ -5,9 +5,9 @@ interface SecretAccessModalProps {
   isOpen: boolean;
   passwordInput: string;
   passwordError: string | null;
-  rememberUnlock: boolean;
+  isSubmitting?: boolean;
+  needsSetup?: boolean;
   onChangePassword: (value: string) => void;
-  onChangeRememberUnlock: (checked: boolean) => void;
   onSubmit: (e: React.FormEvent) => void;
   onClose: () => void;
 }
@@ -16,9 +16,9 @@ export const SecretAccessModal: React.FC<SecretAccessModalProps> = ({
   isOpen,
   passwordInput,
   passwordError,
-  rememberUnlock,
+  isSubmitting = false,
+  needsSetup = false,
   onChangePassword,
-  onChangeRememberUnlock,
   onSubmit,
   onClose,
 }) => {
@@ -32,15 +32,15 @@ export const SecretAccessModal: React.FC<SecretAccessModalProps> = ({
       data-testid="devtools-password-modal"
       className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
     >
-      <div className="w-full max-w-md rounded-lg bg-[#22211E] border border-[#D4A853]/60 shadow-2xl overflow-hidden">
+      <div className="w-full max-w-md rounded-lg bg-[#22211E] border border-[#D97757]/60 shadow-2xl overflow-hidden">
         <div className="px-4 sm:px-5 py-3 sm:py-4 bg-[#1A1917] border-b border-[#312F2B] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <Lock className="w-4 h-4 text-[#D4A853]" />
+            <Lock className="w-4 h-4 text-[#D97757]" />
             <h2
               id="devtools-password-modal-title"
               className="text-sm font-serif-editorial font-semibold text-[#ECEAE4]"
             >
-              Enter Access Passcode
+              {needsSetup ? 'Set Up Admin Passcode' : 'Enter Access Passcode'}
             </h2>
           </div>
           <button
@@ -55,7 +55,9 @@ export const SecretAccessModal: React.FC<SecretAccessModalProps> = ({
 
         <form onSubmit={onSubmit} className="p-4 sm:p-5 space-y-4">
           <p className="text-xs text-[#A6A29A] leading-relaxed">
-            Enter your access passcode to unlock studio diagnostics or hidden audio workspace features.
+            {needsSetup
+              ? 'No admin passcode is configured on the server yet. Create one (6+ characters) to protect the Executive Code Dossier, Global Safe Mode, and hidden studio tools.'
+              : 'Enter your passcode to unlock studio diagnostics or hidden audio workspace features. Verified on the server and kept in memory only for this session.'}
           </p>
 
           <div className="space-y-1.5">
@@ -63,17 +65,18 @@ export const SecretAccessModal: React.FC<SecretAccessModalProps> = ({
               htmlFor="devtools-password-input"
               className="block text-xs font-mono text-[#ECEAE4]"
             >
-              ACCESS PASSCODE
+              {needsSetup ? 'NEW ADMIN PASSCODE' : 'ACCESS PASSCODE'}
             </label>
             <input
               id="devtools-password-input"
               data-testid="devtools-password-input"
               type="password"
               autoFocus
+              disabled={isSubmitting}
               value={passwordInput}
               onChange={(e) => onChangePassword(e.target.value)}
-              placeholder="Enter passcode..."
-              className="w-full px-3 py-2 rounded-md bg-[#141311] border border-[#312F2B] focus:border-[#D4A853] text-xs font-mono text-[#ECEAE4] focus:outline-none"
+              placeholder={needsSetup ? 'Create passcode (6+ characters)...' : 'Enter passcode...'}
+              className="w-full px-3 py-2 rounded-md bg-[#141311] border border-[#312F2B] focus:border-[#D97757] text-xs font-mono text-[#ECEAE4] focus:outline-none disabled:opacity-60"
             />
             {passwordError && (
               <p
@@ -85,17 +88,6 @@ export const SecretAccessModal: React.FC<SecretAccessModalProps> = ({
             )}
           </div>
 
-          <label className="flex items-center gap-2 text-xs text-[#ECEAE4] cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={rememberUnlock}
-              onChange={(e) => onChangeRememberUnlock(e.target.checked)}
-              data-testid="devtools-remember-me-checkbox"
-              className="rounded border-[#312F2B] bg-[#141311] accent-[#D4A853] cursor-pointer"
-            />
-            <span>Remember access on this device</span>
-          </label>
-
           <div className="flex items-center justify-end gap-2 pt-1">
             <button
               type="button"
@@ -106,11 +98,12 @@ export const SecretAccessModal: React.FC<SecretAccessModalProps> = ({
             </button>
             <button
               type="submit"
+              disabled={isSubmitting}
               data-testid="devtools-password-submit-btn"
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-[#D4A853] hover:bg-[#E0B765] text-xs font-semibold text-[#0B0C0E] transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-[#D97757] hover:bg-[#E28769] text-xs font-semibold text-[#141311] transition-colors cursor-pointer disabled:opacity-60"
             >
               <Unlock className="w-3.5 h-3.5" />
-              <span>Unlock</span>
+              <span>{isSubmitting ? 'Verifying...' : needsSetup ? 'Save & Unlock' : 'Unlock'}</span>
             </button>
           </div>
         </form>

@@ -1,3 +1,5 @@
+import type { CacheHitMetadata } from './cache';
+
 export type FrameCountOption = 3 | 4 | 6;
 
 export type SearchMode = 'standard' | 'deepsearch';
@@ -315,16 +317,7 @@ export interface GeminiDetectiveReport {
   contentAutoTags?: VideoContentAutoTagProfile;
   fallbackUsed?: boolean;
   fallbackReason?: string;
-  cacheMeta?: {
-    cached: boolean;
-    cachedAt?: number;
-    sourceBuildVersion?: string;
-    currentBuildVersion: string;
-    isLegacyBuild?: boolean;
-    matchedKey?: string;
-    hammingDistance?: number;
-    ttlRemainingMs?: number;
-  };
+  cacheMeta?: CacheHitMetadata;
 }
 
 export interface VideoTrimRange {
@@ -354,16 +347,7 @@ export interface RawVisualMatch {
   verifiedVisualMatchPercent?: number;
   dHashHammingDistance?: number;
   thumbnailHammingDistance?: number;
-  cacheMeta?: {
-    cached: boolean;
-    cachedAt?: number;
-    sourceBuildVersion?: string;
-    currentBuildVersion: string;
-    isLegacyBuild?: boolean;
-    matchedKey?: string;
-    hammingDistance?: number;
-    ttlRemainingMs?: number;
-  };
+  cacheMeta?: CacheHitMetadata;
 }
 
 export interface FrameMatchPayload {
@@ -395,16 +379,7 @@ export interface AggregatedLensMatch {
   isEarliestKnownSource?: boolean;
   isMostFramesMatched?: boolean;
   discoveryTier?: 'tier0_cache' | 'tier1_fast' | 'tier2_deep' | 'trace_moe' | 'yandex';
-  cacheMeta?: {
-    cached: boolean;
-    cachedAt?: number;
-    sourceBuildVersion?: string;
-    currentBuildVersion: string;
-    isLegacyBuild?: boolean;
-    matchedKey?: string;
-    hammingDistance?: number;
-    ttlRemainingMs?: number;
-  };
+  cacheMeta?: CacheHitMetadata;
 }
 
 export interface StandaloneImageHistorySnapshot {

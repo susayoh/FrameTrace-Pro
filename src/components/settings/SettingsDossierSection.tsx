@@ -1,5 +1,14 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Check, Download, Lock, Unlock } from 'lucide-react';
+import {
+  clearInMemoryAdminSession,
+  fetchAdminAuthStatus,
+  getAdminAuthHeaders,
+  getInMemoryAdminRole,
+  logoutAdminSession,
+  setupAdminPasscode,
+  verifyAdminPasscode,
+} from '../../utils/adminSession';
 
 interface SettingsDossierSectionProps {
   totalLines: number;
@@ -17,33 +26,69 @@ interface DossierMeta {
 export const SettingsDossierSection: React.FC<SettingsDossierSectionProps> = ({
   totalLines,
 }) => {
-  const [isUnlocked, setIsUnlocked] = useState(false);
+  const [isUnlocked, setIsUnlocked] = useState(() => getInMemoryAdminRole() === 'admin');
+  const [needsSetup, setNeedsSetup] = useState(false);
+  const [isCheckingStatus, setIsCheckingStatus] = useState(true);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [passwordInput, setPasswordInput] = useState('');
   const [passwordError, setPasswordError] = useState<string | null>(null);
-  const [unlockedPassword, setUnlockedPassword] = useState('');
   const [detailMode, setDetailMode] = useState<'full' | 'compact'>('full');
   const [isLoading, setIsLoading] = useState(false);
   const [copied, setCopied] = useState(false);
   const [meta, setMeta] = useState<DossierMeta | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const handleUnlock = (e?: React.FormEvent) => {
+  useEffect(() => {
+    let active = true;
+    void fetchAdminAuthStatus().then((status) => {
+      if (!active) return;
+      if (status) {
+        setNeedsSetup(!status.configured);
+        setIsUnlocked(status.authenticated && status.role === 'admin');
+      }
+      setIsCheckingStatus(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleUnlock = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    if (isSubmitting) return;
     const entered = passwordInput.trim();
-    if (entered === 'Near') {
-      setIsUnlocked(true);
-      setUnlockedPassword(entered);
-      setPasswordInput('');
-      setPasswordError(null);
-      setError(null);
-    } else {
-      setPasswordError('Incorrect password. Executive Code Dossier remains locked.');
+    if (!entered) {
+      setPasswordError('Please enter a passcode.');
+      return;
+    }
+    setIsSubmitting(true);
+    setPasswordError(null);
+    setError(null);
+    try {
+      const result = needsSetup
+        ? await setupAdminPasscode(entered)
+        : await verifyAdminPasscode(entered, 'admin');
+      if (result.ok && result.role === 'admin') {
+        setNeedsSetup(false);
+        setIsUnlocked(true);
+        setPasswordInput('');
+        setPasswordError(null);
+      } else if (!result.ok && result.setupRequired) {
+        setNeedsSetup(true);
+        setPasswordError('No passcode is set yet. Enter a new passcode (6+ characters) to configure it.');
+      } else {
+        setPasswordError(
+          result.ok ? 'Admin passcode required.' : result.error || 'Incorrect passcode.'
+        );
+      }
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
-  const handleLock = () => {
+  const handleLock = async () => {
+    await logoutAdminSession();
     setIsUnlocked(false);
-    setUnlockedPassword('');
     setPasswordInput('');
     setPasswordError(null);
     setError(null);
@@ -52,19 +97,19 @@ export const SettingsDossierSection: React.FC<SettingsDossierSectionProps> = ({
 
   const fetchDossier = useCallback(
     async (modeOverride?: 'full' | 'compact') => {
-      if (!isUnlocked || !unlockedPassword) {
-        throw new Error('Password required to access Executive Code Dossier.');
+      const headers = getAdminAuthHeaders();
+      if (!isUnlocked || !headers.Authorization) {
+        throw new Error('Admin session required to access Executive Code Dossier.');
       }
       const targetMode = modeOverride || detailMode;
       const resp = await fetch(`/api/codebase/dossier?detail=${targetMode}`, {
-        headers: {
-          'x-dossier-password': unlockedPassword,
-        },
+        cache: 'no-store',
+        headers,
       });
       if (resp.status === 401) {
+        clearInMemoryAdminSession();
         setIsUnlocked(false);
-        setUnlockedPassword('');
-        throw new Error('Password required to access Executive Code Dossier.');
+        throw new Error('Session expired. Please unlock Executive Code Dossier again.');
       }
       if (!resp.ok) {
         throw new Error(`HTTP ${resp.status}`);
@@ -110,7 +155,7 @@ export const SettingsDossierSection: React.FC<SettingsDossierSectionProps> = ({
         ...nextMeta,
       };
     },
-    [detailMode, isUnlocked, unlockedPassword]
+    [detailMode, isUnlocked]
   );
 
   const handleCopy = async () => {
@@ -178,21 +223,21 @@ export const SettingsDossierSection: React.FC<SettingsDossierSectionProps> = ({
   return (
     <div
       data-testid="settings-executive-dossier-section"
-      className="p-3.5 rounded-md bg-[#13161A] border border-[#312F2B] space-y-2.5"
+      className="p-3.5 rounded-md bg-[#1A1917] border border-[#312F2B] space-y-2.5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           {isUnlocked ? (
             <Unlock className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
           ) : (
-            <Lock className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+            <Lock className="w-3.5 h-3.5 text-[#D97757] shrink-0" />
           )}
           <span className="text-xs font-semibold text-[#ECEAE4] font-mono">
             Executive Code Dossier
           </span>
           <span
             data-testid="settings-dossier-line-badge"
-            className="px-1.5 py-0.5 rounded bg-[#0B0C0E] border border-[#D97757]/40 text-[10px] font-mono text-[#D4A853]"
+            className="px-1.5 py-0.5 rounded bg-[#141311] border border-[#D97757]/45 text-[10px] font-mono text-[#D97757]"
           >
             {meta
               ? `${meta.lineCount} lines · ${(meta.sizeBytes / 1024).toFixed(1)} KB`
@@ -206,7 +251,7 @@ export const SettingsDossierSection: React.FC<SettingsDossierSectionProps> = ({
                 role="group"
                 aria-label="Dossier detail mode"
                 data-testid="settings-dossier-detail-toggle"
-                className="inline-flex items-center rounded bg-[#0B0C0E] border border-[#312F2B] p-0.5 text-[10px] font-mono"
+                className="inline-flex items-center rounded bg-[#141311] border border-[#312F2B] p-0.5 text-[10px] font-mono"
               >
                 <button
                   type="button"
@@ -214,7 +259,7 @@ export const SettingsDossierSection: React.FC<SettingsDossierSectionProps> = ({
                   onClick={() => setDetailMode('full')}
                   className={`px-2 py-0.5 rounded transition-colors cursor-pointer ${
                     detailMode === 'full'
-                      ? 'bg-[#D97757]/25 text-[#D97757] font-semibold border border-[#D97757]/50'
+                      ? 'bg-[#D97757] text-[#141311] font-semibold'
                       : 'text-[#A6A29A] hover:text-[#ECEAE4]'
                   }`}
                 >
@@ -226,7 +271,7 @@ export const SettingsDossierSection: React.FC<SettingsDossierSectionProps> = ({
                   onClick={() => setDetailMode('compact')}
                   className={`px-2 py-0.5 rounded transition-colors cursor-pointer ${
                     detailMode === 'compact'
-                      ? 'bg-[#D4A853]/20 text-[#D4A853] font-semibold border border-[#D4A853]/50'
+                      ? 'bg-[#D97757] text-[#141311] font-semibold'
                       : 'text-[#A6A29A] hover:text-[#ECEAE4]'
                   }`}
                 >
@@ -238,7 +283,7 @@ export const SettingsDossierSection: React.FC<SettingsDossierSectionProps> = ({
                 type="button"
                 data-testid="settings-dossier-lock-btn"
                 onClick={handleLock}
-                className="px-2 py-0.5 rounded bg-[#0B0C0E] hover:bg-[#1A1917] border border-[#312F2B] text-[10px] font-mono text-[#A6A29A] hover:text-[#ECEAE4] transition-colors cursor-pointer"
+                className="px-2 py-0.5 rounded bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] text-[10px] font-mono text-[#A6A29A] hover:text-[#ECEAE4] transition-colors cursor-pointer"
               >
                 Lock
               </button>
@@ -246,9 +291,9 @@ export const SettingsDossierSection: React.FC<SettingsDossierSectionProps> = ({
           ) : (
             <span
               data-testid="settings-dossier-locked-badge"
-              className="px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/35 text-[10px] font-mono font-semibold text-amber-300"
+              className="px-1.5 py-0.5 rounded bg-[#D97757]/15 border border-[#D97757]/35 text-[10px] font-mono font-semibold text-[#D97757]"
             >
-              Password Protected
+              {needsSetup ? 'Setup Required' : 'Password Protected'}
             </span>
           )}
         </div>
@@ -267,13 +312,18 @@ export const SettingsDossierSection: React.FC<SettingsDossierSectionProps> = ({
             htmlFor="executive-code-dossier-password-input"
             className="block text-[11px] font-mono text-[#ECEAE4]"
           >
-            Enter password to unlock Executive Code Dossier:
+            {isCheckingStatus
+              ? 'Checking server passcode status...'
+              : needsSetup
+                ? 'First-run setup: create an admin passcode (6+ characters) to protect the dossier:'
+                : 'Enter admin passcode to unlock Executive Code Dossier:'}
           </label>
           <div className="flex flex-wrap items-center gap-2">
             <input
               id="executive-code-dossier-password-input"
               data-testid="settings-dossier-password-input"
               type="password"
+              disabled={isSubmitting || isCheckingStatus}
               value={passwordInput}
               onChange={(e) => {
                 setPasswordInput(e.target.value);
@@ -282,23 +332,30 @@ export const SettingsDossierSection: React.FC<SettingsDossierSectionProps> = ({
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();
-                  handleUnlock();
+                  void handleUnlock();
                 } else if (e.key === 'Escape') {
                   setPasswordInput('');
                   setPasswordError(null);
                 }
               }}
-              placeholder="Enter password..."
-              className="flex-1 min-w-[160px] px-2.5 py-1.5 rounded bg-[#0B0C0E] border border-[#312F2B] focus:border-[#D97757] focus:outline-none text-xs font-mono text-[#ECEAE4] placeholder:text-[#6E6A63]"
+              placeholder={needsSetup ? 'Create admin passcode (6+ chars)...' : 'Enter admin passcode...'}
+              className="flex-1 min-w-[160px] px-2.5 py-1.5 rounded bg-[#141311] border border-[#312F2B] focus:border-[#D97757] focus:outline-none text-xs font-mono text-[#ECEAE4] placeholder:text-[#6E6A63] disabled:opacity-60"
             />
             <button
               type="button"
+              disabled={isSubmitting || isCheckingStatus}
               data-testid="settings-dossier-unlock-btn"
-              onClick={() => handleUnlock()}
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded bg-[#D97757] hover:bg-[#E28769] text-[#141311] text-xs font-mono font-semibold transition-colors cursor-pointer"
+              onClick={() => void handleUnlock()}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded bg-[#D97757] hover:bg-[#E28769] text-[#141311] text-xs font-mono font-semibold transition-colors cursor-pointer disabled:opacity-60"
             >
               <Unlock className="w-3.5 h-3.5 shrink-0" />
-              <span>Unlock Dossier</span>
+              <span>
+                {isSubmitting
+                  ? 'Verifying...'
+                  : needsSetup
+                    ? 'Save & Unlock'
+                    : 'Unlock Dossier'}
+              </span>
             </button>
           </div>
           {passwordError && (
@@ -319,8 +376,8 @@ export const SettingsDossierSection: React.FC<SettingsDossierSectionProps> = ({
             data-testid="settings-copy-dossier-btn"
             className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded text-xs font-mono font-semibold border transition-colors cursor-pointer disabled:opacity-50 ${
               copied
-                ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-300'
-                : 'bg-[#0B0C0E] hover:bg-[#1A1917] border-[#D97757]/60 text-[#D97757] hover:text-[#E28769]'
+                ? 'bg-emerald-950/30 border-emerald-500/40 text-emerald-300'
+                : 'bg-[#22211E] hover:bg-[#2C2A26] border-[#D97757]/55 text-[#D97757] hover:text-[#E28769]'
             }`}
           >
             {copied ? (
@@ -343,7 +400,7 @@ export const SettingsDossierSection: React.FC<SettingsDossierSectionProps> = ({
             disabled={isLoading}
             onClick={() => void handleDownload()}
             data-testid="settings-download-dossier-btn"
-            className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded bg-[#0B0C0E] hover:bg-[#1A1917] border border-[#D4A853]/45 text-xs font-mono font-semibold text-[#D4A853] hover:text-[#E5C97A] transition-colors cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded bg-[#22211E] hover:bg-[#2C2A26] border border-[#D97757]/45 text-xs font-mono font-semibold text-[#D97757] hover:text-[#E28769] transition-colors cursor-pointer disabled:opacity-50"
           >
             <Download className="w-3.5 h-3.5 shrink-0" />
             <span>Download .md</span>
@@ -354,7 +411,7 @@ export const SettingsDossierSection: React.FC<SettingsDossierSectionProps> = ({
       {error && (
         <div
           data-testid="settings-dossier-error"
-          className="px-2.5 py-1.5 rounded bg-rose-950/35 border border-rose-500/40 text-[11px] font-mono text-rose-300"
+          className="px-2.5 py-1.5 rounded bg-rose-950/30 border border-rose-500/40 text-[11px] font-mono text-rose-300"
         >
           {error}
         </div>

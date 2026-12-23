@@ -6,12 +6,7 @@ import {
   inspectLocalBrowserCacheStats,
   type LocalBrowserCacheStats,
 } from '../../utils/localSearchCache';
-
-function formatBytesCompact(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
+import { formatCompactBytes } from '../../utils/historyHelpers';
 
 export const LocalCacheInspectorCard: React.FC = () => {
   const [stats, setStats] = useState<LocalBrowserCacheStats | null>(null);
@@ -88,7 +83,7 @@ export const LocalCacheInspectorCard: React.FC = () => {
           <p className="text-xs text-[#ECEAE4] font-semibold" data-testid="local-cache-fingerprint-count">
             {stats?.fingerprintEntriesCount ?? 0} traces ·{' '}
             <span className="text-emerald-400">
-              {formatBytesCompact(stats?.fingerprintBytesEstimate ?? 0)}
+              {formatCompactBytes(stats?.fingerprintBytesEstimate ?? 0)}
             </span>
           </p>
         </div>
@@ -99,7 +94,7 @@ export const LocalCacheInspectorCard: React.FC = () => {
           <p className="text-xs text-[#ECEAE4] font-semibold" data-testid="local-cache-storage-summary">
             {stats?.localStorageKeysCount ?? 0} keys ({stats?.cacheKeysCount ?? 0} cache) ·{' '}
             <span className="text-sky-300">
-              {formatBytesCompact(stats?.localStorageBytesEstimate ?? 0)}
+              {formatCompactBytes(stats?.localStorageBytesEstimate ?? 0)}
             </span>
           </p>
         </div>

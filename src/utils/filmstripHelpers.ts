@@ -4,6 +4,7 @@
  */
 import { ExtractedFrame } from '../types/frametrace';
 import { BatchCropAspectRatio, computeAspectRatioCropRect } from './frameMath';
+import { formatCompactBytes } from './historyHelpers';
 
 /**
  * Detects the human-readable image format label from a base64 data URL.
@@ -21,13 +22,7 @@ export function detectFrameFormat(dataUrl: string): string {
 /**
  * Formats a byte size into a compact KB/MB label for frame metadata displays.
  */
-export function formatFrameBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  if (bytes < 1024) return `${Math.round(bytes)} B`;
-  const kb = bytes / 1024;
-  if (kb < 1024) return `${kb < 10 ? kb.toFixed(1) : Math.round(kb)} KB`;
-  return `${(kb / 1024).toFixed(2)} MB`;
-}
+export const formatFrameBytes = formatCompactBytes;
 
 /**
  * Computes the list of preview dimension transformations for a batch crop operation.

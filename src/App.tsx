@@ -25,7 +25,6 @@ import {
   Download,
   FileSpreadsheet,
   AlertTriangle,
-  ChevronDown,
   Tag,
 } from 'lucide-react';
 import {
@@ -127,6 +126,12 @@ import { UpdateReadyBanner } from './components/UpdateReadyBanner';
 import { HeaderVersionPill } from './components/HeaderVersionPill';
 import { StudioFooter } from './components/workspace/StudioFooter';
 import { SecretAccessModal } from './components/workspace/SecretAccessModal';
+import {
+  fetchAdminAuthStatus,
+  logoutAdminSession,
+  setupAdminPasscode,
+  verifyAdminPasscode,
+} from './utils/adminSession';
 import { WorkstationHeaderStrip } from './components/workspace/WorkstationHeaderStrip';
 import { ZoomSnapshotsStrip } from './components/workspace/ZoomSnapshotsStrip';
 import { useViewport } from './hooks/useViewport';
@@ -165,10 +170,20 @@ const LOCAL_STORAGE_AUTOSAVE_SESSION_KEY = 'frametrace_autosave_session_v1';
 const LOCAL_STORAGE_AUTOSAVE_ENABLED_KEY = 'frametrace_autosave_enabled_v1';
 const LOCAL_STORAGE_AI_ANOMALY_DETECTION_KEY = 'frametrace_ai_anomaly_detection_v1';
 const LOCAL_STORAGE_AI_ANOMALY_THRESHOLD_KEY = 'frametrace_ai_anomaly_threshold_v1';
-const LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY = 'frametrace_devtools_unlocked_v1';
-const LOCAL_STORAGE_SONGS_UNLOCKED_KEY = 'frametrace_songs_unlocked_v1';
 const AUTOSAVE_INTERVAL_MS = 15_000;
 const MAX_GEMINI_BACKOFF_RETRIES = 3;
+
+function persistHistoryToStorage(items: SearchHistoryItem[], policy?: HistoryRetentionPolicy): void {
+  try {
+    if (policy === 'clear_on_close') {
+      localStorage.removeItem(LOCAL_STORAGE_HISTORY_KEY);
+    } else {
+      localStorage.setItem(LOCAL_STORAGE_HISTORY_KEY, JSON.stringify(items));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export default function App() {
   // Video & Upload State (starts empty with a clean dropzone; demo trailer loads on demand)
@@ -347,37 +362,17 @@ export default function App() {
   const [trimEndTime, setTrimEndTime] = useState<number>(115.0);
   const [trimFeedbackNotice, setTrimFeedbackNotice] = useState<string | null>(null);
   const [isShortcutsModalOpen, setIsShortcutsModalOpen] = useState<boolean>(false);
-  const [developerPassword, setDeveloperPassword] = useState<string>('frametrace2026');
-  const [isSongsUnlocked, setIsSongsUnlocked] = useState<boolean>(() => {
-    try {
-      return (
-        localStorage.getItem(LOCAL_STORAGE_SONGS_UNLOCKED_KEY) === 'true' ||
-        sessionStorage.getItem(LOCAL_STORAGE_SONGS_UNLOCKED_KEY) === 'true'
-      );
-    } catch {
-      return false;
-    }
-  });
-  const [isDevToolsUnlocked, setIsDevToolsUnlocked] = useState<boolean>(() => {
-    try {
-      return (
-        localStorage.getItem(LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY) === 'true' ||
-        sessionStorage.getItem(LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY) === 'true'
-      );
-    } catch {
-      return false;
-    }
-  });
+  const [isSongsUnlocked, setIsSongsUnlocked] = useState<boolean>(false);
+  const [isDevToolsUnlocked, setIsDevToolsUnlocked] = useState<boolean>(false);
   const isDevUnlocked = isDevToolsUnlocked;
-  const [rememberDevToolsUnlock, setRememberDevToolsUnlock] = useState<boolean>(true);
   const [isDevToolsPasswordModalOpen, setIsDevToolsPasswordModalOpen] = useState<boolean>(false);
+  const [isDevToolsAuthSubmitting, setIsDevToolsAuthSubmitting] = useState<boolean>(false);
+  const [devToolsNeedsSetup, setDevToolsNeedsSetup] = useState<boolean>(false);
   const [devToolsPasswordInput, setDevToolsPasswordInput] = useState<string>('');
   const [devToolsPasswordError, setDevToolsPasswordError] = useState<string | null>(null);
   const [unlockToastMessage, setUnlockToastMessage] = useState<string | null>(null);
   const [interstellarFallbackHint, setInterstellarFallbackHint] = useState<string | null>(null);
   const [videoPlaybackError, setVideoPlaybackError] = useState<string | null>(null);
-  const [isVideoDemosMenuOpen, setIsVideoDemosMenuOpen] = useState<boolean>(false);
-  const videoDemosMenuRef = useRef<HTMLDivElement | null>(null);
   const pendingDemoAutoplayRef = useRef<string | null>(null);
   const videoErrorRecoveryAttemptRef = useRef<number>(0);
   const unlockToastTimeoutRef = useRef<number | null>(null);
@@ -458,6 +453,7 @@ export default function App() {
   };
 
   const handleLockStudio = () => {
+    void logoutAdminSession();
     setIsSongsUnlocked(false);
     setIsDevToolsUnlocked(false);
     setShowDevTelemetry(false);
@@ -465,14 +461,6 @@ export default function App() {
     setIsCodebaseViewOpen(false);
     if (studioWorkstationMode === 'songs' || studioWorkstationMode === 'codebase') {
       setStudioWorkstationMode('video');
-    }
-    try {
-      localStorage.removeItem(LOCAL_STORAGE_SONGS_UNLOCKED_KEY);
-      sessionStorage.removeItem(LOCAL_STORAGE_SONGS_UNLOCKED_KEY);
-      localStorage.removeItem(LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY);
-      sessionStorage.removeItem(LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY);
-    } catch {
-      // ignore storage errors
     }
   };
 
@@ -493,6 +481,11 @@ export default function App() {
         setDevToolsPasswordInput('');
         setDevToolsPasswordError(null);
         setIsDevToolsPasswordModalOpen(true);
+        void fetchAdminAuthStatus().then((status) => {
+          if (status) {
+            setDevToolsNeedsSetup(!status.configured);
+          }
+        });
       }
     }, 2000);
   };
@@ -610,29 +603,6 @@ export default function App() {
     }, 1500);
     return () => window.clearTimeout(splashTimer);
   }, []);
-
-  useEffect(() => {
-    if (!isVideoDemosMenuOpen) return;
-    const onPointerDown = (event: MouseEvent) => {
-      if (
-        videoDemosMenuRef.current &&
-        !videoDemosMenuRef.current.contains(event.target as Node)
-      ) {
-        setIsVideoDemosMenuOpen(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setIsVideoDemosMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [isVideoDemosMenuOpen]);
 
   useEffect(() => {
     // Check if the page was opened via a Share Trace read-only URL (?trace=...)
@@ -858,7 +828,7 @@ export default function App() {
             const pruned = enforceHistoryRetentionPolicy(enrichedItems, loadedPolicy);
             setHistory(pruned);
             setActiveHistoryId(pruned[0]?.id || null);
-            localStorage.setItem(LOCAL_STORAGE_HISTORY_KEY, JSON.stringify(pruned));
+            persistHistoryToStorage(pruned);
           } else {
             setHistory([]);
             setActiveHistoryId(null);
@@ -1105,15 +1075,7 @@ export default function App() {
 
     setHistory((prev) => {
       const pruned = enforceHistoryRetentionPolicy(prev, newPolicy);
-      try {
-        if (newPolicy === 'clear_on_close') {
-          localStorage.removeItem(LOCAL_STORAGE_HISTORY_KEY);
-        } else {
-          localStorage.setItem(LOCAL_STORAGE_HISTORY_KEY, JSON.stringify(pruned));
-        }
-      } catch {
-        // ignore
-      }
+      persistHistoryToStorage(pruned, newPolicy);
       return pruned;
     });
   };
@@ -1600,15 +1562,7 @@ export default function App() {
     setHistory((prev) => {
       const merged = [newItem, ...prev.filter((i) => i.id !== newItem.id)];
       const updated = enforceHistoryRetentionPolicy(merged, retentionPolicy);
-      try {
-        if (retentionPolicy === 'clear_on_close') {
-          localStorage.removeItem(LOCAL_STORAGE_HISTORY_KEY);
-        } else {
-          localStorage.setItem(LOCAL_STORAGE_HISTORY_KEY, JSON.stringify(updated));
-        }
-      } catch {
-        // ignore
-      }
+      persistHistoryToStorage(updated, retentionPolicy);
       return updated;
     });
     setActiveHistoryId(newItem.id);
@@ -1658,154 +1612,6 @@ export default function App() {
     }
 
     await runSmartAutoExtraction(objUrl, frameCountOption, false, detectedMime);
-  };
-
-  const handleLoadBundledSampleVideo = async () => {
-    if (videoObjectUrl && videoObjectUrl.startsWith('blob:')) {
-      URL.revokeObjectURL(videoObjectUrl);
-    }
-    setVideoFile(null);
-    setVideoObjectUrl(DEFAULT_SAMPLE_VIDEO_URL);
-    setVideoFilename(DEFAULT_SAMPLE_FILENAME);
-    setVideoSizeBytes(DEFAULT_SAMPLE_SIZE_BYTES);
-    setVideoDuration(150.92);
-    setCurrentPlayerTime(0);
-    setActiveTracePreviewImageUrl('/sample/frames/doomsday_1.jpg');
-    setBookmarks(INITIAL_SAMPLE_BOOKMARKS);
-    setLoadedVideoMetadata({
-      width: 1146,
-      height: 480,
-      frameRate: 24,
-      mimeType: 'video/mp4',
-    });
-    setGeminiReport(INITIAL_SAMPLE_REPORT);
-    setGeminiError(null);
-    setLensError(null);
-    setVideoPlaybackError(null);
-    setInterstellarFallbackHint(null);
-    pendingDemoAutoplayRef.current = DEFAULT_SAMPLE_VIDEO_URL;
-    if (videoObjectUrl === DEFAULT_SAMPLE_VIDEO_URL && videoRef.current) {
-      pendingDemoAutoplayRef.current = null;
-      videoRef.current.currentTime = 0;
-      videoRef.current.play().catch(() => {
-        if (videoRef.current) {
-          videoRef.current.muted = true;
-          videoRef.current.play().catch(() => {});
-        }
-      });
-    }
-    const extracted = await runSmartAutoExtraction(
-      DEFAULT_SAMPLE_VIDEO_URL,
-      frameCountOption,
-      true,
-      'video/mp4'
-    );
-    saveInvestigationToHistory(
-      DEFAULT_SAMPLE_FILENAME,
-      extracted.length,
-      INITIAL_SAMPLE_REPORT,
-      INITIAL_SAMPLE_LENS_MATCHES,
-      extracted,
-      {
-        mediaType: 'video',
-        videoObjectUrl: DEFAULT_SAMPLE_VIDEO_URL,
-        previewImageUrl: '/sample/frames/doomsday_1.jpg',
-        videoDuration: 150.92,
-      }
-    );
-  };
-
-  const handleLoadInterstellarDockingDemo = async () => {
-    if (videoObjectUrl && videoObjectUrl.startsWith('blob:')) {
-      URL.revokeObjectURL(videoObjectUrl);
-    }
-
-    let hasLiveVideo = false;
-    let detectedSizeBytes = INTERSTELLAR_DOCKING_SIZE_BYTES;
-    try {
-      const headResp = await fetch(INTERSTELLAR_DOCKING_VIDEO_URL, { method: 'HEAD' });
-      const contentType = (headResp.headers.get('content-type') || '').toLowerCase();
-      const contentLen = Number(headResp.headers.get('content-length') || '0');
-      if (
-        headResp.ok &&
-        (contentType.startsWith('video/') ||
-          contentType.includes('webm') ||
-          contentType.includes('mp4') ||
-          contentType.includes('octet-stream'))
-      ) {
-        hasLiveVideo = true;
-        if (Number.isFinite(contentLen) && contentLen > 0) {
-          detectedSizeBytes = contentLen;
-        }
-      }
-    } catch {
-      hasLiveVideo = false;
-    }
-
-    const seededFrames = buildInterstellarFallbackKeyframes();
-    setVideoFile(null);
-    setVideoFilename(INTERSTELLAR_DOCKING_FILENAME);
-    setVideoSizeBytes(detectedSizeBytes);
-    setVideoDuration(INTERSTELLAR_DOCKING_DURATION_SECONDS);
-    setCurrentPlayerTime(hasLiveVideo ? 0.0 : 42.0);
-    setActiveTracePreviewImageUrl(INTERSTELLAR_DOCKING_FALLBACK_PREVIEW_URL);
-    setBookmarks(INTERSTELLAR_DOCKING_BOOKMARKS);
-    setGeminiReport(INTERSTELLAR_DOCKING_REPORT);
-    setLensMatches(INTERSTELLAR_DOCKING_LENS_MATCHES);
-    setFrames(seededFrames);
-    setGeminiError(null);
-    setLensError(null);
-    setVideoPlaybackError(null);
-
-    if (hasLiveVideo) {
-      setInterstellarFallbackHint(null);
-      videoErrorRecoveryAttemptRef.current = 0;
-      pendingDemoAutoplayRef.current = INTERSTELLAR_DOCKING_VIDEO_URL;
-      setVideoObjectUrl(INTERSTELLAR_DOCKING_VIDEO_URL);
-      if (
-        videoObjectUrl &&
-        videoObjectUrl.split('?')[0] === INTERSTELLAR_DOCKING_VIDEO_URL &&
-        videoRef.current
-      ) {
-        pendingDemoAutoplayRef.current = null;
-        videoRef.current.currentTime = 0;
-        videoRef.current.play().catch(() => {
-          if (videoRef.current) {
-            videoRef.current.muted = true;
-            videoRef.current.play().catch(() => {});
-          }
-        });
-      }
-      setLoadedVideoMetadata({
-        width: 1920,
-        height: 1080,
-        frameRate: 24,
-        mimeType: 'video/webm',
-      });
-    } else {
-      pendingDemoAutoplayRef.current = null;
-      setVideoObjectUrl(null);
-      setLoadedVideoMetadata({
-        width: 1920,
-        height: 1080,
-        frameRate: 24,
-        mimeType: 'image/jpeg',
-      });
-      setInterstellarFallbackHint('Drop public/sample/interstellar_docking.webm to enable live video playback');
-    }
-    saveInvestigationToHistory(
-      INTERSTELLAR_DOCKING_FILENAME,
-      seededFrames.length,
-      INTERSTELLAR_DOCKING_REPORT,
-      INTERSTELLAR_DOCKING_LENS_MATCHES,
-      seededFrames,
-      {
-        mediaType: 'video',
-        videoObjectUrl: hasLiveVideo ? INTERSTELLAR_DOCKING_VIDEO_URL : '',
-        previewImageUrl: INTERSTELLAR_DOCKING_FALLBACK_PREVIEW_URL,
-        videoDuration: INTERSTELLAR_DOCKING_DURATION_SECONDS,
-      }
-    );
   };
 
   const handleClearLoadedVideo = () => {
@@ -3683,7 +3489,7 @@ export default function App() {
             onClick={() => setIsSidebarCollapsed((prev) => !prev)}
             data-testid="topbar-mobile-history-btn"
             aria-label="Toggle Past Traces History Drawer"
-            className="lg:hidden inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-[#A6A29A] hover:text-[#ECEAE4] bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="lg:hidden min-h-[36px] min-w-[36px] inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#A6A29A] hover:text-[#ECEAE4] bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Clock className="w-3.5 h-3.5 text-[#D97757]" />
             <span className="text-[11px] font-mono">{history.length}</span>
@@ -3725,7 +3531,7 @@ export default function App() {
             }}
             data-testid="topbar-studio-settings-btn"
             aria-label="Open Studio Settings"
-            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="min-h-[36px] min-w-[36px] lg:min-h-0 lg:min-w-0 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Settings className="w-3.5 h-3.5 text-[#D97757]" />
             <span className="hidden sm:inline">Studio Settings</span>
@@ -3737,7 +3543,7 @@ export default function App() {
             data-testid="topbar-export-forensic-report-btn"
             aria-label="Export Forensic Report as a structured multi-page PDF containing Gemini analysis, bookmarks, and zoom snapshots"
             title="Export Forensic Report (Multi-page PDF with Gemini analysis, bookmarks & zoom snapshots)"
-            className="inline-flex items-center gap-1.5 px-2 sm:px-3 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="min-h-[36px] min-w-[36px] lg:min-h-0 lg:min-w-0 inline-flex items-center justify-center gap-1.5 px-2 sm:px-3 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5 text-[#D97757]" />
             <span className="hidden lg:inline">Export Forensic Report</span>
@@ -3748,7 +3554,7 @@ export default function App() {
             onClick={handleDownloadSessionJson}
             data-testid="topbar-save-session-btn"
             aria-label="Save Session and export forensic analysis as JSON"
-            className="inline-flex items-center gap-1.5 px-2 sm:px-3 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap shrink-0"
+            className="min-h-[36px] min-w-[36px] lg:min-h-0 lg:min-w-0 inline-flex items-center justify-center gap-1.5 px-2 sm:px-3 py-1.5 text-xs font-medium text-[#ECEAE4] hover:text-white bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors whitespace-nowrap shrink-0"
           >
             {sessionSaved ? (
               <>
@@ -3801,53 +3607,64 @@ export default function App() {
 
       <UpdateReadyBanner />
 
-      {/* Mobile Quick-Jump Workspace Navigation Bar */}
+      {/* Phone & Tablet Quick-Jump Workspace Navigation Bar */}
       <nav
-        aria-label="Mobile Section Quick Jump"
-        className="md:hidden px-2.5 py-1.5 bg-[#141311] border-b border-[#2A2824] flex flex-wrap items-center justify-between gap-1.5 text-[11px] font-medium text-[#A6A29A] shrink-0"
+        aria-label="Compact Section Quick Jump"
+        data-testid="compact-quick-jump-nav"
+        className="lg:hidden safe-area-px sm:px-6 py-1 bg-[#141311] border-b border-[#2A2824] flex items-center justify-between gap-2 text-xs font-medium text-[#A6A29A] shrink-0 overflow-x-auto"
       >
-        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2.5">
-          <a
-            href="#workspace"
-            onClick={() => setStudioWorkstationMode('video')}
-            className="hover:text-[#ECEAE4] whitespace-nowrap"
-          >
-            Monitor
-          </a>
-          <span aria-hidden="true" className="text-[#3E3B36]">·</span>
-          <a
-            href="#filmstrip"
-            onClick={() => setStudioWorkstationMode('video')}
-            className="hover:text-[#ECEAE4] whitespace-nowrap"
-          >
-            Keyframes ({frames.length})
-          </a>
-          <span aria-hidden="true" className="text-[#3E3B36]">·</span>
-          <a
-            href="#reverse-image-search"
-            onClick={() => setStudioWorkstationMode('image')}
-            className="hover:text-[#ECEAE4] whitespace-nowrap"
-          >
-            Images
-          </a>
-          <span aria-hidden="true" className="text-[#3E3B36]">·</span>
-          <a
-            href="#results-dashboard"
-            onClick={() => {
-              if (studioWorkstationMode === 'songs') setStudioWorkstationMode('video');
-            }}
-            className="hover:text-[#ECEAE4] whitespace-nowrap"
-          >
-            Report
-          </a>
+        <div className="flex items-center gap-1 min-w-0">
+          {(
+            [
+              {
+                label: 'Monitor',
+                href: '#workspace',
+                active: studioWorkstationMode === 'video' || studioWorkstationMode === 'dual',
+                onClick: () => setStudioWorkstationMode('video'),
+              },
+              {
+                label: `Keyframes (${frames.length})`,
+                href: '#filmstrip',
+                active: false,
+                onClick: () => setStudioWorkstationMode('video'),
+              },
+              {
+                label: 'Images',
+                href: '#reverse-image-search',
+                active: studioWorkstationMode === 'image',
+                onClick: () => setStudioWorkstationMode('image'),
+              },
+              {
+                label: 'Report',
+                href: '#results-dashboard',
+                active: false,
+                onClick: () => {
+                  if (studioWorkstationMode === 'songs') setStudioWorkstationMode('video');
+                },
+              },
+            ] as const
+          ).map((item) => (
+            <a
+              key={item.label}
+              href={item.href}
+              onClick={item.onClick}
+              className={`min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-3 inline-flex items-center rounded-md whitespace-nowrap transition-colors ${
+                item.active
+                  ? 'bg-[#22211E] text-[#ECEAE4]'
+                  : 'hover:bg-[#1E1D1A] hover:text-[#ECEAE4]'
+              }`}
+            >
+              {item.label}
+            </a>
+          ))}
         </div>
         <button
           type="button"
           onClick={() => setShowStartupScreen(true)}
           data-testid="mobile-show-splash-btn"
-          className="inline-flex items-center gap-1 text-[10px] font-mono text-[#D97757] hover:text-[#E28769] whitespace-nowrap shrink-0"
+          className="min-h-[36px] sm:min-h-[40px] px-2.5 inline-flex items-center gap-1.5 rounded-md text-[11px] font-mono text-[#D97757] hover:bg-[#1E1D1A] hover:text-[#E28769] whitespace-nowrap shrink-0 cursor-pointer"
         >
-          <BrandLogoMark size={12} />
+          <BrandLogoMark size={13} />
           <span>Info</span>
         </button>
       </nav>
@@ -3866,11 +3683,7 @@ export default function App() {
               if (activeHistoryId === idToDelete) {
                 setActiveHistoryId(next[0]?.id || null);
               }
-              try {
-                localStorage.setItem(LOCAL_STORAGE_HISTORY_KEY, JSON.stringify(next));
-              } catch {
-                // ignore storage errors
-              }
+              persistHistoryToStorage(next);
               return next;
             });
           }}
@@ -3879,11 +3692,7 @@ export default function App() {
               const next = prev.map((item) =>
                 item.id === idToToggle ? { ...item, pinned: !item.pinned } : item
               );
-              try {
-                localStorage.setItem(LOCAL_STORAGE_HISTORY_KEY, JSON.stringify(next));
-              } catch {
-                // ignore storage errors
-              }
+              persistHistoryToStorage(next);
               return next;
             });
           }}
@@ -3893,32 +3702,20 @@ export default function App() {
               if (activeHistoryId && !kept.some((item) => item.id === activeHistoryId)) {
                 setActiveHistoryId(kept[0]?.id || null);
               }
-              try {
-                localStorage.setItem(LOCAL_STORAGE_HISTORY_KEY, JSON.stringify(kept));
-              } catch {
-                // ignore storage errors
-              }
+              persistHistoryToStorage(kept);
               return kept;
             });
           }}
           onImportHistoryItems={(mergedItems) => {
             setHistory(mergedItems);
-            try {
-              localStorage.setItem(LOCAL_STORAGE_HISTORY_KEY, JSON.stringify(mergedItems));
-            } catch {
-              // ignore storage errors
-            }
+            persistHistoryToStorage(mergedItems);
           }}
           onClearHistory={() => {
             void clearAllHdFileScanSnapshots();
             setHistory([]);
             setActiveHistoryId(null);
             setRestoredHistoryNotice(null);
-            try {
-              localStorage.setItem(LOCAL_STORAGE_HISTORY_KEY, JSON.stringify([]));
-            } catch {
-              // ignore
-            }
+            persistHistoryToStorage([]);
           }}
           onDownloadSessionJson={handleDownloadSessionJson}
           activeHistoryId={activeHistoryId}
@@ -4124,15 +3921,7 @@ export default function App() {
                 setHistory((prev) => {
                   const merged = [newItem, ...prev.filter((i) => i.id !== newItem.id)];
                   const updated = enforceHistoryRetentionPolicy(merged, retentionPolicy);
-                  try {
-                    if (retentionPolicy === 'clear_on_close') {
-                      localStorage.removeItem(LOCAL_STORAGE_HISTORY_KEY);
-                    } else {
-                      localStorage.setItem(LOCAL_STORAGE_HISTORY_KEY, JSON.stringify(updated));
-                    }
-                  } catch {
-                    // ignore quota errors
-                  }
+                  persistHistoryToStorage(updated, retentionPolicy);
                   return updated;
                 });
                 setActiveHistoryId(newItem.id);
@@ -4153,34 +3942,6 @@ export default function App() {
                 : 'space-y-4 sm:space-y-6'
             }
           >
-          {/* Explicit Example Video Demo Banner so users immediately know the preloaded trailer is an example */}
-          {videoFilename === DEFAULT_SAMPLE_FILENAME && (
-            <div
-              data-testid="example-video-demo-banner"
-              className="px-4 sm:px-5 py-2.5 rounded-lg bg-[#E5A93C]/10 border border-[#E5A93C]/35 flex flex-wrap items-center justify-between gap-2.5"
-            >
-              <div className="flex flex-wrap items-center gap-2 text-xs text-[#ECEAE4]">
-                <span className="px-2 py-0.5 rounded font-mono text-[10px] font-semibold uppercase tracking-wider bg-[#E5A93C]/20 text-[#E5A93C] border border-[#E5A93C]/45">
-                  EXAMPLE VIDEO (PRELOADED DEMO)
-                </span>
-                <span className="text-[#C7C4BC]">
-                  Currently loaded with the preloaded example video:{' '}
-                  <strong className="text-[#ECEAE4]">
-                    Avengers: Doomsday — Official Teaser Trailer (marvel_doomsday_trailer.mp4)
-                  </strong>{' '}
-                  and 6 example keyframes so you can test Reverse Video Search right away.
-                </span>
-              </div>
-              <label
-                htmlFor="video-upload-input"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-mono font-medium bg-[#1A1917] hover:bg-[#2C2A26] text-[#E5A93C] hover:text-[#ECEAE4] border border-[#E5A93C]/35 cursor-pointer transition-colors"
-              >
-                <Upload className="w-3 h-3" />
-                <span>Upload Your Own Video</span>
-              </label>
-            </div>
-          )}
-
           <section
             id="workspace"
             aria-label="Video Upload, Scrubber & Smart Keyframe Extraction"
@@ -4193,20 +3954,12 @@ export default function App() {
                 data-testid="source-monitor-metadata-panel"
                 className="px-4 sm:px-5 py-3 border-b border-[#312F2B] space-y-2.5 bg-[#1A1917]/50 min-w-0"
               >
-                {/* Row 1: Primary Video Title, Resolution Info & Upload Video CTA + Demos Dropdown to the right */}
+                {/* Row 1: Primary Video Title, Resolution Info & Upload Video CTA */}
                 <div className="flex flex-wrap items-center justify-between gap-2.5 min-w-0">
                   <div className="flex flex-wrap items-center gap-2 min-w-0">
                     <h2 className="text-base font-serif-editorial font-semibold text-[#ECEAE4] tracking-tight">
                       1. Video Preview &amp; Timeline
                     </h2>
-                    {videoFilename === DEFAULT_SAMPLE_FILENAME && (
-                      <span
-                        data-testid="example-video-header-badge"
-                        className="px-2 py-0.5 rounded bg-[#E5A93C]/20 border border-[#E5A93C]/45 text-[10px] font-mono font-semibold text-[#E5A93C]"
-                      >
-                        EXAMPLE VIDEO (DEMO)
-                      </span>
-                    )}
                     {hasLoadedVideo && (
                       <span
                         data-testid="source-monitor-metadata"
@@ -4238,58 +3991,6 @@ export default function App() {
                       <Upload className="w-3.5 h-3.5" />
                       <span>Upload Video (.mp4, .mov, .webm)</span>
                     </label>
-                    <div ref={videoDemosMenuRef} className="relative">
-                      <button
-                        type="button"
-                        data-testid="video-demos-dropdown-btn"
-                        aria-haspopup="menu"
-                        aria-expanded={isVideoDemosMenuOpen}
-                        onClick={() => setIsVideoDemosMenuOpen((prev) => !prev)}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#E5A93C] hover:text-[#ECEAE4] bg-[#1A1917] hover:bg-[#2C2A26] border border-[#D4A853]/45 rounded-md transition-colors whitespace-nowrap cursor-pointer"
-                      >
-                        <span>Demos</span>
-                        <ChevronDown
-                          className={`w-3.5 h-3.5 transition-transform duration-150 ${
-                            isVideoDemosMenuOpen ? 'rotate-180' : ''
-                          }`}
-                        />
-                      </button>
-
-                      {isVideoDemosMenuOpen && (
-                        <div
-                          role="menu"
-                          data-testid="video-demos-dropdown-menu"
-                          className="absolute right-0 mt-1.5 z-40 w-64 rounded-md bg-[#1A1917] border border-[#3E3B36] shadow-2xl py-1 overflow-hidden"
-                        >
-                          <button
-                            type="button"
-                            role="menuitem"
-                            data-testid="video-demo-menu-avengers"
-                            onClick={() => {
-                              setIsVideoDemosMenuOpen(false);
-                              void handleLoadBundledSampleVideo();
-                            }}
-                            className="w-full text-left px-3 py-2 text-xs font-medium text-[#ECEAE4] hover:bg-[#2C2A26] hover:text-[#E5A93C] flex items-center gap-2 transition-colors cursor-pointer"
-                          >
-                            <span>🎬</span>
-                            <span className="truncate">Avengers: Doomsday (Trailer)</span>
-                          </button>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            data-testid="video-demo-menu-interstellar"
-                            onClick={() => {
-                              setIsVideoDemosMenuOpen(false);
-                              void handleLoadInterstellarDockingDemo();
-                            }}
-                            className="w-full text-left px-3 py-2 text-xs font-medium text-[#ECEAE4] hover:bg-[#2C2A26] hover:text-[#E5A93C] flex items-center gap-2 transition-colors cursor-pointer"
-                          >
-                            <span>🚀</span>
-                            <span className="truncate">Interstellar — Docking Scene (1440p)</span>
-                          </button>
-                        </div>
-                      )}
-                    </div>
                     {hasLoadedVideo && (
                       <button
                         type="button"
@@ -6510,7 +6211,6 @@ export default function App() {
         totalFramesCount={frames.length}
         onDownloadSessionJson={handleDownloadSessionJson}
         onBulkDeleteSelected={handleBulkDeleteSelectedFrames}
-        onLoadSampleVideo={handleLoadBundledSampleVideo}
         isAutoSaveEnabled={isAutoSaveEnabled}
         onToggleAutoSave={handleToggleAutoSave}
         lastAutoSavedAt={lastAutoSavedAt}
@@ -6549,52 +6249,53 @@ export default function App() {
         isOpen={isDevToolsPasswordModalOpen}
         passwordInput={devToolsPasswordInput}
         passwordError={devToolsPasswordError}
-        rememberUnlock={rememberDevToolsUnlock}
+        isSubmitting={isDevToolsAuthSubmitting}
+        needsSetup={devToolsNeedsSetup}
         onChangePassword={(value) => {
           setDevToolsPasswordInput(value);
           if (devToolsPasswordError) setDevToolsPasswordError(null);
         }}
-        onChangeRememberUnlock={setRememberDevToolsUnlock}
         onClose={() => setIsDevToolsPasswordModalOpen(false)}
         onSubmit={(e) => {
           e.preventDefault();
+          if (isDevToolsAuthSubmitting) return;
           const enteredPasscode = devToolsPasswordInput.trim();
-          if (enteredPasscode === 'Near') {
-            setIsSongsUnlocked(true);
-            try {
-              sessionStorage.setItem(LOCAL_STORAGE_SONGS_UNLOCKED_KEY, 'true');
-              if (rememberDevToolsUnlock) {
-                localStorage.setItem(LOCAL_STORAGE_SONGS_UNLOCKED_KEY, 'true');
-              } else {
-                localStorage.removeItem(LOCAL_STORAGE_SONGS_UNLOCKED_KEY);
-              }
-            } catch {
-              // ignore storage errors
-            }
-            setIsDevToolsPasswordModalOpen(false);
-            setDevToolsPasswordError(null);
-            setDevToolsPasswordInput('');
-            showUnlockToast('Music Studio Unlocked');
-          } else if (enteredPasscode === developerPassword) {
-            setIsDevToolsUnlocked(true);
-            setShowDevTelemetry(true);
-            try {
-              sessionStorage.setItem(LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY, 'true');
-              if (rememberDevToolsUnlock) {
-                localStorage.setItem(LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY, 'true');
-              } else {
-                localStorage.removeItem(LOCAL_STORAGE_DEVTOOLS_UNLOCKED_KEY);
-              }
-            } catch {
-              // ignore storage errors
-            }
-            setIsDevToolsPasswordModalOpen(false);
-            setDevToolsPasswordError(null);
-            setDevToolsPasswordInput('');
-            showUnlockToast('Developer Tools Unlocked');
-          } else {
-            setDevToolsPasswordError('Invalid passcode');
+          if (!enteredPasscode) {
+            setDevToolsPasswordError('Please enter a passcode.');
+            return;
           }
+          setIsDevToolsAuthSubmitting(true);
+          setDevToolsPasswordError(null);
+          void (devToolsNeedsSetup
+            ? setupAdminPasscode(enteredPasscode)
+            : verifyAdminPasscode(enteredPasscode, 'any')
+          )
+            .then((result) => {
+              if (result.ok) {
+                setDevToolsNeedsSetup(false);
+                if (result.role === 'admin') {
+                  setIsSongsUnlocked(true);
+                  setIsDevToolsUnlocked(true);
+                  setShowDevTelemetry(true);
+                  showUnlockToast('Studio & Music Access Unlocked');
+                } else {
+                  setIsDevToolsUnlocked(true);
+                  setShowDevTelemetry(true);
+                  showUnlockToast('Developer Tools Unlocked');
+                }
+                setIsDevToolsPasswordModalOpen(false);
+                setDevToolsPasswordError(null);
+                setDevToolsPasswordInput('');
+              } else if (result.setupRequired) {
+                setDevToolsNeedsSetup(true);
+                setDevToolsPasswordError('No admin passcode is set yet. Create one (6+ characters) to continue.');
+              } else {
+                setDevToolsPasswordError(result.error || 'Invalid passcode');
+              }
+            })
+            .finally(() => {
+              setIsDevToolsAuthSubmitting(false);
+            });
         }}
       />
     </div>

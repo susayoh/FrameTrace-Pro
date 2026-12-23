@@ -1,4 +1,9 @@
 import React, { useState } from 'react';
+import {
+  fetchAdminAuthStatus,
+  setupAdminPasscode,
+  verifyAdminPasscode,
+} from '../../utils/adminSession';
 
 interface SettingsGlobalSafeModeCardProps {
   globalSafeMode: boolean;
@@ -10,13 +15,19 @@ export const SettingsGlobalSafeModeCard: React.FC<SettingsGlobalSafeModeCardProp
   onApplySafeModeChange,
 }) => {
   const [isPromptOpen, setIsPromptOpen] = useState(false);
+  const [needsSetup, setNeedsSetup] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [passwordInput, setPasswordInput] = useState('');
   const [passwordError, setPasswordError] = useState<string | null>(null);
 
-  const handleToggle = () => {
+  const handleToggle = async () => {
     if (globalSafeMode) {
       setIsPromptOpen(true);
       setPasswordError(null);
+      const status = await fetchAdminAuthStatus();
+      if (status) {
+        setNeedsSetup(!status.configured);
+      }
       return;
     }
     setIsPromptOpen(false);
@@ -25,15 +36,36 @@ export const SettingsGlobalSafeModeCard: React.FC<SettingsGlobalSafeModeCardProp
     onApplySafeModeChange(true);
   };
 
-  const handleSubmitPassword = (e?: React.FormEvent) => {
+  const handleSubmitPassword = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (passwordInput.trim() === 'Near') {
-      setIsPromptOpen(false);
-      setPasswordInput('');
-      setPasswordError(null);
-      onApplySafeModeChange(false);
-    } else {
-      setPasswordError('Incorrect password. Global Safe Mode remains ON.');
+    if (isSubmitting) return;
+    const entered = passwordInput.trim();
+    if (!entered) {
+      setPasswordError('Please enter a passcode.');
+      return;
+    }
+    setIsSubmitting(true);
+    setPasswordError(null);
+    try {
+      const result = needsSetup
+        ? await setupAdminPasscode(entered)
+        : await verifyAdminPasscode(entered, 'admin');
+      if (result.ok && result.role === 'admin') {
+        setNeedsSetup(false);
+        setIsPromptOpen(false);
+        setPasswordInput('');
+        setPasswordError(null);
+        onApplySafeModeChange(false);
+      } else if (!result.ok && result.setupRequired) {
+        setNeedsSetup(true);
+        setPasswordError('No admin passcode is set yet. Enter a new passcode (6+ chars) to set it up.');
+      } else {
+        setPasswordError(
+          result.ok ? 'Admin passcode required.' : result.error || 'Incorrect password. Global Safe Mode remains ON.'
+        );
+      }
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -63,7 +95,7 @@ export const SettingsGlobalSafeModeCard: React.FC<SettingsGlobalSafeModeCardProp
             </span>
           </div>
           <p className="text-[11px] text-[#A6A29A] leading-relaxed">
-            Automatically filters explicit/adult content across Reverse Video Search, Reverse Image Search, Search Engine, and FrameTrace Search. Turning off requires password authorization.
+            Automatically filters explicit/adult content across Reverse Video Search, Reverse Image Search, Search Engine, and FrameTrace Search. Turning off requires server-verified admin passcode authorization.
           </p>
         </div>
         <button
@@ -71,7 +103,7 @@ export const SettingsGlobalSafeModeCard: React.FC<SettingsGlobalSafeModeCardProp
           role="switch"
           aria-checked={globalSafeMode}
           data-testid="settings-drawer-global-safe-mode-toggle"
-          onClick={handleToggle}
+          onClick={() => void handleToggle()}
           className={`px-3 py-1.5 rounded-md text-xs font-mono font-semibold border transition-colors cursor-pointer shrink-0 ${
             globalSafeMode
               ? 'bg-emerald-500 border-emerald-400 text-[#141311]'
@@ -91,7 +123,9 @@ export const SettingsGlobalSafeModeCard: React.FC<SettingsGlobalSafeModeCardProp
             htmlFor="safe-mode-password-input"
             className="block text-[11px] font-mono text-[#ECEAE4]"
           >
-            Enter password to turn off Global Safe Mode:
+            {needsSetup
+              ? 'First-run setup: create an admin passcode (6+ characters) to manage protected controls:'
+              : 'Enter admin passcode to turn off Global Safe Mode:'}
           </label>
           <div className="flex flex-wrap items-center gap-2">
             <input
@@ -99,6 +133,7 @@ export const SettingsGlobalSafeModeCard: React.FC<SettingsGlobalSafeModeCardProp
               data-testid="safe-mode-password-input"
               type="password"
               autoFocus
+              disabled={isSubmitting}
               value={passwordInput}
               onChange={(e) => {
                 setPasswordInput(e.target.value);
@@ -107,32 +142,37 @@ export const SettingsGlobalSafeModeCard: React.FC<SettingsGlobalSafeModeCardProp
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();
-                  handleSubmitPassword();
+                  void handleSubmitPassword();
                 } else if (e.key === 'Escape') {
                   setIsPromptOpen(false);
                   setPasswordInput('');
                   setPasswordError(null);
                 }
               }}
-              placeholder="Enter password..."
-              className="flex-1 min-w-[160px] px-2.5 py-1.5 rounded bg-[#141311] border border-[#312F2B] focus:border-[#D97757] focus:outline-none text-xs font-mono text-[#ECEAE4] placeholder:text-[#6E6A63]"
+              placeholder={needsSetup ? 'Create admin passcode...' : 'Enter admin passcode...'}
+              className="flex-1 min-w-[160px] px-2.5 py-1.5 rounded bg-[#141311] border border-[#312F2B] focus:border-[#D97757] focus:outline-none text-xs font-mono text-[#ECEAE4] placeholder:text-[#6E6A63] disabled:opacity-60"
             />
             <button
               type="button"
+              disabled={isSubmitting}
               data-testid="safe-mode-password-submit-btn"
-              onClick={() => handleSubmitPassword()}
-              className="px-3 py-1.5 rounded bg-[#D97757] hover:bg-[#E28769] text-[#141311] text-xs font-mono font-semibold transition-colors cursor-pointer"
+              onClick={() => void handleSubmitPassword()}
+              className="px-3 py-1.5 rounded bg-[#D97757] hover:bg-[#E28769] text-[#141311] text-xs font-mono font-semibold transition-colors cursor-pointer disabled:opacity-60"
             >
-              Disable Safe Mode
+              {isSubmitting
+                ? 'Verifying...'
+                : needsSetup
+                  ? 'Save & Disable'
+                  : 'Disable Safe Mode'}
             </button>
             <button
               type="button"
-              data-testid="safe-mode-password-cancel-btn"
               onClick={() => {
                 setIsPromptOpen(false);
                 setPasswordInput('');
                 setPasswordError(null);
               }}
+              data-testid="safe-mode-password-cancel-btn"
               className="px-2.5 py-1.5 rounded bg-[#141311] hover:bg-[#2C2A26] border border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4] text-xs font-mono transition-colors cursor-pointer"
             >
               Cancel

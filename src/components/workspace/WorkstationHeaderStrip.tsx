@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { BrandLogoMark } from '../StartupSplashScreen';
 import { HistoryRetentionPolicy } from '../../types/frametrace';
+import { BatteryStatusPill } from './BatteryStatusPill';
 
 export type StudioWorkstationMode =
   | 'video'
@@ -159,6 +160,7 @@ export const WorkstationHeaderStrip: React.FC<WorkstationHeaderStripProps> = ({
                   : 'Auto-save OFF'}
               </span>
             </button>
+            <BatteryStatusPill />
             {lastShortcutTriggered && (
               <span
                 data-testid="shortcut-feedback-badge"
@@ -218,7 +220,7 @@ export const WorkstationHeaderStrip: React.FC<WorkstationHeaderStripProps> = ({
             <div className="min-w-0">
               <p className="text-xs font-semibold text-[#ECEAE4]">Load or Preview Video</p>
               <p className="text-[11px] text-[#A6A29A] leading-snug mt-0.5 break-words">
-                Upload an <code className="font-mono text-[#ECEAE4] break-all">.mp4/.mov/.webm</code> clip or try the demo trailer below.
+                Upload an <code className="font-mono text-[#ECEAE4] break-all">.mp4/.mov/.webm</code> clip to extract keyframes and run a trace.
               </p>
             </div>
           </a>
@@ -275,7 +277,7 @@ export const WorkstationHeaderStrip: React.FC<WorkstationHeaderStripProps> = ({
             data-testid="workstation-mode-video-btn"
             aria-selected={studioWorkstationMode === 'video' || studioWorkstationMode === 'dual'}
             onClick={() => onChangeMode('video')}
-            className={`inline-flex items-center justify-center sm:justify-start gap-1.5 px-2.5 sm:px-3.5 py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
+            className={`min-h-[40px] lg:min-h-0 inline-flex items-center justify-center sm:justify-start gap-1.5 px-3 sm:px-3.5 py-2 sm:py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
               studioWorkstationMode === 'video' || studioWorkstationMode === 'dual'
                 ? 'bg-[#D97757] text-[#141311] font-semibold'
                 : 'text-[#A6A29A] hover:text-[#ECEAE4]'
@@ -290,7 +292,7 @@ export const WorkstationHeaderStrip: React.FC<WorkstationHeaderStripProps> = ({
             data-testid="workstation-mode-image-btn"
             aria-selected={studioWorkstationMode === 'image'}
             onClick={() => onChangeMode('image')}
-            className={`inline-flex items-center justify-center sm:justify-start gap-1.5 px-2.5 sm:px-3.5 py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
+            className={`min-h-[40px] lg:min-h-0 inline-flex items-center justify-center sm:justify-start gap-1.5 px-3 sm:px-3.5 py-2 sm:py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
               studioWorkstationMode === 'image'
                 ? 'bg-[#D97757] text-[#141311] font-semibold'
                 : 'text-[#A6A29A] hover:text-[#ECEAE4]'
@@ -305,7 +307,7 @@ export const WorkstationHeaderStrip: React.FC<WorkstationHeaderStripProps> = ({
             data-testid="workstation-mode-describe-btn"
             aria-selected={studioWorkstationMode === 'describe'}
             onClick={() => onChangeMode('describe')}
-            className={`inline-flex items-center justify-center sm:justify-start gap-1.5 px-2.5 sm:px-3.5 py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
+            className={`min-h-[40px] lg:min-h-0 inline-flex items-center justify-center sm:justify-start gap-1.5 px-3 sm:px-3.5 py-2 sm:py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
               studioWorkstationMode === 'describe'
                 ? 'bg-[#D97757] text-[#141311] font-semibold'
                 : 'text-[#A6A29A] hover:text-[#ECEAE4]'
@@ -320,7 +322,7 @@ export const WorkstationHeaderStrip: React.FC<WorkstationHeaderStripProps> = ({
             data-testid="workstation-mode-google-btn"
             aria-selected={studioWorkstationMode === 'google'}
             onClick={() => onChangeMode('google')}
-            className={`inline-flex items-center justify-center sm:justify-start gap-1.5 px-2.5 sm:px-3.5 py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
+            className={`min-h-[40px] lg:min-h-0 inline-flex items-center justify-center sm:justify-start gap-1.5 px-3 sm:px-3.5 py-2 sm:py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
               studioWorkstationMode === 'google'
                 ? 'bg-[#C8A44A] text-[#141311] font-semibold'
                 : 'text-[#A6A29A] hover:text-[#C8A44A]'
@@ -335,7 +337,7 @@ export const WorkstationHeaderStrip: React.FC<WorkstationHeaderStripProps> = ({
             data-testid="workstation-mode-filetools-btn"
             aria-selected={studioWorkstationMode === 'filetools'}
             onClick={() => onChangeMode('filetools')}
-            className={`inline-flex items-center justify-center sm:justify-start gap-1.5 px-2.5 sm:px-3.5 py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
+            className={`last:odd:col-span-2 sm:last:odd:col-span-1 min-h-[40px] lg:min-h-0 inline-flex items-center justify-center sm:justify-start gap-1.5 px-3 sm:px-3.5 py-2 sm:py-1.5 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
               studioWorkstationMode === 'filetools'
                 ? 'bg-[#D4A853] text-[#141311] font-semibold'
                 : 'text-[#A6A29A] hover:text-[#D4A853]'

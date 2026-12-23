@@ -21,6 +21,8 @@ import {
 } from './src/types/frametrace';
 import { registerAudioServerRoutes } from './src/audio/audioServerRoutes';
 import { registerCodebaseRoutes } from './server/routes/codebaseRoutes';
+import { registerAdminAuthRoutes } from './server/routes/adminAuthRoutes';
+import { createAdminPasscodeService } from './server/services/adminPasscode';
 import { registerHybridSearchPipelineRoutes } from './server/search/pipeline';
 import { resolvePreviewTarget } from './server/search/previewResolver';
 import { runQuickSearch } from './server/search/quickSearch';
@@ -397,8 +399,14 @@ registerAudioServerRoutes(app);
 // Register Fast-First, Deep-on-Demand Hybrid Search Pipeline with live SSE streaming (POST /api/trace)
 registerHybridSearchPipelineRoutes(app);
 
+// Register server-side passcode authentication & session routes
+const adminAuthService = createAdminPasscodeService({
+  hashFilePath: path.join(__dirname, 'data', 'admin-passcode.hash.json'),
+});
+registerAdminAuthRoutes(app, adminAuthService);
+
 // Register live codebase telemetry & Executive Code Dossier routes
-registerCodebaseRoutes(app, { rootDir: __dirname });
+registerCodebaseRoutes(app, { rootDir: __dirname, authService: adminAuthService });
 
 /**
  * GET /api/preview-resolve

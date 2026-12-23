@@ -428,31 +428,6 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
   const [globalSafeMode] = useGlobalSafeMode();
   const [rateLimitRetryMessage, setRateLimitRetryMessage] = useState<string | null>(null);
   const [isGeminiCooldownFallback, setIsGeminiCooldownFallback] = useState<boolean>(false);
-  const [isImageDemosMenuOpen, setIsImageDemosMenuOpen] = useState<boolean>(false);
-  const imageDemosMenuRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!isImageDemosMenuOpen) return;
-    const onPointerDown = (event: MouseEvent) => {
-      if (
-        imageDemosMenuRef.current &&
-        !imageDemosMenuRef.current.contains(event.target as Node)
-      ) {
-        setIsImageDemosMenuOpen(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setIsImageDemosMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [isImageDemosMenuOpen]);
 
   useEffect(() => {
     setRateLimitRetryMessage(null);
@@ -606,9 +581,7 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
     }
   };
 
-  const handleLoadDemoGargantua = () => {
-    void ingestImageSource('/sample/gargantua.jpg', 'gargantua.jpg');
-  };
+
 
   const handleClearLoadedImage = () => {
     setLoadedImage(null);
@@ -1259,9 +1232,6 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
     ? formatImageAspectRatioLabel(loadedImage.width, loadedImage.height)
     : '—';
   const kbSize = loadedImage ? (loadedImage.sizeBytes / 1024).toFixed(1) : '0.0';
-  const activeExampleStill = loadedImage
-    ? SAMPLE_FORENSIC_STILLS.find((still) => still.filename === loadedImage.filename)
-    : undefined;
 
   return (
     <section
@@ -1329,45 +1299,6 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
             </>
           )}
 
-          <div ref={imageDemosMenuRef} className="relative">
-            <button
-              type="button"
-              data-testid="image-demos-dropdown-btn"
-              aria-haspopup="menu"
-              aria-expanded={isImageDemosMenuOpen}
-              onClick={() => setIsImageDemosMenuOpen((prev) => !prev)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#E5A93C] hover:text-[#ECEAE4] bg-[#22211E] hover:bg-[#2C2A26] border border-[#D4A853]/45 rounded-md transition-colors whitespace-nowrap cursor-pointer"
-            >
-              <span>Demos</span>
-              <ChevronDown
-                className={`w-3.5 h-3.5 transition-transform duration-150 ${
-                  isImageDemosMenuOpen ? 'rotate-180' : ''
-                }`}
-              />
-            </button>
-
-            {isImageDemosMenuOpen && (
-              <div
-                role="menu"
-                data-testid="image-demos-dropdown-menu"
-                className="absolute right-0 mt-1.5 z-40 w-60 rounded-md bg-[#1A1917] border border-[#3E3B36] shadow-2xl py-1 overflow-hidden"
-              >
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid="image-demo-menu-gargantua"
-                  onClick={() => {
-                    setIsImageDemosMenuOpen(false);
-                    handleLoadDemoGargantua();
-                  }}
-                  className="w-full text-left px-3 py-2 text-xs font-medium text-[#ECEAE4] hover:bg-[#2C2A26] hover:text-[#E5A93C] flex items-center gap-2 transition-colors cursor-pointer"
-                >
-                  <span>✨</span>
-                  <span className="truncate">Interstellar — Gargantua (IMAX)</span>
-                </button>
-              </div>
-            )}
-          </div>
         </div>
       </div>
 
@@ -1491,48 +1422,9 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
               </div>
             )}
           </div>
-
-          <div className="flex justify-center">
-            <button
-              type="button"
-              data-testid="try-demo-photo-btn"
-              onClick={handleLoadDemoGargantua}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#1A1917] border border-[#D4A853]/40 text-[#D4A853] hover:bg-[#D4A853]/10 transition-colors cursor-pointer mt-4 text-xs sm:text-sm font-medium"
-            >
-              <span>✨ Try Demo Photo</span>
-            </button>
-          </div>
         </div>
       ) : (
       <>
-      {/* Explicit Example Photo Demo Callout Banner when a demo photo is active */}
-      {activeExampleStill && (
-        <div
-          data-testid="example-photo-demo-banner"
-          className="px-3.5 sm:px-6 py-2.5 bg-[#E5A93C]/10 border-b border-[#E5A93C]/30 flex flex-wrap items-center justify-between gap-2"
-        >
-          <div className="flex flex-wrap items-center gap-2 text-xs text-[#ECEAE4] min-w-0">
-            <span className="px-2 py-0.5 rounded font-mono text-[10px] font-semibold uppercase tracking-wider bg-[#E5A93C]/20 text-[#E5A93C] border border-[#E5A93C]/40">
-              DEMO PHOTO
-            </span>
-            <span className="text-[#C7C4BC]">
-              Viewing demo photo:{' '}
-              <strong className="text-[#ECEAE4]">
-                Interstellar (2014) — {activeExampleStill.label}
-              </strong>
-              . Click Find Image Source or upload your own photo.
-            </span>
-          </div>
-          <label
-            htmlFor="standalone-image-upload-input"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-mono font-medium bg-[#1A1917] hover:bg-[#2C2A26] text-[#E5A93C] hover:text-[#ECEAE4] border border-[#E5A93C]/35 cursor-pointer transition-colors"
-          >
-            <Upload className="w-3 h-3" />
-            <span>Upload Your Own Photo</span>
-          </label>
-        </div>
-      )}
-
       {/* Main 12-Column Split Workstation: Left 7 Cols Image Inspector & Ingestion / Right 5 Cols Pipeline Controls */}
       <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[#312F2B] border-b border-[#312F2B]">
         {/* Left 7 Columns: Standalone Image Viewport, Optical Loupe & Quick Crop */}
@@ -1540,14 +1432,6 @@ export const ReverseImageSearchPanel: React.FC<ReverseImageSearchPanelProps> = (
           {/* Image Inspector Toolbar */}
           <div className="px-3.5 sm:px-5 py-2.5 sm:py-3 border-b border-[#312F2B] flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs font-mono min-w-0">
-              {activeExampleStill && (
-                <span
-                  data-testid="example-photo-toolbar-badge"
-                  className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-[#E5A93C]/20 text-[#E5A93C] border border-[#E5A93C]/40"
-                >
-                  DEMO PHOTO
-                </span>
-              )}
               <span className="text-[#ECEAE4] font-semibold truncate max-w-[140px] sm:max-w-[240px]">
                 {loadedImage.filename}
               </span>

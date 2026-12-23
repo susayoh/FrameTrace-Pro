@@ -6,7 +6,6 @@ import {
   Contrast,
   Cpu,
   FileJson,
-  Film,
   Keyboard,
   Trash2,
   Wrench,
@@ -30,7 +29,6 @@ export interface SettingsDevToolsSectionProps {
   loadedVideoMetadata?: LoadedVideoMetadata;
   onDownloadSelectedZip?: () => void;
   onDownloadSessionJson?: () => void;
-  onLoadSampleVideo?: () => void;
   onBulkDeleteSelected?: () => void;
 }
 
@@ -51,7 +49,6 @@ export const SettingsDevToolsSection: React.FC<SettingsDevToolsSectionProps> = (
   loadedVideoMetadata,
   onDownloadSelectedZip,
   onDownloadSessionJson,
-  onLoadSampleVideo,
   onBulkDeleteSelected,
 }) => {
   return (
@@ -199,17 +196,6 @@ export const SettingsDevToolsSection: React.FC<SettingsDevToolsSectionProps> = (
             >
               <FileJson className="w-3.5 h-3.5 text-[#D97757]" />
               <span>Export Session JSON</span>
-            </button>
-          )}
-
-          {onLoadSampleVideo && (
-            <button
-              type="button"
-              onClick={onLoadSampleVideo}
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-[#ECEAE4] bg-[#1A1917] hover:bg-[#2C2A26] border border-[#312F2B] rounded-md transition-colors"
-            >
-              <Film className="w-3.5 h-3.5 text-[#D97757]" />
-              <span>Reload Sample Trailer</span>
             </button>
           )}
 

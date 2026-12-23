@@ -47,7 +47,6 @@ interface SettingsDrawerProps {
   onDownloadSelectedZip?: () => void;
   onDownloadSessionJson?: () => void;
   onBulkDeleteSelected?: () => void;
-  onLoadSampleVideo?: () => void;
   isAutoSaveEnabled?: boolean;
   onToggleAutoSave?: () => void;
   lastAutoSavedAt?: string | null;
@@ -104,7 +103,6 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   onDownloadSelectedZip,
   onDownloadSessionJson,
   onBulkDeleteSelected,
-  onLoadSampleVideo,
   isAutoSaveEnabled = true,
   onToggleAutoSave,
   lastAutoSavedAt = null,
@@ -185,7 +183,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     }
   });
 
-  // Single Global Safe Mode (default ON, governs all 4 search tabs, requires password 'Near' to disable)
+  // Single Global Safe Mode (default ON, governs all 4 search tabs, requires server-verified admin passcode to disable)
   const [globalSafeMode, setGlobalSafeMode] = useGlobalSafeMode();
   const safeSearchOff = !globalSafeMode;
 
@@ -1482,7 +1480,6 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
               loadedVideoMetadata={loadedVideoMetadata}
               onDownloadSelectedZip={onDownloadSelectedZip}
               onDownloadSessionJson={onDownloadSessionJson}
-              onLoadSampleVideo={onLoadSampleVideo}
               onBulkDeleteSelected={onBulkDeleteSelected}
             />
           )}

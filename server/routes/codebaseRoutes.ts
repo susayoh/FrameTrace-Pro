@@ -8,18 +8,20 @@ import {
   resolveActiveSearxngUrl,
 } from '../search/searxngProvider';
 import { globalCacheManager } from '../services/cacheManager';
+import type { AdminPasscodeService } from '../services/adminPasscode';
 
 export interface CodebaseRoutesOptions {
   rootDir: string;
+  authService: AdminPasscodeService;
 }
 
 /**
  * Registers live codebase introspection routes:
  * - GET /api/codebase/telemetry
- * - GET /api/codebase/dossier (password-protected via x-dossier-password: Near)
+ * - GET /api/codebase/dossier (protected via admin Bearer session token)
  */
 export function registerCodebaseRoutes(app: Express, options: CodebaseRoutesOptions): void {
-  const { rootDir } = options;
+  const { rootDir, authService } = options;
 
   /**
    * GET /api/codebase/telemetry
@@ -120,15 +122,16 @@ export function registerCodebaseRoutes(app: Express, options: CodebaseRoutesOpti
    * Dynamically generates a key-safe Markdown Executive Code Dossier snapshot
    * via live disk static-analysis across src/, server/, electron/, and root configs.
    * Supports ?detail=full (default, ~250-400 lines) and ?detail=compact (~90-130 lines).
-   * Protected by password header `x-dossier-password: Near`.
+   * Protected by server-verified admin Bearer session token (`POST /api/auth/verify`).
    */
   app.get('/api/codebase/dossier', (req: Request, res: Response) => {
     try {
-      const providedPassword = String(req.header('x-dossier-password') || '').trim();
-      if (providedPassword !== 'Near') {
+      res.setHeader('Cache-Control', 'no-store');
+      const session = authService.verifyRequestAdmin(req);
+      if (!session) {
         res.status(401).json({
           ok: false,
-          error: 'Password required to access Executive Code Dossier.',
+          error: 'Valid admin session required to access Executive Code Dossier.',
         });
         return;
       }
@@ -745,7 +748,7 @@ export function registerCodebaseRoutes(app: Express, options: CodebaseRoutesOpti
         `   - \`previewResolver.ts\` & \`readerView.ts\` provide SSRF-guarded native video stream/embed resolution and Readability + DOMPurify clean article extraction.`,
         ``,
         `### Multi-Layer Safety & Security Architecture`,
-        `- **Global Safe Mode**: Defaults to \`ON\` (\`localStorage['frametrace_global_safe_mode_v1'] !== 'false'\`), synchronized across tabs via \`frametrace-safe-mode-changed\`, and requires password \`'Near'\` to disable.`,
+        `- **Global Safe Mode**: Defaults to \`ON\` (\`localStorage['frametrace_global_safe_mode_v1'] !== 'false'\`), synchronized across tabs via \`frametrace-safe-mode-changed\`, and requires server-verified admin passcode authorization (\`POST /api/auth/verify\`) to disable.`,
         `- **Permanent Non-Bypassable Minor/CSAM & Abuse Guards**: \`isBlockedByPermanentMinorSafetyGuard\` and \`isBlockedByPermanentAbuseGuard\` are always active regardless of Global Safe Mode, blocking English, romaji, CJK (\`ロリ\`, \`ショタ\`, \`幼女\`, \`少女\`, \`ちび\`, etc.), and under-18 age patterns (\`\\b([1-9]|1[0-7])\\s*(yo|y/o|yr|year old)\\b\`).`,
         `- **Malware & SSRF Guards**: \`UNTRUSTED_MEDIA_DOMAINS\` blocks ad-ware/redirect hosts; \`previewResolver.ts\` and \`readerView.ts\` reject private, loopback (\`127.0.0.0/8\`, \`::1\`), link-local (\`169.254.0.0/16\`), and non-HTTP(S) targets.`,
         ``,
